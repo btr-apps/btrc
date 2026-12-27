@@ -1,0 +1,190 @@
+//! The press, the runs of rows and the contrast of SanJose.
+
+import Library.Core.Math.Curve;
+import Library.Image.Color;
+import Library.Testing.{Expect, Test};
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Themes.{Appearance, Look, Move, Paint, Part, SanJose, SoMa};
+
+@test void aPressPushesASmallControlFurther() {
+	SanJose theme = SanJose();
+	// How large a control is while it's held down, by its height, as measured at the maker's own.
+	Vector<(Scale, f64)> sizes = [(Scale.Small, 24.0 / 26.0), (Scale.Regular, 32.0 / 34.0), (Scale.Large, 40.0 / 42.0), (Scale.Huge, 48.0 / 50.0)];
+	for pair in sizes {
+		var (scale, size) = pair;
+		Part part = Part();
+		part.scale = scale;
+		part.height = theme.room(Piece.Button, part).height;
+		part.width = 60.0;
+		part.isPressed = true;
+		Look look = theme.button(part);
+		Expect.near((part.height + look.higher) / part.height, size, 1.0e-6);
+		Expect.near((part.width + look.wider) / part.width, size, 1.0e-6);
+	}
+	// A wide one has its eye further away.
+	Part wide = theme.part(Piece.Button, 300.0);
+	wide.isPressed = true;
+	Expect.near((300.0 + theme.button(wide).wider) / 300.0, 100.0 / 102.0, 1.0e-6);
+	// A row of a table stays.
+	Part row = theme.part(Piece.Row, 300.0);
+	row.place = Place.List;
+	row.isPressed = true;
+	Expect.equal(theme.row(row).wider, 0.0);
+}
+
+/// Depth and distance are eased together: the size at any time is 1 / (1 + 2 / eye * e * e), where e is the usual curve.
+@test void aPressAndItsWayBackFollowTheSquareOfTheCurve() {
+	SanJose theme = SanJose();
+	Curve ease = Curve.bezier(0.45, 0.0, 0.4, 1.0);
+	Part part = theme.part(Piece.Button, 80.0);
+	for isPressed in [true, false] {
+		part.isPressed = isPressed;
+		Move move = theme.move(Change.Form, Piece.Button, part, 0.0);
+		Curve? curve = move.curve;
+		Expect.isTrue(curve != null);
+		if (curve != null) {
+			for (i64 i = 0; i <= 10; i += 1) {
+				f64 x = f64(i) / 10.0;
+				f64 near = isPressed ? ease.at(x) : 1.0 - ease.at(x);
+				f64 wanted = 1.0 / (1.0 + 2.0 / 32.0 * near * near);
+				f64 least = 32.0 / 34.0;
+				f64 made = isPressed ? 1.0 - (1.0 - least) * curve.at(x) : least + (1.0 - least) * curve.at(x);
+				Expect.near(made, wanted, 0.0005, f"{isPressed} at {x}");
+			}
+		}
+	}
+}
+
+EdgeSpan? spanOf(Look look) {
+	Edge? edge = look.edge;
+	return edge == null ? null : edge.span;
+}
+
+@test void selectedRowsBesideEachOtherAreOneShape() {
+	SanJose theme = SanJose();
+	Part part = theme.part(Piece.Row, 400.0);
+	part.place = Place.List;
+	part.isOn = true;
+	Expect.equal(theme.row(part).corner.topStart, 5.0);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.All);
+	part.isOnBefore = true;
+	Expect.equal(theme.row(part).corner.topStart, 0.0);
+	Expect.equal(theme.row(part).corner.bottomStart, 5.0);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.NoTop);
+	part.isOnAfter = true;
+	Expect.equal(theme.row(part).corner.bottomStart, 0.0);
+	Expect.equal(spanOf(theme.row(part)), EdgeSpan.Sides);
+}
+
+/// The sizes that the maker publishes.
+@test void boxesSwitchesAndThumbsHaveFourSizes() {
+	Test.prints([
+		"Scale.Small: a box of 14, a switch of 22 by 14 with a thumb of 6 or 8, a slider's thumb of 18, a bar of 4",
+		"Scale.Regular: a box of 16, a switch of 26 by 16 with a thumb of 8 or 10, a slider's thumb of 20, a bar of 6",
+		"Scale.Large: a box of 18, a switch of 30 by 18 with a thumb of 10 or 12, a slider's thumb of 22, a bar of 8",
+		"Scale.Huge: a box of 20, a switch of 34 by 20 with a thumb of 12 or 14, a slider's thumb of 24, a bar of 10"
+	]);
+	SanJose theme = SanJose();
+	for scale in [Scale.Small, Scale.Regular, Scale.Large, Scale.Huge] {
+		Part part = Part();
+		part.scale = scale;
+		Room track = theme.room(Piece.SwitchTrack, part);
+		f64 off = theme.room(Piece.SwitchThumb, part).width;
+		part.isOn = true;
+		f64 on = theme.room(Piece.SwitchThumb, part).width;
+		Console.print(f"{scale}: a box of {theme.room(Piece.Checkbox, part).height}, a switch of {track.width} by {track.height} with a thumb of {off} or {on}, a slider's thumb of {theme.room(Piece.SliderThumb, part).width}, a bar of {theme.room(Piece.ProgressTrack, part).height}");
+	}
+}
+
+/// What floats comes from the control that it belongs to, on whichever side of that it has room.
+@test void aMenuComesFromItsControl() {
+	SanJose theme = SanJose();
+	Part part = theme.part(Piece.Menu, 200.0);
+	part.originY = 0.0;
+	Expect.equal(theme.arriving(Piece.Menu, part).y, -4.0);
+	Expect.equal(theme.arriving(Piece.Tooltip, part).y, -4.0);
+	part.originY = 1.0;
+	Expect.equal(theme.arriving(Piece.Menu, part).y, 4.0);
+	Expect.equal(theme.arriving(Piece.Tooltip, part).y, 4.0);
+	Expect.equal(theme.arriving(Piece.Dialog, part).y, 20.0);
+	Expect.equal(theme.leaving(Piece.Dialog, part).y, 0.0);
+}
+
+/// The mark of the chosen part of a segmented control goes to the next one, and the words on it have no ground of their own. A theme without
+/// such a mark keeps the ground at the words.
+@test void aSegmentedControlHasOneMarkThatGlides() {
+	Appearance shown = Appearance(SanJose(), Person());
+	Part part = shown.theme.part(Piece.Segment, 80.0);
+	part.isOn = true;
+	Expect.isTrue(shown.hasSegmentThumb);
+	Expect.isTrue(shown.look(Piece.Segment, part).ground == null);
+	Expect.isTrue(shown.look(Piece.SegmentThumb, part).ground != null);
+	Expect.equal(shown.move(Change.Place, Piece.SegmentThumb, part, 84.0).seconds, 0.2);
+	Appearance calm = Appearance(SanJose(), Person(lessMotion = true));
+	Expect.equal(calm.move(Change.Place, Piece.SegmentThumb, part, 84.0).seconds, 0.0);
+	part.mode = ThemeMode.HighContrast;
+	Appearance strong = Appearance(SanJose(), Person(moreContrast = true));
+	Expect.isTrue(strong.look(Piece.Segment, part).ground == null);
+	Expect.isTrue(strong.look(Piece.SegmentThumb, part).ground != null);
+	Expect.isTrue(strong.look(Piece.TabMark, part).ground != null);
+	Appearance other = Appearance(SoMa(), Person(moreContrast = true));
+	Expect.isFalse(other.hasSegmentThumb);
+	Expect.isTrue(other.look(Piece.Segment, part).ground != null);
+}
+
+/// The line of the chosen tab is as wide as its words, and goes to the next tab like the mark of a segmented control.
+@test void theLineOfTheChosenTabGlides() {
+	SanJose theme = SanJose();
+	Expect.isTrue(theme.hasTabs);
+	Expect.isFalse(SoMa().hasTabs);
+	Part part = theme.part(Piece.Tab, 100.0);
+	part.isOn = true;
+	Room line = theme.room(Piece.TabMark, part);
+	Expect.equal(line.height, 2.0);
+	Expect.equal(line.padding, theme.room(Piece.Tab, part).padding);
+	Expect.isTrue(theme.tab(part).line == null);
+	Expect.equal(theme.move(Change.Place, Piece.TabMark, part, 100.0).seconds, 0.2);
+}
+
+/// Work without a known end has a ring in place of the bar, of which a quarter goes around once in a second.
+@test void aRingGoesAroundWhileNobodyKnowsHowLongItTakes() {
+	SanJose theme = SanJose();
+	Vector<(Scale, f64, f64)> sizes = [(Scale.Small, 16.0, 2.0), (Scale.Regular, 32.0, 3.0), (Scale.Large, 64.0, 4.0)];
+	for each in sizes {
+		var (scale, size, line) = each;
+		Part part = Part();
+		part.scale = scale;
+		part.isBusy = true;
+		Expect.equal(theme.room(Piece.ProgressFill, part).width, size);
+		Expect.equal(theme.room(Piece.ProgressTrack, part).height, size);
+		Edge? ring = theme.look(Piece.ProgressTrack, part).edge;
+		Edge? moving = theme.look(Piece.ProgressFill, part).edge;
+		Expect.isTrue(ring != null && moving != null, "both are lines");
+		if (ring != null && moving != null) {
+			Expect.equal(ring.width, line);
+			Expect.equal(ring.inset, 1.0);
+			Expect.equal(moving.width, line);
+			Expect.equal(moving.inset, 0.25);
+		}
+		part.beat = 3;
+		Expect.equal(theme.look(Piece.ProgressFill, part).turn, 1080.0);
+		Expect.equal(theme.move(Change.Form, Piece.ProgressFill, part, 0.0).seconds, theme.progressBeat);
+	}
+	// It's a bar again when the end is known.
+	Expect.equal(theme.room(Piece.ProgressTrack, theme.part(Piece.ProgressTrack, 200.0)).height, 6.0);
+}
+
+/// Nobody knows the colors of a picture, so a button that is only words and a line elsewhere has a ground there.
+@test void anOutlinedButtonHasAGroundOnAPicture() {
+	SanJose theme = SanJose();
+	Part part = theme.part(Piece.Button, 80.0);
+	part.role = Role.Plain;
+	for isEnabled in [true, false] {
+		part.isEnabled = isEnabled;
+		part.place = Place.Window;
+		Expect.isTrue(theme.button(part).ground == null, "in a window it's only words and a line");
+		part.place = Place.Picture;
+		Paint? ground = theme.button(part).ground;
+		Expect.isTrue(ground != null && ground.from.a == 255, "on a picture its ground lets nothing through");
+	}
+}

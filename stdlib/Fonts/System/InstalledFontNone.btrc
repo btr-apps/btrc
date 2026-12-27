@@ -1,0 +1,18 @@
+//! Where btrc reads no font of the system yet. A theme's texts have the font that ships with it there.
+
+import Library.Fonts.FontFamily;
+
+/// The family of a theme for this system, with files that `readInstalledFont` can read, or null if there is none.
+public FontFamily? installedFamily(string? _onApple, string? _onWindows, string? _onAndroid, string? _onLinux) {
+	return null;
+}
+
+/// The font `file` of a family from `installedFamily` as a TrueType file.
+public MemoryRange<u8> readInstalledFont(string file) {
+	throw FormatError(f"{file} can't be read on this system");
+}
+
+/// Where the axes of `file` are for a text of `weight` with the letters for the size `cut`.
+public Vector<(string, f64)> installedAxes(string _file, f64 weight, f64 cut) {
+	return [("wght", weight), ("opsz", cut)];
+}

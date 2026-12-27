@@ -1,0 +1,706 @@
+//! Textures with samples, layers, levels, sides and depth, drawn by Metal and by the software device. What Metal does without a command buffer.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Atomic;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.MetalBackend;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+import Library.Testing.Expect;
+import Library.Testing.Test;
+
+/// The shaders of the passes. The software device has them as functions.
+string shapes() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"",
+		"constant float kScale [[function_constant(0)]];",
+		"",
+		"struct VsOut {",
+		"\tfloat4 pos [[position]];",
+		"\tfloat4 col;",
+		"\tfloat2 uv;",
+		"};",
+		"",
+		"vertex VsOut quadVert(uint vid [[vertex_id]], constant float4 &vPush [[buffer(0)]]) {",
+		"\tfloat2 p[6] = {",
+		"\t\tfloat2(-1.0, -1.0), float2( 1.0, -1.0), float2(-1.0,  1.0),",
+		"\t\tfloat2( 1.0, -1.0), float2( 1.0,  1.0), float2(-1.0,  1.0),",
+		"\t};",
+		"\tfloat2 u[6] = {",
+		"\t\tfloat2(0.0, 1.0), float2(1.0, 1.0), float2(0.0, 0.0),",
+		"\t\tfloat2(1.0, 1.0), float2(1.0, 0.0), float2(0.0, 0.0),",
+		"\t};",
+		"\tVsOut o;",
+		"\to.pos = float4(p[vid], vPush.w, 1.0);",
+		"\to.col = float4(vPush.xyz, 1.0);",
+		"\to.uv = u[vid];",
+		"\treturn o;",
+		"}",
+		"",
+		"fragment float4 solidFrag(VsOut in [[stage_in]], constant float4 &pPush [[buffer(0)]]) {",
+		"\treturn float4(in.col.r + pPush.r, in.col.g + pPush.g, in.col.b + pPush.b, 1.0);",
+		"}",
+		"",
+		"fragment float4 discardHalfFrag(VsOut in [[stage_in]]) {",
+		"\tif (in.pos.x < 4.0) {",
+		"\t\tdiscard_fragment();",
+		"\t}",
+		"\treturn float4(0.0, 1.0, 0.0, 1.0);",
+		"}",
+		"",
+		"fragment float4 borderSampleFrag(VsOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {",
+		"\treturn tex.sample(samp, float2(0.0, 0.5));",
+		"}",
+		"",
+		"vertex VsOut specVert(uint vid [[vertex_id]]) {",
+		"\tfloat2 p[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };",
+		"\tVsOut o;",
+		"\to.pos = float4(p[vid], 0.5, 1.0);",
+		"\to.col = float4(1.0, 1.0, 1.0, 1.0);",
+		"\to.uv = float2(0.0, 0.0);",
+		"\treturn o;",
+		"}",
+		"",
+		"fragment float4 specFrag(VsOut in [[stage_in]]) {",
+		"\treturn float4(kScale, 0.25, 0.5, 1.0);",
+		"}",
+		"",
+		"kernel void specCompute(device float *out [[buffer(0)]], uint gid [[thread_position_in_grid]]) {",
+		"\tout[gid] = kScale * float(gid + 1);",
+		"}",
+		"",
+	], "\n");
+}
+
+MemoryRange<u8> packF32x4(f32 x, f32 y, f32 z, f32 w) {
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(16);
+	Bytes.writeF32LE(b, 0, x);
+	Bytes.writeF32LE(b, 4, y);
+	Bytes.writeF32LE(b, 8, z);
+	Bytes.writeF32LE(b, 12, w);
+	return b;
+}
+
+void assertClose(string label, MemoryRange<u8> a, MemoryRange<u8> b, i32 tol) {
+	if (a.length != b.length) {
+		throw StateError(f"{label}: length mismatch {a.length} vs {b.length}");
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		i32 d = Math.abs(i32(a[i]) - i32(b[i]));
+		if (d > tol) {
+			throw StateError(f"{label}: byte {i} mismatch mtl={a[i]} sw={b[i]}");
+		}
+	}
+}
+
+Vector<MemoryRange<u8>> runRound2Suite(GPUDevice dev, string msl, bool isMetal) {
+	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	ShaderModule vMod = ShaderModule.fromMSL("quadVert", GPUShaderStage.Vertex, msl);
+	ShaderModule pSolid = ShaderModule.fromMSL("solidFrag", GPUShaderStage.Pixel, msl);
+	ShaderModule pDisc = ShaderModule.fromMSL("discardHalfFrag", GPUShaderStage.Pixel, msl);
+	ShaderModule pBord = ShaderModule.fromMSL("borderSampleFrag", GPUShaderStage.Pixel, msl);
+	ShaderModule vSpec = ShaderModule.fromMSL("specVert", GPUShaderStage.Vertex, msl);
+	ShaderReflection specRefl = ShaderReflection("specFrag", GPUShaderStage.Pixel, specConstants = [ShaderSpecConstant.fromF32(0, 0.25)]);
+	ShaderModule pSpec = ShaderModule(ShaderFormat.MSL, specRefl, msl);
+	ShaderReflection compRefl = ShaderReflection("specCompute", GPUShaderStage.Compute, workgroupX = 4, specConstants = [ShaderSpecConstant.fromF32(0, 0.25)]);
+	ShaderModule cSpec = ShaderModule(ShaderFormat.MSL, compRefl, msl);
+
+	// A. MSAA 4x + resolveTargetId + MSAA negative guards.
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	GPUTexture msaaTex = dev.createTextureWithDesc(GPUTextureDesc(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4));
+	try {
+		GPUTexture resTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+		try {
+			GPURenderPipeline msaaPipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, pSolid, sampleCount = 4, label = "msaa"));
+			try {
+				enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaaTex.id, storeOp = GPUStoreOp.DontCare, resolveTargetId = resTex.id)]));
+				enc.setRenderPipeline(msaaPipe.id);
+				enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(0.2, 0.1, 0.0, 0.5));
+				enc.setPushConstants(0, SHADER_STAGE_PIXEL, packF32x4(0.6, 0.4, 0.8, 0.0));
+				enc.draw(6);
+				enc.endRenderPass();
+				dev.queue.submit(enc.finish());
+				out.push(resTex.readMipBytes(0, 0));
+
+				// MSAA negative guards: readback, buffer copy, generateMipmaps, self-resolve, 1x-source resolve, 4x-dest resolve, OOB resolve mip.
+				bool msaaReadBad = false;
+				try {
+					MemoryRange<u8> ignored = msaaTex.readMipBytes(0, 0);
+				} catch (InvalidArgumentError err) {
+					msaaReadBad = true;
+				}
+				bool msaaGenMipBad = false;
+				try {
+					enc.reset();
+					enc.generateMipmaps(msaaTex.id);
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					msaaGenMipBad = true;
+				}
+				bool msaaCopyTexBad = false;
+				try {
+					enc.reset();
+					enc.copyTextureToTexture(TextureRegion(msaaTex.id, 0, 0, 8, 8), TextureRegion(resTex.id, 0, 0, 8, 8));
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					msaaCopyTexBad = true;
+				}
+				bool resSelfBad = false;
+				try {
+					enc.reset();
+					enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(msaaTex.id, resolveTargetId = msaaTex.id)]));
+					enc.endRenderPass();
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					resSelfBad = true;
+				}
+				bool res1xSrcBad = false;
+				try {
+					enc.reset();
+					enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(resTex.id, resolveTargetId = msaaTex.id)]));
+					enc.endRenderPass();
+					dev.queue.submit(enc.finish());
+				} catch (InvalidArgumentError err) {
+					res1xSrcBad = true;
+				}
+				if (!msaaReadBad || !msaaGenMipBad || !msaaCopyTexBad || !resSelfBad || !res1xSrcBad) {
+					throw StateError("MSAA negative guard failed");
+				}
+			} finally {
+				msaaPipe.close();
+			}
+		} finally {
+			resTex.close();
+		}
+	} finally {
+		msaaTex.close();
+	}
+
+	// B. 3D texture (4x4x4, 3 mips): upload slices 0..3, render into z=2 via depthPlane, copy z=1->z=3, generateMipmaps, readback mip0..mip2, reject mip1 z=2.
+	GPUTexture tex3d = dev.createTextureWithDesc(GPUTextureDesc(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D3, mipLevels = 3, depthOrArrayLayers = 4));
+	try {
+		GPUBuffer up3d = dev.createBuffer(256, BUFFER_USAGE_COPY_SRC);
+		try {
+			GPURenderPipeline pipe2d = dev.createRenderPipeline(RenderPipelineDesc(vMod, pSolid, label = "p2d"));
+			try {
+				MemoryRange<u8> buf = MemoryRange.allocate<u8>(256);
+				for (i32 z = 0; z < 4; z += 1) {
+					for (i32 p = 0; p < 16; p += 1) {
+						i64 o = i64(z) * 64 + i64(p) * 4;
+						buf[o] = u8((z + 1) * 40);
+						buf[o + 1] = u8(20 + z * 30);
+						buf[o + 2] = 60;
+						buf[o + 3] = 255;
+					}
+				}
+				up3d.writeBytes(0, buf);
+				enc.reset();
+				for (i32 z = 0; z < 4; z += 1) {
+					enc.copyBufferToTexture(BufferRows(up3d.id, i64(z) * 64, 16), TextureRegion(tex3d.id, 0, 0, 4, 4, 0, z));
+				}
+				enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(tex3d.id, arrayLayer = 2)]));
+				enc.setRenderPipeline(pipe2d.id);
+				enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(0.5, 0.0, 0.0, 0.5));
+				enc.setPushConstants(0, SHADER_STAGE_PIXEL, packF32x4(0.5, 0.2, 0.0, 0.0));
+				enc.draw(6);
+				enc.endRenderPass();
+				enc.copyTextureToTexture(TextureRegion(tex3d.id, 0, 0, 4, 4, 0, 1), TextureRegion(tex3d.id, 0, 0, 4, 4, 0, 3));
+				enc.generateMipmaps(tex3d.id);
+				dev.queue.submit(enc.finish());
+				for (i32 z = 0; z < 4; z += 1) {
+					out.push(tex3d.readMipBytes(0, z));
+				}
+				out.push(tex3d.readMipBytes(1, 0));
+				out.push(tex3d.readMipBytes(1, 1));
+				out.push(tex3d.readMipBytes(2, 0));
+				bool bad3dSlice = false;
+				try {
+					MemoryRange<u8> ignored = tex3d.readMipBytes(1, 2);
+				} catch (IndexError err) {
+					bad3dSlice = true;
+				}
+				if (!bad3dSlice) {
+					throw StateError("3D mip1 layer=2 must throw IndexError");
+				}
+			} finally {
+				pipe2d.close();
+			}
+		} finally {
+			up3d.close();
+		}
+	} finally {
+		tex3d.close();
+	}
+
+	// C. Cube (6 faces) + D1 (8x1) texture copy parity + depth-stencil buffer-copy rejection + bindBuffer offset validation.
+	GPUTexture cubeTex = dev.createTextureWithDesc(GPUTextureDesc(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.Cube, depthOrArrayLayers = 6));
+	try {
+		GPUTexture d1Tex = dev.createTextureWithDesc(GPUTextureDesc(8, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D1));
+		try {
+			GPUBuffer cBuf = dev.createBuffer(512, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_UNIFORM);
+			try {
+				GPUBuffer d1Out = dev.createBuffer(32, BUFFER_USAGE_COPY_DST);
+				try {
+					MemoryRange<u8> cb = MemoryRange.allocate<u8>(512);
+					for (i32 f = 0; f < 6; f += 1) {
+						for (i32 p = 0; p < 16; p += 1) {
+							i64 o = i64(f) * 64 + i64(p) * 4;
+							cb[o] = u8(30 + f * 35);
+							cb[o + 1] = u8(255 - f * 30);
+							cb[o + 2] = 90;
+							cb[o + 3] = 255;
+						}
+					}
+					for (i32 x = 0; x < 8; x += 1) {
+						i64 o = 384 + i64(x) * 4;
+						cb[o] = u8(x * 30);
+						cb[o + 1] = u8(250 - x * 20);
+						cb[o + 2] = 123;
+						cb[o + 3] = 255;
+					}
+					cBuf.writeBytes(0, cb);
+					enc.reset();
+					for (i32 f = 0; f < 6; f += 1) {
+						enc.copyBufferToTexture(BufferRows(cBuf.id, i64(f) * 64, 16), TextureRegion(cubeTex.id, 0, 0, 4, 4, 0, f));
+					}
+					enc.copyTextureToTexture(TextureRegion(cubeTex.id, 0, 0, 4, 4, 0, 1), TextureRegion(cubeTex.id, 0, 0, 4, 4, 0, 4));
+					enc.copyBufferToTexture(BufferRows(cBuf.id, 384, 32), TextureRegion(d1Tex.id, 0, 0, 8, 1));
+					enc.copyTextureToBuffer(TextureRegion(d1Tex.id, 0, 0, 8, 1), BufferRows(d1Out.id, 0, 32));
+					dev.queue.submit(enc.finish());
+					out.push(cubeTex.readMipBytes(0, 1));
+					out.push(cubeTex.readMipBytes(0, 4));
+					MemoryRange<u8> d1Read = MemoryRange.allocate<u8>(32);
+					d1Out.readInto(0, d1Read);
+					out.push(d1Read);
+
+					bool d1GenBad = false;
+					try {
+						enc.reset();
+						enc.generateMipmaps(d1Tex.id);
+						dev.queue.submit(enc.finish());
+					} catch (InvalidArgumentError err) {
+						d1GenBad = true;
+					}
+					bool unalignedOffBad = false;
+					try {
+						enc.reset();
+						enc.beginComputePass();
+						enc.bindBuffer(0, cBuf.id, 2);
+					} catch (InvalidArgumentError err) {
+						unalignedOffBad = true;
+					}
+					bool eqLenOffBad = false;
+					try {
+						enc.reset();
+						enc.beginComputePass();
+						enc.bindBuffer(0, cBuf.id, cBuf.byteLength);
+						enc.endComputePass();
+						dev.queue.submit(enc.finish());
+					} catch (IndexError err) {
+						eqLenOffBad = true;
+					}
+					if (!d1GenBad || !unalignedOffBad || !eqLenOffBad) {
+						throw StateError("D1/bindBuffer validation guard failed");
+					}
+				} finally {
+					d1Out.close();
+				}
+			} finally {
+				cBuf.close();
+			}
+		} finally {
+			d1Tex.close();
+		}
+	} finally {
+		cubeTex.close();
+	}
+
+	// D. depthBias pipeline switch (no leak!) + discard-before-stencil parity + depth-stencil copy rejection.
+	StencilFaceState sReplace = StencilFaceState(passOp = GPUStencilOp.Replace);
+	GPUTexture colD = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+	try {
+		GPUTexture d32 = dev.createTexture(8, 8, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET);
+		try {
+			GPUTexture dsTex = dev.createTexture(8, 8, GPUFormat.D24PlusStencil8, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUBuffer dsTmp = dev.createBuffer(256, BUFFER_USAGE_COPY_DST);
+				try {
+					GPURenderPipeline pipeBiased = dev.createRenderPipeline(RenderPipelineDesc(vMod, pSolid, depthStencil = DepthStencilState(GPUFormat.D32Float, GPUCompareOp.LessEqual, depthWrite = true, depthBias = DepthBias(400000.0)), label = "biased"));
+					try {
+						GPURenderPipeline pipeClean = dev.createRenderPipeline(RenderPipelineDesc(vMod, pSolid, depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), label = "clean"));
+						try {
+							GPURenderPipeline pipeDiscSt = dev.createRenderPipeline(RenderPipelineDesc(vMod, pDisc, depthStencil = DepthStencilState(GPUFormat.D24PlusStencil8, GPUCompareOp.Always, depthWrite = true, stencilFront = sReplace), label = "discSt"));
+							try {
+								enc.reset();
+								enc.beginRenderPass(ColorAttachmentDesc(colD.id), DepthStencilAttachmentDesc(d32.id));
+								enc.setRenderPipeline(pipeBiased.id);
+								enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(0.0, 0.0, 1.0, 0.5));
+								enc.setPushConstants(0, SHADER_STAGE_PIXEL, packF32x4(0.0, 0.0, 0.0, 0.0));
+								enc.draw(6);
+								// Switch to unbiased pipeline: z=0.5 < biased depth -> MUST pass and turn RED!
+								enc.setRenderPipeline(pipeClean.id);
+								enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(1.0, 0.0, 0.0, 0.5));
+								enc.setPushConstants(0, SHADER_STAGE_PIXEL, packF32x4(0.0, 0.0, 0.0, 0.0));
+								enc.draw(6);
+								enc.endRenderPass();
+								// Discard-before-stencil pass: left half discards -> stencil remains 0; right half writes stencil 77!
+								enc.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(colD.id)], DepthStencilAttachmentDesc(dsTex.id, stencilLoadOp = GPULoadOp.Clear, stencilStoreOp = GPUStoreOp.Store)));
+								enc.setRenderPipeline(pipeDiscSt.id);
+								enc.setStencilReference(77, 77);
+								enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(0.0, 0.0, 0.0, 0.5));
+								enc.draw(6);
+								enc.endRenderPass();
+								dev.queue.submit(enc.finish());
+								out.push(colD.readMipBytes(0, 0));
+								MemoryRange<u8> dsBytes = dsTex.readMipBytes(0, 0);
+								i64 dsRp = dsTex.mipRowPitch(0);
+								u8 leftS = u8((Bytes.readU32LE(dsBytes, 4 * dsRp + 1 * 4) >> 24) & 0xFF);
+								u8 rightS = u8((Bytes.readU32LE(dsBytes, 4 * dsRp + 6 * 4) >> 24) & 0xFF);
+								if (leftS != 0 || rightS != 77) {
+									throw StateError(f"discard-before-stencil mismatch: left={leftS} right={rightS}");
+								}
+								// Verify depth-stencil CopyTextureToBuffer rejected identically on both backends.
+								bool dsCopyBad = false;
+								try {
+									enc.reset();
+									enc.copyTextureToBuffer(TextureRegion(dsTex.id, 0, 0, 8, 8), BufferRows(dsTmp.id, 0, 32));
+									dev.queue.submit(enc.finish());
+								} catch (InvalidArgumentError err) {
+									dsCopyBad = true;
+								}
+								if (!dsCopyBad) {
+									throw StateError("D24PlusStencil8 CopyTextureToBuffer must be rejected");
+								}
+							} finally {
+								pipeDiscSt.close();
+							}
+						} finally {
+							pipeClean.close();
+						}
+					} finally {
+						pipeBiased.close();
+					}
+				} finally {
+					dsTmp.close();
+				}
+			} finally {
+				dsTex.close();
+			}
+		} finally {
+			d32.close();
+		}
+	} finally {
+		colD.close();
+	}
+
+	// E. ClampToBorder linear edge blending parity + specialization reflection default vs pipeline override (render + compute).
+	GPUTexture src2x2 = dev.createTexture(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED);
+	try {
+		GPUTexture bordOut = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+		try {
+			GPUBuffer bUp = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC);
+			try {
+				GPUBuffer cOut = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+				try {
+					GPUSampler sampBordLin = dev.createSampler(SamplerDesc(mipFilter = GPUFilterMode.Nearest, addressU = GPUAddressMode.ClampToBorder, addressV = GPUAddressMode.ClampToBorder, addressW = GPUAddressMode.ClampToBorder, lodMaxClamp = 32.0));
+					try {
+						GPURenderPipeline pipeBord = dev.createRenderPipeline(RenderPipelineDesc(vMod, pBord, label = "bord"));
+						try {
+							GPURenderPipeline pipeSpecDef = dev.createRenderPipeline(RenderPipelineDesc(vSpec, pSpec, label = "specDef"));
+							try {
+								GPURenderPipeline pipeSpecOvr = dev.createRenderPipeline(RenderPipelineDesc(vSpec, pSpec, specializationConstants = [ShaderSpecConstant.fromF32(0, 0.75)], label = "specOvr"));
+								try {
+									GPUComputePipeline compSpecOvr = dev.createComputePipeline(cSpec, "compOvr", [ShaderSpecConstant.fromF32(0, 3.0)]);
+									try {
+										MemoryRange<u8> white = MemoryRange.allocate<u8>(16);
+										white.fill(255);
+										bUp.writeBytes(0, white);
+										enc.reset();
+										enc.copyBufferToTexture(BufferRows(bUp.id, 0, 8), TextureRegion(src2x2.id, 0, 0, 2, 2));
+										enc.beginRenderPass(ColorAttachmentDesc(bordOut.id));
+										enc.setRenderPipeline(pipeBord.id);
+										enc.bindTexture(0, src2x2.id);
+										enc.bindSampler(0, sampBordLin.id);
+										enc.setPushConstants(0, SHADER_STAGE_VERTEX, packF32x4(0.0, 0.0, 0.0, 0.5));
+										enc.draw(6);
+										enc.endRenderPass();
+										dev.queue.submit(enc.finish());
+										MemoryRange<u8> bPx = bordOut.readMipBytes(0, 0);
+										if (bPx[0] < 124 || bPx[0] > 132 || bPx[3] < 124 || bPx[3] > 132) {
+											throw StateError(f"ClampToBorder linear edge mismatch: rgba=({bPx[0]},{bPx[1]},{bPx[2]},{bPx[3]})");
+										}
+										out.push(bPx);
+
+										// Reflection default (0.25 -> ~64) vs pipeline override (0.75 -> ~191)
+										enc.reset();
+										enc.beginRenderPass(ColorAttachmentDesc(bordOut.id));
+										enc.setRenderPipeline(pipeSpecDef.id);
+										enc.draw(3);
+										enc.endRenderPass();
+										dev.queue.submit(enc.finish());
+										MemoryRange<u8> defPx = bordOut.readMipBytes(0, 0);
+										if (defPx[0] < 60 || defPx[0] > 68) {
+											throw StateError(f"spec reflection default mismatch: r={defPx[0]}");
+										}
+										out.push(defPx);
+
+										enc.reset();
+										enc.beginRenderPass(ColorAttachmentDesc(bordOut.id));
+										enc.setRenderPipeline(pipeSpecOvr.id);
+										enc.draw(3);
+										enc.endRenderPass();
+										enc.beginComputePass();
+										enc.setComputePipeline(compSpecOvr.id);
+										enc.bindBuffer(0, cOut.id);
+										enc.dispatch(1, 1, 1);
+										enc.endComputePass();
+										dev.queue.submit(enc.finish());
+										MemoryRange<u8> ovrPx = bordOut.readMipBytes(0, 0);
+										if (ovrPx[0] < 188 || ovrPx[0] > 194) {
+											throw StateError(f"spec pipeline override mismatch: r={ovrPx[0]}");
+										}
+										out.push(ovrPx);
+										MemoryRange<u8> cRes = MemoryRange.allocate<u8>(16);
+										cOut.readInto(0, cRes);
+										f32 c0 = Bytes.readF32LE(cRes, 0);
+										f32 c3 = Bytes.readF32LE(cRes, 12);
+										if (Math.abs(f64(c0 - 3.0)) > 0.01 || Math.abs(f64(c3 - 12.0)) > 0.01) {
+											throw StateError(f"compute spec override mismatch: c0={c0} c3={c3}");
+										}
+									} finally {
+										compSpecOvr.close();
+									}
+								} finally {
+									pipeSpecOvr.close();
+								}
+							} finally {
+								pipeSpecDef.close();
+							}
+						} finally {
+							pipeBord.close();
+						}
+					} finally {
+						sampBordLin.close();
+					}
+				} finally {
+					cOut.close();
+				}
+			} finally {
+				bUp.close();
+			}
+		} finally {
+			bordOut.close();
+		}
+	} finally {
+		src2x2.close();
+	}
+	return out;
+}
+
+bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {
+	try {
+		chain.requireAcquired(frame);
+		return true;
+	} catch (StateError err) {
+		return false;
+	}
+}
+
+@test void metalAndTheSoftwareDeviceAgreeOnSamplesLayersAndLevels() {
+	Test.needs(TestNeed.GPU);
+	string msl = shapes();
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerVertexShader("quadVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		f32x4 vp = inp.readBufferF32x4(0, 0);
+		i32 vid = inp.vertexId;
+		f32 px = (vid == 0 || vid == 2 || vid == 5) ? -1.0 : 1.0;
+		f32 py = (vid == 0 || vid == 1 || vid == 3) ? -1.0 : 1.0;
+		f32 u = (vid == 0 || vid == 2 || vid == 5) ? 0.0 : 1.0;
+		f32 v = (vid == 0 || vid == 1 || vid == 3) ? 1.0 : 0.0;
+		out.position = f32x4(px, py, vp.w, 1.0);
+		out.setVarying(0, f32x4(vp.x, vp.y, vp.z, 1.0));
+		out.setVarying(1, f32x4(u, v, 0.0, 0.0));
+	});
+	sw.registerPixelShader("solidFrag", (SoftwareFragmentInput fi) => {
+		f32x4 vc = fi.varying(0);
+		f32x4 pp = fi.readBufferF32x4(0, 0);
+		fi.emit(f32x4(vc.x + pp.x, vc.y + pp.y, vc.z + pp.z, 1.0));
+	});
+	sw.registerPixelShader("discardHalfFrag", (SoftwareFragmentInput fi) => {
+		if (fi.fragCoord.x < 4.0) {
+			fi.discard();
+			return;
+		}
+		fi.emit(f32x4(0.0, 1.0, 0.0, 1.0));
+	});
+	sw.registerPixelShader("borderSampleFrag", (SoftwareFragmentInput fi) => {
+		fi.emit(fi.sampleTexture2D(0, 0, 0.0, 0.5));
+	});
+	sw.registerVertexShader("specVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		i32 vid = inp.vertexId;
+		if (vid == 0) {
+			out.position = f32x4(-1.0, -1.0, 0.5, 1.0);
+		} else if (vid == 1) {
+			out.position = f32x4(3.0, -1.0, 0.5, 1.0);
+		} else {
+			out.position = f32x4(-1.0, 3.0, 0.5, 1.0);
+		}
+	});
+	sw.registerPixelShader("specFrag", (SoftwareFragmentInput fi) => {
+		f32 s = fi.specConstantF32(0, 0.0);
+		fi.emit(f32x4(s, 0.25, 0.5, 1.0));
+	});
+	sw.registerComputeShader("specCompute", (SoftwareComputeContext ctx) => {
+		f32 s = ctx.specConstantF32(0, 0.0);
+		ctx.writeBufferF32(0, i64(ctx.globalIdX) * 4, s * f32(ctx.globalIdX + 1));
+	});
+
+	GPUDevice swDev = GPUDevice.create(sw, GPULimits(textureRowPitchAlignment = 16));
+	try {
+		MetalBackend mtl = MetalBackend.open();
+		GPUDevice mtlDev = GPUDevice.create(mtl);
+		try {
+			Vector<MemoryRange<u8>> swImgs = runRound2Suite(swDev, msl, false);
+			Vector<MemoryRange<u8>> mtlImgs = runRound2Suite(mtlDev, msl, true);
+			if (swImgs.length != mtlImgs.length) {
+				throw StateError("image output count mismatch");
+			}
+			for (i64 i = 0; i < swImgs.length; i += 1) {
+				assertClose(f"round2_img_{i}", mtlImgs[i], swImgs[i], 2);
+			}
+			Expect.equal(swImgs.length, 15, "compared pictures");
+
+			// F. Metal-specific Round-2 proofs:
+			// 1) Direct fmemopen writeBufferBytes/readBufferInto at offset > 0 emits ZERO extra Metal command buffers!
+			GPUBuffer rwBuf = mtlDev.createBuffer(64, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+			try {
+				i64 cbsBefore = mtl.executedCommandBuffers;
+				MemoryRange<u8> init = MemoryRange.allocate<u8>(64);
+				for (i64 i = 0; i < 64; i += 1) {
+					init[i] = u8(i + 1);
+				}
+				rwBuf.writeBytes(0, init);
+				MemoryRange<u8> mid = MemoryRange.allocate<u8>(5);
+				mid[0] = 0xAA;
+				mid[1] = 0xBB;
+				mid[2] = 0xCC;
+				mid[3] = 0xDD;
+				mid[4] = 0xEE;
+				rwBuf.writeBytes(17, mid);
+				MemoryRange<u8> last = MemoryRange.allocate<u8>(1);
+				last[0] = 0x99;
+				rwBuf.writeBytes(63, last);
+				MemoryRange<u8> check = MemoryRange.allocate<u8>(64);
+				rwBuf.readInto(0, check);
+				MemoryRange<u8> sub = MemoryRange.allocate<u8>(5);
+				rwBuf.readInto(17, sub);
+				if (mtl.executedCommandBuffers != cbsBefore) {
+					throw StateError(f"offset write/read emitted extra Metal CBs: {mtl.executedCommandBuffers - cbsBefore}");
+				}
+				if (check[16] != 17 || check[17] != 0xAA || check[21] != 0xEE || check[22] != 23 || check[62] != 63 || check[63] != 0x99 || sub[0] != 0xAA || sub[4] != 0xEE) {
+					throw StateError("direct offset write/read corrupted bytes");
+				}
+			} finally {
+				rwBuf.close();
+			}
+
+			// 2) Preloaded metal.loadLibrary(msl) + mandatory [[function_constant(0)]] resolution!
+			mtl.loadLibrary(msl);
+			GPUTexture preOut = mtlDev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPURenderPipeline prePipe = mtlDev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromLibrary("specVert", GPUShaderStage.Vertex), ShaderModule.fromLibrary("specFrag", GPUShaderStage.Pixel), specializationConstants = [ShaderSpecConstant.fromF32(0, 0.5)], label = "preSpec"));
+				try {
+					GPUCommandEncoder preEnc = mtlDev.createCommandEncoder();
+					preEnc.beginRenderPass(ColorAttachmentDesc(preOut.id));
+					preEnc.setRenderPipeline(prePipe.id);
+					preEnc.draw(3);
+					preEnc.endRenderPass();
+					mtlDev.queue.submit(preEnc.finish());
+					MemoryRange<u8> prePx = preOut.readMipBytes(0, 0);
+					if (prePx[0] < 124 || prePx[0] > 132) {
+						throw StateError(f"preloaded specialized function mismatch: r={prePx[0]}");
+					}
+				} finally {
+					prePipe.close();
+				}
+			} finally {
+				preOut.close();
+			}
+
+			// 3) Empty-batch fence completion + GPUFence.waitFor(ticket).
+			GPUCommandEncoder emptyEnc = mtlDev.createCommandEncoder();
+			i64 emptyTicket = mtlDev.queue.submit(emptyEnc.finish());
+			mtlDev.queue.fence.waitFor(emptyTicket);
+			if (mtlDev.queue.completedFence < emptyTicket || mtl.pollCompletedFence() < emptyTicket) {
+				throw StateError("empty batch failed to advance GPUFence");
+			}
+
+			// 4) Atomic submitAndPresent: invalid timestamp or unacquired frame executes ZERO GPU work.
+			GPUBuffer sBuf = mtlDev.createBuffer(16, BUFFER_USAGE_COPY_SRC);
+			try {
+				GPUBuffer dBuf = mtlDev.createBuffer(16, BUFFER_USAGE_COPY_DST);
+				try {
+					IGPUSwapchain msc = mtlDev.createSwapchain(SwapchainDesc(16, 16));
+					try {
+						MemoryRange<u8> pat = MemoryRange.allocate<u8>(16);
+						pat.fill(0x77);
+						sBuf.writeBytes(0, pat);
+						SwapchainFrame? mfr = msc.acquireNextDrawable(0, 1000);
+						if (mfr == null) {
+							throw StateError("Metal acquireNextDrawable returned null");
+						}
+						GPUCommandEncoder mutEnc = mtlDev.createCommandEncoder();
+						mutEnc.copyBufferToBuffer(sBuf.id, 0, dBuf.id, 0, 16);
+						GPUCommandBuffer mutCmd = mutEnc.finish();
+						i64 cbs0 = mtl.executedCommandBuffers;
+						bool mBadTime = false;
+						try {
+							mtlDev.queue.submitAndPresent(mutCmd, msc, mfr, -5);
+						} catch (InvalidArgumentError err) {
+							mBadTime = isAcquired(msc, mfr);
+						}
+						if (!mBadTime || mtl.executedCommandBuffers != cbs0) {
+							throw StateError("Metal submitAndPresent executed GPU work on invalid timestamp");
+						}
+						GPUCommandEncoder clearing = mtlDev.createCommandEncoder();
+						clearing.beginRenderPass(ColorAttachmentDesc(mfr.textureId));
+						clearing.endRenderPass();
+						msc.present(mfr, mtlDev.queue.submit(clearing.finish()), 1500);
+						i64 cbs1 = mtl.executedCommandBuffers;
+						bool mNotAcq = false;
+						try {
+							mtlDev.queue.submitAndPresent(mutCmd, msc, mfr, 2000);
+						} catch (StateError err) {
+							mNotAcq = true;
+						}
+						MemoryRange<u8> dCheck = MemoryRange.allocate<u8>(16);
+						dBuf.readInto(0, dCheck);
+						if (!mNotAcq || mtl.executedCommandBuffers != cbs1 || dCheck[0] != 0) {
+							throw StateError("Metal submitAndPresent executed GPU work on unacquired frame");
+						}
+					} finally {
+						msc.close();
+					}
+				} finally {
+					dBuf.close();
+				}
+			} finally {
+				sBuf.close();
+			}
+		} finally {
+			mtlDev.close();
+		}
+	} finally {
+		swDev.close();
+	}
+}

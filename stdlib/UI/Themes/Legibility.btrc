@@ -1,0 +1,558 @@
+//! Legibility: asks a theme for every look in every state once, and lists the texts, icons and marks that a person can't see well.
+
+import Library.Image.Color;
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, SeenColor};
+
+/// A piece in a state in which something has too little contrast to what's behind it.
+public struct Unreadable {
+	public const Piece piece;
+	public const Part part;
+	public const Color color;
+	public const Color ground;
+	public const f64 contrast;
+	public const f64 least;
+	/// What it is that can't be read, or null for what the piece itself has.
+	public const string? label = null;
+
+	/// In words for an error, with a close color that has the contrast.
+	public string toString() {
+		string what = isFill(self.piece) ? "the filled part" : isMark(self.piece) ? "the mark" : self.label || "the text";
+		return f"{self.piece} {stateIn(self.part)}: {what} {self.color} has a contrast of {tenth(self.contrast)} to {self.ground}, and needs {tenth(self.least)}. {closest(self.color, self.ground, self.least)} has it";
+	}
+}
+
+/// Two colors with too little contrast that the maker of the original publishes so, which is why the theme keeps them.
+public struct Published {
+	/// The text or the mark, and what's behind it, as a person sees them.
+	public const u32 color;
+	public const u32 ground;
+	/// Less than this is a fault all the same.
+	public const f64 contrast;
+	public const string where;
+}
+
+/// Which bits of a state are set for what a pointer does. Only what differs in practice is asked for, such as pressed with a mouse and with
+/// a finger, which hovers over nothing.
+const i64 HOVERED = 1;
+const i64 PRESSED = 2;
+const i64 OPEN = 4;
+const i64 TARGET = 8;
+
+const u8 PIECES = 38;
+const u8 PLACES = 9;
+const i64 SCALES = 4;
+/// Along how many steps of a gradient the contrast is measured. The least one can be between its ends.
+const i64 GRADIENT_STEPS = 8;
+/// So many faults are enough for a list. It looks no further then.
+const i64 MOST_FAULTS = 1000;
+
+/// The answers of one theme, looked through for what can't be read.
+///
+/// It asks for a contrast of 4.5 for texts of every size and the icons beside them, and for 7 when the person wants more contrast. The mark in a
+/// checkbox or a radio button, the filled part of a switch, a slider and a progress bar, and the icon of a button without words are shapes:
+/// they need 3, and 4.5 with more contrast. Every button is asked for twice, with words and with only an icon, so the lower limit never counts
+/// for a text. What is disabled needs it only with more contrast. That's what WCAG 2.2 says in 1.4.3, 1.4.6 and 1.4.11.
+///
+/// What's behind a piece is what the theme itself has in that place. Through a material a person can see anything, so nobody can promise
+/// a contrast there: it's measured on the theme's own window, and on the solid color that stands in for the material. On a picture a text needs
+/// a ground of its own, which is measured over white and over black.
+///
+/// Labels are asked for in each place too: in the colors that an app can give them, in the theme's own color for each `Font`, and while they stand
+/// for work. The last ones get weaker and stronger, so they need the contrast where a person reads them best.
+///
+/// A theme may keep the pairs that its maker publishes, but not for a person who wants more contrast. They are passed over one by one, so whatever
+/// else is wrong in the same state is found.
+public class Legibility {
+	private const DrawnTheme theme;
+	private const Vector<Published> published;
+	private const Vector<bool> isUsed;
+	/// For each piece and each limit every pair of colors once, in the first state in which it has them.
+	public const Vector<Unreadable> faults = [];
+	/// How many looks it has asked for.
+	public i64 asked { get; private set; } = 0;
+	/// The colors that can be behind a piece, by `Place`, for the person and the mode that are looked at.
+	private Vector<Vector<Color>> grounds = [];
+	/// Whether something in a place has to be looked at, by `Place`, and which pieces have a material or lie on one, by `Piece`. For a person who
+	/// wants less transparency nothing else changes, so nothing else is asked again.
+	private const Vector<bool> isAsked = [];
+	private const Vector<bool> hasMaterial = [];
+
+	/// Looks through `theme` for all that can't be read, but for the pairs in `published`.
+	public Legibility(DrawnTheme theme, Vector<Published> published = []) {
+		self.theme = theme;
+		self.published = published;
+		self.isUsed = published.map((_pair) => false);
+		self.isAsked.resize(i64(PLACES), true);
+		self.hasMaterial.resize(i64(PIECES), false);
+		for mode in [ThemeMode.Light, ThemeMode.Dark] {
+			self.askAll(Appearance(theme, Person()), mode);
+			self.askAll(Appearance(theme, Person(lessTransparency = true)), mode);
+		}
+		self.askAll(Appearance(theme, Person(moreContrast = true)), ThemeMode.HighContrast);
+	}
+
+	/// Those of the published pairs that no look has, or that have enough contrast wherever they are.
+	public Vector<Published> unused {
+		get {
+			Vector<Published> found = [];
+			for (i64 i = 0; i < self.published.length; i += 1) {
+				if (!self.isUsed[i]) {
+					found.push(self.published[i]);
+				}
+			}
+			return found;
+		}
+	}
+
+	private void askAll(Appearance shown, ThemeMode mode) {
+		Vector<Vector<Color>> before = self.grounds;
+		self.grounds = [];
+		for (u8 number = 0; number < PLACES; number += 1) {
+			Vector<Color> found = self.groundsOf(shown, Place(number), mode);
+			self.isAsked[i64(number)] = !shown.person.lessTransparency || !areSame(found, before[i64(number)]);
+			self.grounds.push(found);
+		}
+		self.askLabels(shown, mode);
+		for (u8 number = 0; number < PIECES; number += 1) {
+			Piece piece = Piece(number);
+			if (isShown(piece)) {
+				for role in rolesOf(piece) {
+					for meaning in meaningsOf(piece) {
+						self.askStates(shown, piece, role, meaning, mode, false);
+						if (piece == Piece.Button) {
+							self.askStates(shown, piece, role, meaning, mode, true);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	/// Asks for labels wherever one can stand.
+	private void askLabels(Appearance shown, ThemeMode mode) {
+		for (u8 number = 0; number < PLACES; number += 1) {
+			Place place = Place(number);
+			if (place == Place.Field || place == Place.Picture || !self.isAsked[i64(number)]) {
+				// No label stands in a field, and what one on a picture has behind it is up to the app.
+				continue;
+			}
+			Part part = self.theme.part(Piece.Window, 200.0, mode);
+			part.place = place;
+			for ink in [Ink.TextPrimary, Ink.TextSecondary, Ink.Accent, Ink.Danger, Ink.Warning, Ink.Success] {
+				self.askLabel(part, [part.ink(ink)], f"a label in {ink}");
+			}
+			for piece in [Piece.Window, Piece.Card, Piece.Row, Piece.Header] {
+				for role in [Font.Caption, Font.Body, Font.Subheadline, Font.Headline, Font.Title, Font.LargeTitle] {
+					Color? own = shown.textColor(piece, role, part);
+					if (own != null) {
+						self.askLabel(part, [own], f"a label in {role}");
+					}
+				}
+			}
+			part.isBusy = true;
+			for ink in [Ink.TextPrimary, Ink.TextSecondary] {
+				Vector<Color> colors = [];
+				for (i32 beat = 0; beat < 2; beat += 1) {
+					part.beat = beat;
+					Look look = shown.busyWords(part.ink(ink), part);
+					colors.extend([faded(look.text.from, look.opacity), faded(look.text.to, look.opacity)]);
+				}
+				self.askLabel(part, colors, f"a label in {ink} that stands for work");
+			}
+		}
+	}
+
+	/// Looks at a label that has each of `colors` at some time.
+	private void askLabel(Part part, Vector<Color> colors, string label) {
+		self.asked += 1;
+		f64 least = themeMinContrast(part.mode);
+		for ground in self.grounds[i64(part.place)] {
+			Color best = colors[0].over(ground);
+			for color in colors {
+				Color shown = color.over(ground);
+				best = shown.contrast(ground) > best.contrast(ground) ? shown : best;
+			}
+			f64 has = best.contrast(ground);
+			if (has < least && !self.isPublished(best, ground, has, part.mode)) {
+				self.keep(Unreadable(holderOf(part.place), part, best, ground, has, least, label));
+			}
+		}
+	}
+
+	private void askStates(Appearance shown, Piece piece, Role role, Meaning meaning, ThemeMode mode, bool hasOnlyIcon) {
+		Part part = self.theme.part(piece, 120.0, mode);
+		part.role = role;
+		part.meaning = meaning;
+		part.hasOnlyIcon = hasOnlyIcon;
+		part.value = 0.5;
+		for pointer in [0, HOVERED, PRESSED, HOVERED | PRESSED, OPEN, TARGET] {
+			part.isHovered = (pointer & HOVERED) != 0;
+			part.isPressed = (pointer & PRESSED) != 0;
+			part.isOpen = (pointer & OPEN) != 0;
+			part.isTarget = (pointer & TARGET) != 0;
+			for isOn in [false, true] {
+				part.isOn = isOn;
+				for isFocused in [false, true] {
+					part.isFocused = isFocused;
+					self.askWindows(shown, piece, part);
+				}
+				if (piece == Piece.Checkbox && isOn) {
+					part.isOn = false;
+					part.isMixed = true;
+					self.askWindows(shown, piece, part);
+					part.isMixed = false;
+				}
+				if (piece == Piece.Field || piece == Piece.SearchField) {
+					part.isWrong = true;
+					self.askWindows(shown, piece, part);
+					part.isWrong = false;
+				}
+			}
+		}
+		if (mode == ThemeMode.HighContrast) {
+			part.isTarget = false;
+			part.isFocused = false;
+			part.isEnabled = false;
+			for isOn in [false, true] {
+				part.isOn = isOn;
+				self.askWindows(shown, piece, part);
+			}
+		}
+	}
+
+	/// Asks for one state in all sizes, and for the usual size also in a part of the window that hasn't got the keys and in a window behind
+	/// others. No color depends on two of these at once.
+	private void askWindows(Appearance shown, Piece piece, Part part) {
+		Part asked = part;
+		self.askPlaces(shown, piece, asked, SCALES);
+		asked.hasKeys = false;
+		self.askPlaces(shown, piece, asked, 1);
+		asked.isActive = false;
+		self.askPlaces(shown, piece, asked, 1);
+	}
+
+	/// Asks for one state in all places and in so many `sizes`.
+	private void askPlaces(Appearance shown, Piece piece, Part part, i64 sizes) {
+		Part asked = part;
+		for (u8 number = 0; number < PLACES; number += 1) {
+			Place place = Place(number);
+			if (!canStand(piece, place) || (!self.isAsked[i64(number)] && !self.hasMaterial[i64(piece)])) {
+				continue;
+			}
+			asked.place = place;
+			for (i64 size = 0; size < sizes && self.faults.length < MOST_FAULTS; size += 1) {
+				asked.scale = size == 0 ? Scale.Regular : size == 1 ? Scale.Small : size == 2 ? Scale.Large : Scale.Huge;
+				self.ask(shown, piece, asked);
+			}
+		}
+	}
+
+	private void keep(Unreadable fault) {
+		for known in self.faults {
+			if (known.piece == fault.piece && known.least == fault.least && known.color == fault.color && known.ground == fault.ground) {
+				return;
+			}
+		}
+		if (self.faults.length < MOST_FAULTS) {
+			self.faults.push(fault);
+		}
+	}
+
+	/// Whether the theme may keep this pair, which has too little contrast.
+	private bool isPublished(Color color, Color ground, f64 contrast, ThemeMode mode) {
+		if (mode == ThemeMode.HighContrast) {
+			return false;
+		}
+		for (i64 i = 0; i < self.published.length; i += 1) {
+			Published pair = self.published[i];
+			if (color == Color.hex(pair.color) && ground == Color.hex(pair.ground)) {
+				self.isUsed[i] = true;
+				return contrast >= pair.contrast;
+			}
+		}
+		return false;
+	}
+
+	/// Asks for one look and keeps what can't be read in it: of its text, its icon and its quieter text the worst color each.
+	private void ask(Appearance shown, Piece piece, Part part) {
+		if ((isMark(piece) || piece == Piece.SwitchTrack) && !part.isOn && !part.isMixed) {
+			// There's no mark in it, and nothing is filled.
+			return;
+		}
+		self.asked += 1;
+		Look look = shown.look(piece, part);
+		Paint? ground = look.ground;
+		Paint? over = look.over;
+		if (piece == Piece.SliderFill && ground == null && over == null && look.edge == null) {
+			// A theme can leave it out, since the thumb is where the value is.
+			return;
+		}
+		Vector<Paint> track = part.place != Place.Picture && (piece == Piece.Segment || piece == Piece.MenuItem) ? self.trackUnder(shown, piece, part) : [];
+		if (ground.material != null || over.material != null || look.edge.paint.material != null) {
+			self.hasMaterial[i64(piece)] = true;
+		}
+		f64 least = leastContrast(piece, part);
+		bool isSolid = shown.person.lessTransparency || part.place == Place.Picture;
+		i64 steps = isGradient(ground) || isGradient(over) ? GRADIENT_STEPS : 0;
+		// The light at the pointer is on one place of the ground and not on the others.
+		i64 sides = over != null && over.spot > 0.0 ? 2 : 1;
+		Unreadable? text = null;
+		Unreadable? icon = null;
+		Unreadable? quiet = null;
+		for behind in self.grounds[i64(part.place)] {
+			Color below = behind;
+			for paint in track {
+				below = seen(paint, below, 0.0, isSolid);
+			}
+			if (isFill(piece)) {
+				text = self.unpublished(text, self.worse(null, piece, part, fillOf(look, below, isSolid), below, least));
+				continue;
+			}
+			for (i64 side = 0; side < sides; side += 1) {
+				Unreadable? sideText = null;
+				Unreadable? sideIcon = null;
+				Unreadable? sideQuiet = null;
+				for (i64 step = 0; step <= steps; step += 1) {
+					f64 at = steps == 0 ? 0.0 : f64(step) / f64(steps);
+					Color own = ground == null ? below : seen(ground, below, at, isSolid);
+					Color lit = over == null || side > 0 ? own : seen(over, own, at, isSolid);
+					sideText = self.worseOf(sideText, look.text, look.opacity, piece, part, lit, below, least);
+					sideIcon = self.worseOf(sideIcon, look.icon, look.opacity, piece, part, lit, below, least);
+					sideQuiet = self.worseOf(sideQuiet, look.quiet, look.opacity, piece, part, lit, below, least);
+				}
+				text = self.unpublished(text, sideText);
+				icon = self.unpublished(icon, sideIcon);
+				quiet = self.unpublished(quiet, sideQuiet);
+			}
+		}
+		for fault in [text, icon, quiet] {
+			if (fault != null) {
+				self.keep(fault);
+			}
+		}
+	}
+
+	/// The worse of `worst` and what is drawn with `paint` on `ground`, as far as the whole part lets `below` through.
+	private Unreadable? worseOf(Unreadable? worst, Paint? paint, f64 opacity, Piece piece, Part part, Color ground, Color below, f64 least) {
+		if (paint == null) {
+			return worst;
+		}
+		bool isSolid = part.place == Place.Picture;
+		Color shown = through(ground, below, opacity);
+		Unreadable? next = self.worse(worst, piece, part, through(seen(paint, ground, 0.0, isSolid), below, opacity), shown, least);
+		return isGradient(paint) ? self.worse(next, piece, part, through(seen(paint, ground, 1.0, isSolid), below, opacity), shown, least) : next;
+	}
+
+	private Unreadable? worse(Unreadable? worst, Piece piece, Part part, Color color, Color ground, f64 least) {
+		f64 has = color.contrast(ground);
+		return has >= least || (worst != null && worst.contrast <= has) ? worst : Unreadable(piece, part, color, ground, has, least);
+	}
+
+	/// The worse of `worst` and `found`, unless `found` is a published pair of the theme's original.
+	private Unreadable? unpublished(Unreadable? worst, Unreadable? found) {
+		if (found == null || self.isPublished(found.color, found.ground, found.contrast, found.part.mode)) {
+			return worst;
+		}
+		return worst != null && worst.contrast <= found.contrast ? worst : found;
+	}
+
+	/// What's behind a choice or a row of a menu, the lowest first: the box around all of them, and for the chosen one the mark that glides there.
+	private Vector<Paint> trackUnder(Appearance shown, Piece piece, Part part) {
+		Piece track = piece == Piece.Segment ? Piece.SegmentTrack : Piece.Menu;
+		Part around = self.theme.part(track, 200.0, part.mode);
+		around.place = part.place;
+		Paint? box = shown.look(track, around).ground;
+		Paint? mark = piece == Piece.Segment && part.isOn && shown.hasSegmentThumb ? shown.look(Piece.SegmentThumb, part).ground : null;
+		Vector<Paint> found = [];
+		for paint in [box, mark] {
+			if (paint != null) {
+				found.push(paint);
+				if (paint.material != null) {
+					self.hasMaterial[i64(piece)] = true;
+				}
+			}
+		}
+		return found;
+	}
+
+	/// The colors that the theme has in `place`, on its window.
+	private Vector<Color> groundsOf(Appearance shown, Place place, ThemeMode mode) {
+		if (place == Place.Picture) {
+			return [Color.white, Color.black];
+		}
+		Piece piece = holderOf(place);
+		Part window = self.theme.part(Piece.Window, 800.0, mode);
+		Part holder = self.theme.part(piece, 400.0, mode);
+		Paint? under = shown.look(Piece.Window, window).ground;
+		Paint? own = piece == Piece.Window ? null : shown.look(piece, holder).ground;
+		Vector<Color> found = [];
+		for at in [f64(0.0), 0.5, 1.0] {
+			Color below = under == null ? holder.ink(Ink.Canvas) : seen(under, holder.ink(Ink.Canvas), at, true);
+			Color color = own == null ? below : seen(own, below, at, shown.person.lessTransparency);
+			if (!found.contains(color)) {
+				found.push(color);
+			}
+		}
+		return found;
+	}
+}
+
+bool areSame(Vector<Color> some, Vector<Color> others) {
+	if (some.length != others.length) {
+		return false;
+	}
+	for (i64 i = 0; i < some.length; i += 1) {
+		if (some[i] != others[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// `color` as far as something of this opacity lets `below` through.
+Color through(Color color, Color below, f64 opacity) {
+	return opacity >= 1.0 ? color : faded(color, opacity).over(below);
+}
+
+/// The color of the filled part of a switch, a slider or a progress bar, or that of the line around it if a person sees that better.
+Color fillOf(Look look, Color below, bool isSolid) {
+	Paint? ground = look.ground;
+	Paint? over = look.over;
+	Edge? edge = look.edge;
+	Color own = ground == null ? below : seen(ground, below, 0.0, isSolid);
+	Color fill = through(over == null || over.spot > 0.0 ? own : seen(over, own, 0.0, isSolid), below, look.opacity);
+	if (edge == null || edge.width < 1.0) {
+		return fill;
+	}
+	Color line = through(seen(edge.paint, below, 0.0, isSolid), below, look.opacity);
+	return line.contrast(below) > fill.contrast(below) ? line : fill;
+}
+
+bool isGradient(Paint? paint) {
+	return paint != null && paint.from != paint.to;
+}
+
+/// The piece whose ground is behind everything in `place`.
+Piece holderOf(Place place) {
+	switch (place) {
+		case Place.Window, Place.List, Place.Picture:
+			return Piece.Window;
+		case Place.Bar:
+			return Piece.Bar;
+		case Place.Sidebar:
+			return Piece.Sidebar;
+		case Place.Card:
+			return Piece.Card;
+		case Place.Popover:
+			return Piece.Popover;
+		case Place.Dialog:
+			return Piece.Dialog;
+		case Place.Field:
+			return Piece.Field;
+	}
+}
+
+/// Whether an app can have `piece` in `place`.
+bool canStand(Piece piece, Place place) {
+	switch (piece) {
+		case Piece.Button:
+			return true;
+		case Piece.Badge:
+			return place != Place.Field;
+		case Piece.MenuItem:
+			return place == Place.Popover;
+		case Piece.Row, Piece.Header:
+			return place != Place.Field && place != Place.Bar && place != Place.Picture;
+		case Piece.Window, Piece.Bar, Piece.Sidebar, Piece.Card, Piece.Menu, Piece.Popover, Piece.Dialog, Piece.Tooltip, Piece.Message:
+			return place == Place.Window;
+		default:
+			return place != Place.Field && place != Place.Picture;
+	}
+}
+
+/// The roles that `piece` can have.
+Vector<Role> rolesOf(Piece piece) {
+	switch (piece) {
+		case Piece.Button:
+			return [Role.Main, Role.Plain, Role.Quiet, Role.Danger, Role.Send];
+		case Piece.MenuItem:
+			return [Role.Plain, Role.Danger];
+		default:
+			return [Role.Plain];
+	}
+}
+
+/// What `piece` can be about.
+Vector<Meaning> meaningsOf(Piece piece) {
+	return piece == Piece.Badge || piece == Piece.Message ? [Meaning.None, Meaning.Info, Meaning.Done, Meaning.Warning, Meaning.Failed] : [Meaning.None];
+}
+
+/// A shape that's filled as far as something is on or done.
+bool isFill(Piece piece) {
+	return piece == Piece.SwitchTrack || piece == Piece.SliderFill || piece == Piece.ProgressFill;
+}
+
+/// A shape inside a box, which isn't a letter.
+bool isMark(Piece piece) {
+	return piece == Piece.Checkbox || piece == Piece.Radio;
+}
+
+/// Whether something in `piece` has to be seen. The tracks, the thumbs and the lines hold nothing.
+bool isShown(Piece piece) {
+	switch (piece) {
+		case Piece.SwitchThumb, Piece.SliderTrack, Piece.SliderThumb, Piece.TrackEnd, Piece.ProgressTrack, Piece.SegmentTrack, Piece.SegmentThumb, Piece.TabMark, Piece.ScrollThumb, Piece.Divider, Piece.Shade, Piece.Focus, Piece.Caret:
+			return false;
+		default:
+			return true;
+	}
+}
+
+f64 leastContrast(Piece piece, Part part) {
+	if (isFill(piece) || isMark(piece) || part.hasOnlyIcon) {
+		return part.isHighContrast ? 4.5 : 3.0;
+	}
+	return themeMinContrast(part.mode);
+}
+
+/// The state of `part` in words.
+string stateIn(Part part) {
+	Vector<string> words = [f"{part.role}", f"{part.scale}"];
+	note(words, f"{part.meaning}", part.meaning != Meaning.None);
+	note(words, "with only an icon", part.hasOnlyIcon);
+	note(words, "disabled", !part.isEnabled);
+	note(words, "on", part.isOn);
+	note(words, "mixed", part.isMixed);
+	note(words, "hovered", part.isHovered);
+	note(words, "pressed", part.isPressed);
+	note(words, "open", part.isOpen);
+	note(words, "with something dragged over it", part.isTarget);
+	note(words, "focused", part.isFocused);
+	note(words, "wrong", part.isWrong);
+	note(words, "without the keys", !part.hasKeys);
+	note(words, "in a window behind", !part.isActive);
+	return f"{string.join(words, ", ")} in {part.place}, {part.mode}";
+}
+
+void note(Vector<string> words, string word, bool isSo) {
+	if (isSo) {
+		words.push(word);
+	}
+}
+
+/// `number` with one decimal, rounded down, so that 4.49 isn't said to be 4.5.
+f64 tenth(f64 number) {
+	return Math.floor(number * 10.0) / 10.0;
+}
+
+/// The color closest to `wanted` that has the contrast `least` to `ground`, on the way to black or to white.
+Color closest(Color wanted, Color ground, f64 least) {
+	Color end = Color.black.contrast(ground) > Color.white.contrast(ground) ? Color.black : Color.white;
+	for (i64 step = 1; step < 64; step += 1) {
+		Color tried = end.withAlpha(u8(step * 255 / 64)).over(wanted.withAlpha(255));
+		if (tried.contrast(ground) >= least) {
+			return tried;
+		}
+	}
+	return end;
+}

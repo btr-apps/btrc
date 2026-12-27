@@ -185,7 +185,7 @@ class DomInput {
 				return;
 			}
 			try {
-				if (type != "contextmenu" && isMenuOf(event)) {
+				if (type != "contextmenu" && isMenuOf(event) || live.question.hears(session, type, event)) {
 					return;
 				}
 				handle(live, session, event);

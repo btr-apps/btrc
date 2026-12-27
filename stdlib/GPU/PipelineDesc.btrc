@@ -145,6 +145,12 @@ public interface IGPUSwapchain {
 	/// Resizes the swapchain drawable backing store to `(width, height)`.
 	void resize(i32 width, i32 height);
 
+	/// With true, the next frames are shown together with what the program changes of the window at the same time, such as its new size. Without it a
+	/// picture can come later than the window's edge, and what it shows trembles while a person drags that. Each frame is drawn on the thread of the
+	/// window then, and waits until the GPU has taken it, so a window that isn't resized leaves it off. Only macOS and iOS need it, and elsewhere it
+	/// changes nothing.
+	void showWithWindow(bool isOn);
+
 	/// Releases swapchain resources and backing drawables.
 	@closes @noThrow void close();
 }

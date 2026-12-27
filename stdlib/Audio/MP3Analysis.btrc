@@ -1,0 +1,237 @@
+//! MP3Analysis: turns samples into the frequencies that an MP3 file has, granule by granule (ISO/IEC 11172-3, C.1.3 and C.1.5.3.3).
+
+import Library.Audio.{MP3Header, MP3Tables, MP3Transform};
+
+/// The last filter's window is over 512 samples, of which 480 are older than the 32 that it steps by.
+const i64 MP3_OLDER_SAMPLES = 480;
+
+/// A granule is looked at in three parts, as short blocks are a third as long.
+const i64 MP3_THIRDS = 3;
+
+/// A sound starts in one of four groups of bands, since a steady tone in another one would hide it. The low bands change slowly in any
+/// case. The groups are from each of these bands to the next.
+const i64 MP3_ATTACK_GROUPS = 4;
+const i64[5] MP3_ATTACK_BANDS = [2, 5, 10, 18, 32];
+
+/// A part that has so many times the energy of those before it is the start of a sound, unless it's softer than that, or than so much of
+/// all bands together.
+const f32 MP3_ATTACK_RATIO = 8.0;
+const f32 MP3_ATTACK_FLOOR = 0.000001;
+const f32 MP3_ATTACK_SHARE = 0.02;
+
+/// The numbers that all channels are analysed with.
+class MP3AnalysisFactors {
+	/// The window of the first filter, with the signs that fold it to 32 numbers.
+	const MemoryRange<f32> window;
+	/// The cosines of the first filter: a row of 32 bands for each of 32 numbers.
+	const MemoryRange<f32> bands;
+	/// The windows times the cosines of the second one: 18 rows of 36 for each kind of block, and 6 of 12 for the short ones.
+	const MemoryRange<f32> longs;
+	const MemoryRange<f32> shorts;
+
+	MP3AnalysisFactors(MP3Factors factors) {
+		MemoryRange<f32> window = MemoryRange.allocate<f32>(512);
+		for (i64 i = 0; i < 512; i += 1) {
+			window[i] = factors.last[i] / 32.0;
+		}
+		self.window = window;
+		MemoryRange<f32> bands = MemoryRange.allocate<f32>(MP3_BANDS * MP3_BANDS);
+		for (i64 m = 0; m < MP3_BANDS; m += 1) {
+			for (i64 band = 0; band < MP3_BANDS; band += 1) {
+				bands[m * MP3_BANDS + band] = f32(Math.cos(f64((2 * band + 1) * m) * Math.pi() / 64.0));
+			}
+		}
+		self.bands = bands;
+		MemoryRange<f32> longs = MemoryRange.allocate<f32>(4 * MP3_SLOTS * 36);
+		MemoryRange<f32> shorts = MemoryRange.allocate<f32>(6 * 12);
+		for (i64 block = 0; block < 4; block += 1) {
+			i64 length = block == 2 ? 12 : 36;
+			for (i64 k = 0; k < length / 2; k += 1) {
+				for (i64 i = 0; i < length; i += 1) {
+					f64 angle = Math.pi() / f64(2 * length) * f64((2 * i + 1 + length / 2) * (2 * k + 1));
+					// The decoder's window has signs for its own transform.
+					f64 value = Math.abs(f64(factors.windows[block * 36 + i])) * Math.cos(angle) * 4.0 / f64(length);
+					if (block == 2) {
+						shorts[k * length + i] = f32(value);
+					} else {
+						longs[(block * MP3_SLOTS + k) * length + i] = f32(value);
+					}
+				}
+			}
+		}
+		self.longs = longs;
+		self.shorts = shorts;
+	}
+}
+
+/// Analyses one channel. The frequencies come one granule later than the samples, because the next granule decides about the blocks.
+class MP3Analysis {
+	private const MP3AnalysisFactors factors;
+	private MemoryRange<f32> samples = MemoryRange.allocate<f32>(MP3_OLDER_SAMPLES + MP3_GRANULE);
+	/// What the first filter gave for three granules, the oldest first: a row of 32 bands for each moment.
+	private MemoryRange<f32> moments = MemoryRange.allocate<f32>(3 * MP3_GRANULE);
+	/// The energy of each group of bands in each third of these granules and of the one before, and that of all.
+	private f32[48] energies = [0.0; 48];
+	private f32[12] sums = [0.0; 12];
+	/// The frequencies, in the order that the file has them: for short blocks, all of one block of a band after those of the other.
+	MemoryRange<f32> frequencies = MemoryRange.allocate<f32>(MP3_GRANULE);
+
+	MP3Analysis(MP3AnalysisFactors factors) {
+		self.factors = factors;
+	}
+
+	/// Takes the next 576 samples from `offset` of `from`, or silence if it's null.
+	void push(const MemoryRange<f32>? from, i64 offset) {
+		MemoryRange<f32> samples = self.samples;
+		samples.copyRange(0, samples, MP3_GRANULE, MP3_OLDER_SAMPLES);
+		if (from == null) {
+			samples.fillRange(0.0, MP3_OLDER_SAMPLES, MP3_GRANULE);
+		} else {
+			samples.copyRange(MP3_OLDER_SAMPLES, from, offset, MP3_GRANULE);
+		}
+		self.moments.copyRange(0, self.moments, MP3_GRANULE, 2 * MP3_GRANULE);
+		for (i64 slot = 0; slot < MP3_SLOTS; slot += 1) {
+			self.filter(slot * MP3_BANDS, 2 * MP3_GRANULE + slot * MP3_BANDS, slot % 2 == 1);
+		}
+		for (i64 i = 0; i < 36; i += 1) {
+			self.energies[i] = self.energies[i + 12];
+		}
+		for (i64 third = 0; third < MP3_THIRDS; third += 1) {
+			i64 start = 2 * MP3_GRANULE + third * 6 * MP3_BANDS;
+			f32 sum = 0.0;
+			for (i64 group = 0; group < MP3_ATTACK_GROUPS; group += 1) {
+				f32 energy = 0.0;
+				for (i64 slot = 0; slot < 6; slot += 1) {
+					for (i64 band = MP3_ATTACK_BANDS[group]; band < MP3_ATTACK_BANDS[group + 1]; band += 1) {
+						f32 value = self.moments[start + slot * MP3_BANDS + band];
+						energy += value * value;
+					}
+				}
+				self.energies[36 + third * MP3_ATTACK_GROUPS + group] = energy;
+				sum += energy;
+			}
+			for (i64 i = 0; i < 3 && third == 0; i += 1) {
+				self.sums[3 * i] = self.sums[3 * i + 3];
+				self.sums[3 * i + 1] = self.sums[3 * i + 4];
+				self.sums[3 * i + 2] = self.sums[3 * i + 5];
+			}
+			self.sums[9 + third] = sum;
+		}
+	}
+
+	/// The first filter: 32 bands for one moment, from the 512 samples that end with the 32 at `at`. Every second band has its
+	/// frequencies the other way round, which every second moment turns.
+	private void filter(i64 at, i64 to, bool isTurned) {
+		const MemoryRange<f32> samples = self.samples;
+		const MemoryRange<f32> window = self.factors.window;
+		const MemoryRange<f32> bands = self.factors.bands;
+		MemoryRange<f32> moments = self.moments;
+		if (at < 0 || at + 512 > samples.length || window.length < 512 || bands.length < MP3_BANDS * MP3_BANDS || to < 0 || to + MP3_BANDS > moments.length) {
+			throw IndexError(at + 511, samples.length);
+		}
+		// The 64 sums over every 64th sample fold to 32, since the cosines are symmetric around the 16th.
+		f32[64] sums = [0.0; 64];
+		for (i64 part = 0; part < 8; part += 1) {
+			for (i64 i = 0; i < 64; i += 1) {
+				sums[i] += samples[at + 511 - part * 64 - i] * window[part * 64 + i];
+			}
+		}
+		f32[32] folded = [0.0; 32];
+		folded[0] = sums[16];
+		for (i64 m = 1; m <= 16; m += 1) {
+			folded[m] = sums[16 + m] + sums[16 - m];
+		}
+		for (i64 m = 17; m < 32; m += 1) {
+			folded[m] = sums[16 + m] - sums[80 - m];
+		}
+		for (i64 band = 0; band < MP3_BANDS; band += 1) {
+			moments[to + band] = 0.0;
+		}
+		for (i64 m = 0; m < MP3_BANDS; m += 1) {
+			f32 value = folded[m];
+			for (i64 band = 0; band < MP3_BANDS; band += 1) {
+				moments[to + band] += value * bands[m * MP3_BANDS + band];
+			}
+		}
+		if (isTurned) {
+			for (i64 band = 1; band < MP3_BANDS; band += 2) {
+				moments[to + band] = -moments[to + band];
+			}
+		}
+	}
+
+	/// Whether a sound starts in the middle of the block that goes over granule `granule` of the three and the next one. A long block
+	/// would spread it to both sides, where it could be heard before it starts.
+	bool startsIn(i64 granule) {
+		i64 first = 3 + 3 * granule + 2;
+		for (i64 third = first; third < first + 3; third += 1) {
+			f32 least = Math.max(MP3_ATTACK_FLOOR, self.sums[third] * MP3_ATTACK_SHARE);
+			for (i64 group = 0; group < MP3_ATTACK_GROUPS; group += 1) {
+				i64 at = third * MP3_ATTACK_GROUPS + group;
+				f32 before = Math.max(self.energies[at - MP3_ATTACK_GROUPS], self.energies[at - 2 * MP3_ATTACK_GROUPS]);
+				if (self.energies[at] > least && self.energies[at] > before * MP3_ATTACK_RATIO) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/// Works out `frequencies` for the block over the first two of the three granules. `widths` are those of the short bands.
+	void transform(MP3Block block, const MemoryRange<i32> widths) {
+		if (block == MP3Block.Short) {
+			self.transformShort(widths);
+			return;
+		}
+		const MemoryRange<f32> moments = self.moments;
+		const MemoryRange<f32> longs = self.factors.longs;
+		MemoryRange<f32> out = self.frequencies;
+		i64 first = i64(u8(block)) * MP3_SLOTS * 36;
+		if (moments.length < 2 * MP3_GRANULE || first + MP3_SLOTS * 36 > longs.length || out.length < MP3_GRANULE) {
+			throw IndexError(first, longs.length);
+		}
+		for (i64 k = 0; k < MP3_SLOTS; k += 1) {
+			f32[32] sums = [0.0; 32];
+			for (i64 i = 0; i < 36; i += 1) {
+				f32 factor = longs[first + k * 36 + i];
+				for (i64 band = 0; band < MP3_BANDS; band += 1) {
+					sums[band] += moments[i * MP3_BANDS + band] * factor;
+				}
+			}
+			for (i64 band = 0; band < MP3_BANDS; band += 1) {
+				out[band * MP3_SLOTS + k] = sums[band];
+			}
+		}
+		// What two neighbouring bands have of each other goes into one of them.
+		for (i64 band = 1; band < MP3_BANDS; band += 1) {
+			i64 edge = band * MP3_SLOTS;
+			for (i64 i = 0; i < 8; i += 1) {
+				f32 low = out[edge - 1 - i];
+				f32 high = out[edge + i];
+				out[edge - 1 - i] = low * MP3_ALIAS_COSINES[i] - high * MP3_ALIAS_SINES[i];
+				out[edge + i] = high * MP3_ALIAS_COSINES[i] + low * MP3_ALIAS_SINES[i];
+			}
+		}
+	}
+
+	private void transformShort(const MemoryRange<i32> widths) {
+		const MemoryRange<f32> shorts = self.factors.shorts;
+		MemoryRange<f32> out = self.frequencies;
+		i64 start = 0;
+		for (i64 band = 0; band < widths.length; band += 3) {
+			i64 width = i64(widths[band]);
+			for (i64 each = 0; each < 3 * width; each += 1) {
+				i64 line = start / 3 + each % width;
+				i64 filterBand = line / 6;
+				i64 k = line % 6;
+				i64 first = 6 + 6 * (each / width);
+				f32 sum = 0.0;
+				for (i64 i = 0; i < 12; i += 1) {
+					sum += self.moments[(first + i) * MP3_BANDS + filterBand] * shorts[k * 12 + i];
+				}
+				out[start + each] = sum;
+			}
+			start += 3 * width;
+		}
+	}
+}

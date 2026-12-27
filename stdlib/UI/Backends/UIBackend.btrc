@@ -93,7 +93,7 @@
 //!   color of the system that follows the appearance by itself, by `foregroundInkOf` and `backgroundInkOf`. A color of the app's own has
 //!   no `Ink`, and stays as it is. The person switches between light and dark: `SetTheme`. They choose another accent color or more
 //!   contrast: `session.readColorsAgain()`. High contrast for all apps wins over each mode that an app, a test or the system asks for:
-//!   the backend says in `hasHighContrast` whether it's on, and the session does the rest. The system's colors stay as the system gives
+//!   the backend says in `person` whether it's on, and the session does the rest. The system's colors stay as the system gives
 //!   them. A contrast of 4.5 to 1 counts for the colors that UI or a theme chooses.
 //! - Texts: `fontOf` gives what a text is for, and the backend takes the system's font for that. Only an app's own has a size. A `family`
 //!   takes the place of the system's in both, with the system's size and weight for what the text is for. When the system hasn't got it, the
@@ -150,6 +150,8 @@
 //!   has one adds its system in `requireAreas`. Steps of undo that the system keeps for the text go when `PROP_BIT_TEXT` brings another one.
 //! - Symbols: `iconOf` says which one a button has before its title, or alone without a title. `IconCatalog` has the name of each in the
 //!   system's own set. `PROP_BIT_ICON` says that it's another one.
+//! - Options: `optionIconOf(tree, node, index)` has the icon of an option of a segmented control, which stands before the word where the control
+//!   can show both, and else the word stays. With `isTabs(tree, node)` a screen reader says tab where the system has that role.
 //! - Popovers: in a window narrower than `ViewLook.sheetsBelow`, `isSheet(node)` is true for a popover, and `PROP_BIT_MATERIAL` says when
 //!   that has changed. The layout puts it at the lower edge of the window, as wide as the window and as high as its content, outside of
 //!   its parent. The backend presents it as the system's own sheet, with the size of the node. The system's sheet moves it, dims what is
@@ -172,8 +174,12 @@
 //! - Coming and going: a view that goes stays visible until it has faded, and `isVisible` is false after that. It takes no room, no
 //!   press and no focus as soon as it goes, and `ViewTree.isLeaving` says so to a screen reader, for which it's gone.
 //! - Scrolling to something that isn't in view: the tree gets the place of each frame, as after a scroll of the app.
-//! `reducesMotion` is what the person has chosen in the system. Then nothing moves, and all of it is at its end at once. When they
-//! change that, the backend calls `session.readColorsAgain()`.
+//! With `person.lessMotion` nothing moves, and all of it is at its end at once.
+//!
+//! **The person's settings.** `person` has all that a person has chosen in their system for every app, as it is now. When the system says that
+//! one of them has changed, or that something has and not what, the backend calls `session.followPerson()`. That's one call for all of them, and
+//! nothing happens when all are as before. What the backend itself keeps of the old ones, such as a measured text, it forgets first. A backend
+//! that doesn't ask its system for one of them yet leaves it out, and `person.notAsked` lists it.
 //!
 //! **Screen readers.** `ariaLabelOf` and the control's own title and value name a node. What the app names with `labeled` has that in
 //! `ariaLabelOf`, and `isListOf(host, node)` says that a node is a list, for "Songs, list". A label for which `isHeading(tree, node)` is true is a heading, by which
@@ -223,9 +229,11 @@ import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
+import Library.UI.Backends.DrawnWindow;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Person;
 import Library.UI.Question;
 import Library.UI.Services.UIServices;
 import Library.UI.Theme;
@@ -256,13 +264,9 @@ public interface IUIBackend {
 	/// The room, the corners and the sizes that the system gives a view that says nothing. It's read again whenever `formLook` is.
 	ViewLook viewLook { get; }
 
-	/// Whether the person has asked the system for less motion. It's read again after `session.readColorsAgain()`.
-	bool reducesMotion { get; }
-
-	/// Whether the person has high contrast on for all apps: a contrast theme of Windows, forced colors in a browser, or more contrast on
-	/// the other systems. Then the session shows `ThemeMode.HighContrast`, whichever mode anyone asks for. It's read again after `SetTheme`
-	/// and after `session.readColorsAgain()`.
-	bool hasHighContrast { get; }
+	/// What the person has chosen for all apps, as the system says it now. The session reads it at the start, after `SetTheme`, and in
+	/// `session.followPerson()`, `readColorsAgain()` and `measureAgain()`.
+	Person person { get; }
 
 	/// Sends to `session` from now on what a person does in the window, or to nobody for null. Its first frame is laid out already.
 	void attachSession(UISession? session);
@@ -397,14 +401,17 @@ public struct OpenedWindow {
 	public const ThemeMode theme;
 	/// Takes pictures of the window, for a test and the driver of the app. Null where that can't be done.
 	public const IFrameCapture? capture;
+	/// Takes a view that btrc draws in place of the system's controls. Null on a system that has none yet.
+	public const IUIDrawnWindow? drawn;
 
-	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null) {
+	public OpenedWindow(IUIBackend backend, Size size, f64 refreshHz, f64 scale, ThemeMode theme, IFrameCapture? capture = null, IUIDrawnWindow? drawn = null) {
 		self.backend = backend;
 		self.size = size;
 		self.refreshHz = refreshHz;
 		self.scale = scale;
 		self.theme = theme;
 		self.capture = capture;
+		self.drawn = drawn;
 	}
 }
 

@@ -1,0 +1,4 @@
+# The smallest program with a theme: one real window of the system, whose controls btrc draws.
+[package]
+name = "ThemeWindow"
+stdlib = ["Library.Commands", "Library.Core", "Library.UI", "Library.UI.Themes"]

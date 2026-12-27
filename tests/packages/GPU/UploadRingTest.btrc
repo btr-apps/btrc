@@ -1,0 +1,247 @@
+//! `UploadRing`: the GPU never reads bytes that were handed out again, and a full ring says so.
+
+import Library.Core.Math;
+import Library.Core.Math.Random;
+import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CommandEncoder, Device, Queue, Settings, UploadRing};
+import Library.Testing.Test;
+import GPUTests.SlowGPU;
+
+/// 4,000 frames of random uploads, beside a list of the bytes that the GPU still reads.
+@test(timeoutMs = 60000) void theGPUNeverReadsBytesThatWereHandedOutAgain() {
+	Test.prints([
+		"0 handed out early, 0 misaligned, 0 allocations, true true true true",
+		"true, 24576 in use",
+	]);
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open();
+	try {
+		GPUBuffer dst = dev.createBuffer(32768, BUFFER_USAGE_COPY_DST);
+		try {
+			UploadRing ring = UploadRing(dev, 65536, 24576);
+			Random random = Random(7);
+			// Two encoders record at the same time, so their bytes lie between each other's in the ring.
+			Vector<GPUCommandEncoder> encoders = [dev.createCommandEncoder("uploads"), dev.createCommandEncoder("more uploads")];
+			Vector<GPUCommandBuffer> buffers = [GPUCommandBuffer.empty(), GPUCommandBuffer.empty()];
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(24576);
+			// The GPU reads the bytes of the ring between `from` and `to` until it has finished `until`.
+			Vector<i64> from = Vector<i64>(100000);
+			Vector<i64> to = Vector<i64>(100000);
+			Vector<i64> until = Vector<i64>(100000);
+			Vector<i64> encoder = Vector<i64>(100000);
+			i64 handedOutEarly = 0;
+			i64 misaligned = 0;
+			i64 full = 0;
+			i64 slices = 0;
+			i64 dropped = 0;
+			i64 refused = 0;
+			i64 before = 0;
+			for (i64 f = 0; f < 4000; f += 1) {
+				if (f == 500) {
+					before = Runtime.allocationCount() - gpu.refusalAllocations;
+				}
+				// The GPU is up to six submissions behind.
+				gpu.follow(dev, random.nextRange(0, 7));
+				encoders[0].reset();
+				encoders[1].reset();
+				i64 first = until.length;
+				i64 count = random.nextRange(0, 6);
+				for (i64 i = 0; i < count; i += 1) {
+					i64 size = random.nextRange(1, 3000) * 4;
+					i64 which = random.nextRange(0, 2);
+					i64 alignment = i64(4) << random.nextRange(0, 8);
+					UploadSlice? slice = ring.slice(encoders[which], size, alignment);
+					if (slice == null) {
+						full += 1;
+						continue;
+					}
+					slices += 1;
+					misaligned += (slice.offset & (alignment - 1)) == 0 ? 0 : 1;
+					// The ring keeps bytes of 64 command buffers at most, and those have five slices or fewer.
+					for (i64 b = Math.max(until.length - 400, 0); b < until.length; b += 1) {
+						handedOutEarly += until[b] > gpu.done && slice.offset < to[b] && from[b] < slice.offset + size ? 1 : 0;
+					}
+					slice.write(0, bytes.sliceTo(size));
+					slice.copyToBuffer(dst);
+					from.push(slice.offset);
+					to.push(slice.offset + size);
+					until.push(I64_MAX);
+					encoder.push(which);
+				}
+				// One of ten command buffers is dropped, and the GPU refuses another one: it never reads their bytes. The second
+				// encoder goes first in half of the frames.
+				i64 early = random.nextRange(0, 2);
+				for (i64 turn = 0; turn < 2; turn += 1) {
+					i64 which = (early + turn) & 1;
+					i64 outcome = random.nextRange(0, 10);
+					gpu.refuses = outcome == 1;
+					i64 ticket = outcome == 0 ? 0 : gpu.submit(dev, encoders[which], buffers[which]);
+					dropped += outcome == 0 ? 1 : 0;
+					refused += outcome == 1 && ticket == 0 ? 1 : 0;
+					for (i64 b = first; b < until.length; b += 1) {
+						if (encoder[b] == which) {
+							until[b] = ticket;
+						}
+					}
+				}
+				gpu.refuses = false;
+			}
+			i64 allocations = Runtime.allocationCount() - gpu.refusalAllocations - before;
+			Console.print(f"{handedOutEarly} handed out early, {misaligned} misaligned, {allocations} allocations, {slices > 3000} {full > 100} {dropped > 200} {refused > 200}");
+			// When the GPU has caught up, a whole frame fits.
+			gpu.follow(dev, 0);
+			encoders[0].reset();
+			encoders[1].reset();
+			Console.print(f"{ring.slice(encoders[0], 24576) != null}, {ring.usedBytes} in use");
+		} finally {
+			dst.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+i64 submitEmpty(GPUDevice dev) {
+	return dev.queue.submit(dev.createCommandEncoder().finish());
+}
+
+@test void fullRingsAndDroppedEncoders() {
+	Test.prints([
+		"too much: one frame of this UploadRing can upload from 1 to 1024 bytes, not 1028",
+		"true true false",
+		"1024 in use",
+		"twice: the commands '' use memory of a ring or a TileStore, which was theirs for one submission: record them again",
+		"true false true, 1536 in use",
+		"1024 in use",
+		"dropped: the commands of this UploadSlice were submitted or dropped, so the bytes aren't theirs any more",
+		"the GPU refuses it, 1024 in use",
+		"1536 and 1024 in use",
+		"offsets 0 256, boundary 1 171",
+		"false true, 1024 in use, 7",
+		"true wrapped, 0 stale uploads, reclaimed true",
+	]);
+	SlowGPU gpu = SlowGPU();
+	GPUDevice dev = gpu.open();
+	try {
+		GPUBuffer dst = dev.createBuffer(1024, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+		try {
+			UploadRing ring = UploadRing(dev, 2048, 1024);
+			MemoryRange<u8> half = filled(512, 1);
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			try {
+				ring.uploadToBuffer(enc, dst, 0, filled(1028, 1));
+				Console.print("too much: accepted");
+			} catch (IError e) {
+				Console.print(f"too much: {e.message()}");
+			}
+			Console.print(f"{ring.uploadToBuffer(enc, dst, 0, half)} {ring.uploadToBuffer(enc, dst, 512, half)} {ring.uploadToBuffer(enc, dst, 0, half)}");
+			submitEmpty(dev);
+			GPUCommandBuffer once = enc.finish();
+			i64 ticket = dev.queue.submit(once);
+			Console.print(f"{ring.usedBytes} in use");
+			// Its bytes are for the next one, so the same commands can't run again before they are recorded again.
+			try {
+				dev.queue.submit(once);
+				Console.print("twice: accepted");
+			} catch (IError e) {
+				Console.print(f"twice: {e.message()}");
+			}
+			// The next frame takes the other half, and the one after it finds nothing until the GPU has read the first.
+			GPUCommandEncoder second = dev.createCommandEncoder();
+			bool fits = ring.uploadToBuffer(second, dst, 0, half) && ring.uploadToBuffer(second, dst, 512, half);
+			dev.queue.submit(second.finish());
+			GPUCommandEncoder third = dev.createCommandEncoder();
+			bool early = ring.uploadToBuffer(third, dst, 0, half);
+			gpu.done = ticket;
+			Console.print(f"{fits} {early} {ring.uploadToBuffer(third, dst, 0, half)}, {ring.usedBytes} in use");
+			// Commands that are dropped give their bytes back at once. So do those that the GPU refuses.
+			UploadSlice? kept = ring.slice(third, 4);
+			third.reset();
+			Console.print(f"{ring.usedBytes} in use");
+			if (kept != null) {
+				try {
+					kept.write(0, half.sliceTo(4));
+					Console.print("dropped: accepted");
+				} catch (IError e) {
+					Console.print(f"dropped: {e.message()}");
+				}
+			}
+			ring.uploadToBuffer(third, dst, 0, half);
+			gpu.refuses = true;
+			try {
+				dev.queue.submit(third.finish());
+				Console.print("accepted");
+			} catch (IError e) {
+				Console.print(f"{e.message()}, {ring.usedBytes} in use");
+			}
+			// A command buffer that isn't submitted keeps them until it is cleared, or goes.
+			gpu.refuses = false;
+			third.reset();
+			ring.uploadToBuffer(third, dst, 0, half);
+			GPUCommandBuffer unused = third.finish();
+			i64 waiting = ring.usedBytes;
+			unused.clear();
+			Console.print(f"{waiting} and {ring.usedBytes} in use");
+			// A slice can have the whole ring once the GPU has read what came before.
+			UploadRing small = UploadRing(dev, 1024, 1024);
+			GPUCommandEncoder fourth = dev.createCommandEncoder();
+			UploadSlice? start = small.slice(fourth, 100, 256);
+			UploadSlice? padded = small.slice(fourth, 300, 256);
+			if (start == null || padded == null) {
+				throw StateError("both aligned slices should fit");
+			}
+			start.write(0, filled(100, 1));
+			start.copyToBuffer(dst);
+			padded.write(0, filled(300, 171));
+			padded.copyToBuffer(dst, 100);
+			dev.queue.submit(fourth.finish());
+			GPUCommandEncoder fifth = dev.createCommandEncoder();
+			bool tooEarly = small.slice(fifth, 1024) != null;
+			gpu.follow(dev, 0);
+			MemoryRange<u8> boundary = dst.readBytes(99, 2);
+			Console.print(f"offsets {start.offset} {padded.offset}, boundary {boundary[0]} {boundary[1]}");
+			UploadSlice? all = small.slice(fifth, 1024);
+			if (all != null) {
+				all.write(1020, filled(4, 7));
+				all.copyToBuffer(dst);
+			}
+			i64 whole = small.usedBytes;
+			dev.queue.submit(fifth.finish());
+			gpu.follow(dev, 0);
+			Console.print(f"{tooEarly} {all != null && all.offset == 0}, {whole} in use, {dst.readBytes(1020, 4)[3]}");
+			// Keep one upload in flight so the next one has to wrap instead of starting with an empty ring.
+			MemoryRange<u8> data = filled(768, 0);
+			MemoryRange<u8> got = filled(data.length, 0);
+			i64 previous = 0;
+			i64 wraps = 0;
+			i64 wrong = 0;
+			for (i64 frame = 0; frame < 8; frame += 1) {
+				gpu.follow(dev, 1);
+				GPUCommandEncoder next = dev.createCommandEncoder();
+				UploadSlice? part = ring.slice(next, data.length);
+				if (part == null) {
+					throw StateError("two uploads should fit");
+				}
+				wraps += part.offset < previous ? 1 : 0;
+				previous = part.offset;
+				data[0] = u8(frame + 1);
+				data[data.length - 1] = u8(255 - frame);
+				part.write(0, data);
+				part.copyToBuffer(dst, 256);
+				dev.queue.submit(next.finish());
+				dst.readInto(256, got);
+				wrong += got[0] == data[0] && got[got.length - 1] == data[data.length - 1] ? 0 : 1;
+			}
+			gpu.follow(dev, 0);
+			GPUCommandEncoder last = dev.createCommandEncoder();
+			bool reclaimed = ring.slice(last, 256) != null && ring.usedBytes == 256;
+			last.reset();
+			Console.print(f"{wraps > 1} wrapped, {wrong} stale uploads, reclaimed {reclaimed}");
+		} finally {
+			dst.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

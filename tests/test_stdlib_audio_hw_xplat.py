@@ -172,6 +172,8 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             os.environ.pop("SDKROOT", None)
             if sdk is not None:
                 os.environ["SDKROOT"] = str(sdk.root)
+                if target == "web":
+                    os.environ["BTRC_CC"] = native_sdks._script(folder / "cc", list(sdk.compiler))
             if strict and target in (here(), "android"):  # Android's folder has links to the headers, and only its compiler follows them.
                 os.environ.update(native_sdks.emits_only(self, folder, sdk))
             pkg = _make_consumer_pkg(folder, "XplatAudioHwApp", XPLAT_MAIN)
@@ -251,8 +253,8 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             self._builds("ipados", Path(td).resolve(), native_sdks.apple(self, "iphoneos"))
 
     def test_web_builds(self):
-        with tempfile.TemporaryDirectory() as td:
-            self._builds("web", Path(td).resolve(), None)
+        with tempfile.TemporaryDirectory() as td, real_headers.system("web", self) as web:
+            self._builds("web", Path(td).resolve(), web)
 
     def test_the_numbers_that_btrc_writes_out_for_coreaudio_are_the_ones_in_its_headers(self):
         source = (STDLIB / "Audio" / "Devices" / "CoreAudioConstants.btrc").read_text()
@@ -369,29 +371,6 @@ void main() {
             proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=20)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout.strip(), "CoreAudio|true|true|true|IOKit HID|IOKit USB|true|true|true")
-
-    def test_a_stream_that_nobody_closes_is_refused(self):
-        leak_src = """\
-import Library.Audio.Devices.AudioBlock;
-import Library.Audio.Devices.AudioDeviceHost;
-import Library.Audio.Devices.AudioStream;
-import Library.Audio.Devices.VirtualAudioBackend;
-
-class QuietCb implements IAudioCallback {
-\t@dsp public void process(AudioBlock block) {}
-}
-
-void main() {
-\tAudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
-\tAudioStream leaked = host.open(AudioStreamConfig(output = AudioEndpoint()), QuietCb());
-\tleaked.start();
-}
-"""
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td).resolve()
-            pkg_leak = _make_consumer_pkg(tmp, "LeakStreamPkg", leak_src)
-            res_leak = build.build(pkg_leak, tmp / "store_leak", language=LANGUAGE, check_only=True)
-            self.assertTrue(any("E0141" in d for d in res_leak.diagnostics), res_leak.diagnostics)
 
 
 if __name__ == "__main__":

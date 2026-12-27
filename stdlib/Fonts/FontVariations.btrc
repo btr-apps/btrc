@@ -1,0 +1,102 @@
+//! FontVariations: how much the numbers of a font change with its axes.
+
+import Library.Fonts.FontPart;
+
+const i64 LONG_NUMBERS = 0x8000;
+/// What a list says where a number doesn't change with the axes.
+const i64 UNCHANGED = 0xFFFF;
+
+/// How much of a change counts at `place` on one axis: all of it at `peak`, and none from `start` back and from `end` on.
+@inline f32 shareAt(f32 place, f32 start, f32 peak, f32 end) {
+	if (peak == 0.0 || place == peak || start > peak || peak > end || (start < 0.0 && end > 0.0)) {
+		return 1.0;
+	}
+	if (place <= start || place >= end) {
+		return 0.0;
+	}
+	return place < peak ? (place - start) / (peak - start) : (end - place) / (end - peak);
+}
+
+/// The changes of many numbers in one table, for one setting of the axes. The table calls it an item variation store.
+class FontVariations {
+	private const FontPart store;
+	/// How much each of its regions counts at this setting.
+	private MemoryRange<f32> shares;
+
+	FontVariations(FontPart store, const MemoryRange<f32> places) {
+		self.store = store;
+		FontPart regions = store.from(store.u32At(2));
+		i64 axes = regions.u16At(0);
+		i64 count = regions.u16At(2) & 0x7FFF;
+		if (axes != places.length) {
+			throw FormatError(f"a table is for {axes} axes, and the font has {places.length}");
+		}
+		regions.require(4, count, Math.max(1, axes * 6));
+		self.shares = MemoryRange.allocate<f32>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			f32 share = 1.0;
+			for (i64 axis = 0; axis < axes; axis += 1) {
+				i64 at = 4 + (i * axes + axis) * 6;
+				share *= shareAt(places[axis], regions.fractionAt(at), regions.fractionAt(at + 2), regions.fractionAt(at + 4));
+			}
+			self.shares[i] = share;
+		}
+	}
+
+	/// How much the number `inner` in the group `outer` changes, in the units of the font.
+	f32 changeOf(i64 outer, i64 inner) {
+		if (outer == UNCHANGED && inner == UNCHANGED) {
+			return 0.0;
+		}
+		if (outer >= self.store.u16At(6)) {
+			throw FormatError("a number changes as a group says that isn't there");
+		}
+		FontPart group = self.store.from(self.store.u32At(8 + outer * 4));
+		if (inner >= group.u16At(0)) {
+			return 0.0;
+		}
+		i64 wide = group.u16At(2);
+		i64 regions = group.u16At(4);
+		bool isLong = (wide & LONG_NUMBERS) != 0;
+		wide = Math.min(wide & 0x7FFF, regions);
+		i64 small = isLong ? 2 : 1;
+		i64 at = 6 + regions * 2 + inner * (wide * small * 2 + (regions - wide) * small);
+		f32 change = 0.0;
+		for (i64 i = 0; i < regions; i += 1) {
+			i64 region = group.u16At(6 + i * 2);
+			if (region >= self.shares.length) {
+				throw FormatError("a change is for a region that isn't there");
+			}
+			i64 size = i < wide ? small * 2 : small;
+			f32 share = self.shares[region];
+			if (share != 0.0) {
+				change += share * f32(size == 4 ? group.i32At(at) : size == 2 ? group.i16At(at) : i64(i8(u8(group.u8At(at)))));
+			}
+			at += size;
+		}
+		return change;
+	}
+}
+
+/// How much the width of `glyph` changes. `widths` is the table `HVAR`.
+f32 widthChangeOf(FontPart widths, FontVariations changes, i64 glyph) {
+	i64 mapAt = widths.u32At(8);
+	if (mapAt == 0) {
+		return changes.changeOf(0, glyph);
+	}
+	FontPart map = widths.from(mapAt);
+	i64 form = map.u8At(1);
+	bool isLong = map.u8At(0) == 1;
+	i64 count = isLong ? map.u32At(2) : map.u16At(2);
+	if (count == 0) {
+		return changes.changeOf(0, glyph);
+	}
+	i64 size = ((form >> 4) & 3) + 1;
+	i64 at = (isLong ? 6 : 4) + Math.min(glyph, count - 1) * size;
+	i64 entry = 0;
+	for (i64 i = 0; i < size; i += 1) {
+		entry = entry << 8 | map.u8At(at + i);
+	}
+	i64 bits = (form & 0xF) + 1;
+	return changes.changeOf(entry >> bits, entry & ((1 << bits) - 1));
+}

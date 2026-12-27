@@ -99,19 +99,32 @@ void captureAreas(Vector<Win32Area> areas, f64 scale, FrameBuffer into) {
 		if (i > 0 && !(area.isPopup && area.isShown)) {
 			continue;
 		}
-		RECT size = GetClientRect(area.window);
-		if (size.right < 1 || size.bottom < 1) {
-			continue;
-		}
 		PixelPlace place = PixelPlace.of(area.rect, areas[0].rect.origin, scale);
-		Win32Sheet sheet = Win32Sheet(i64(size.right), i64(size.bottom));
-		try {
-			if (PrintWindow(area.window, sheet.context, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) {
-				throw PlatformError("PrintWindow", -1);
-			}
-			sheet.copyTo(into, i64(place.left), i64(place.top));
-		} finally {
-			sheet.end();
+		captureContent(area.window, i64(place.left), i64(place.top), into);
+	}
+}
+
+/// Draws `dialog`, which Windows shows over `window`, at its place in the picture of that, without its title bar.
+void captureDialog(HWND dialog, HWND window, FrameBuffer into) {
+	MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+	ClientToScreen(dialog, corner);
+	ScreenToClient(window, corner);
+	captureContent(dialog, i64(corner[0].x), i64(corner[0].y), into);
+}
+
+/// Draws what is in `window` with its corner at `left`, `top` of the picture, in pixels.
+void captureContent(HWND window, i64 left, i64 top, FrameBuffer into) {
+	RECT size = GetClientRect(window);
+	if (size.right < 1 || size.bottom < 1) {
+		return;
+	}
+	Win32Sheet sheet = Win32Sheet(i64(size.right), i64(size.bottom));
+	try {
+		if (PrintWindow(window, sheet.context, PW_CLIENTONLY | PW_RENDERFULLCONTENT) == 0) {
+			throw PlatformError("PrintWindow", -1);
 		}
+		sheet.copyTo(into, left, top);
+	} finally {
+		sheet.end();
 	}
 }

@@ -1,0 +1,137 @@
+//! Behind: what the window shows below a material, sharp and as ever smaller and softer pictures.
+//!
+//! Each level has half of the width and height of the one before. A pixel of it is the sum of 16 pixels with the weights 1, 3, 3, 1 in
+//! each direction, so every level is as soft as a Gaussian of about its own pixel. A blur of any strength is then a mix of two levels,
+//! read through a cubic B-spline. It costs the same for every radius, and one set of levels is enough for all materials of a window.
+
+import Library.Core.MemoryRange;
+import Library.Image.Image;
+
+/// How many softer levels there are below the sharp picture. The last one has a pixel for 256 by 256.
+const i64 SOFT_LEVELS = 8;
+
+/// Between which two levels a blur lies: `level` and the next one, and how much of the next one is mixed in. Level -1 is the sharp
+/// picture as it is, and level 0 is the same one through the spline.
+struct SoftMix {
+	i32 level;
+	f32 next;
+}
+
+/// How soft a level is that is read through the spline, as the square of its standard deviation in pixels.
+f32 softnessOf(i32 level) {
+	return level < 0 ? f32(0.0) : 0.5833333 * exp2(2.0 * f32(level)) - 0.25;
+}
+
+/// The levels for a Gaussian with the standard deviation `sigma`, in pixels.
+SoftMix softMixOf(f32 sigma) {
+	f32 wanted = sigma * sigma;
+	i32 level = -1;
+	for (i32 n = 0; n < 8; n += 1) {
+		if (softnessOf(n) <= wanted) {
+			level = n;
+		}
+	}
+	f32 from = softnessOf(level);
+	return SoftMix(level, clamp((wanted - from) / (softnessOf(level + 1) - from), 0.0, 1.0));
+}
+
+/// The four places between pixels that a cubic B-spline reads around `at`, and how much the ones to the right and below count.
+struct SplinePlaces {
+	f32x2 low;
+	f32x2 high;
+	f32x2 share;
+}
+
+/// `at` is in pixels of the level.
+SplinePlaces splineAt(f32x2 at) {
+	f32x2 whole = floor(at - f32x2(0.5));
+	f32x2 t = at - f32x2(0.5) - whole;
+	f32x2 square = t * t;
+	f32x2 cube = square * t;
+	f32x2 first = (f32x2(1.0) - t * 3.0 + square * 3.0 - cube) / 6.0;
+	f32x2 second = (f32x2(4.0) - square * 6.0 + cube * 3.0) / 6.0;
+	f32x2 fourth = cube / 6.0;
+	f32x2 third = f32x2(1.0) - first - second - fourth;
+	f32x2 right = third + fourth;
+	return SplinePlaces(whole + f32x2(-0.5) + second / (first + second), whole + f32x2(1.5) + fourth / right, right);
+}
+
+/// The levels of the software painter.
+class Behind {
+	/// The width and the height of each level, and its pixels. Level 0 is the sharp picture.
+	private const Vector<i64> widths = [];
+	private const Vector<i64> heights = [];
+	private const Vector<MemoryRange<f32x4>> levels = [];
+
+	Behind(i64 width, i64 height) {
+		i64 across = width;
+		i64 down = height;
+		for (i64 level = 0; level <= SOFT_LEVELS; level += 1) {
+			self.widths.push(across);
+			self.heights.push(down);
+			self.levels.push(MemoryRange.allocate<f32x4>(across * down));
+			across = Math.max(across / 2, 1);
+			down = Math.max(down / 2, 1);
+		}
+	}
+
+	i64 width { get => self.widths[0]; }
+	i64 height { get => self.heights[0]; }
+
+	/// Takes the picture as it is now, and makes the levels.
+	void take(Image image) {
+		MemoryRange<f32x4> sharp = self.levels[0];
+		for (i64 y = 0; y < self.height; y += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
+				sharp[y * self.width + x] = image.pixelAt(x, y);
+			}
+		}
+		for (i64 level = 1; level <= SOFT_LEVELS; level += 1) {
+			MemoryRange<f32x4> to = self.levels[level];
+			for (i64 y = 0; y < self.heights[level]; y += 1) {
+				for (i64 x = 0; x < self.widths[level]; x += 1) {
+					f32x2 middle = f32x2(f32(x) * 2.0 + 1.0, f32(y) * 2.0 + 1.0);
+					f32x4 sum = self.between(level - 1, middle + f32x2(-0.75, -0.75)) + self.between(level - 1, middle + f32x2(0.75, -0.75)) + self.between(level - 1, middle + f32x2(-0.75, 0.75)) + self.between(level - 1, middle + f32x2(0.75, 0.75));
+					to[y * self.widths[level] + x] = sum * 0.25;
+				}
+			}
+		}
+	}
+
+	/// The color at `at`, in pixels of a level, mixed from the four around it. Beyond the edge it goes on as it is there.
+	private f32x4 between(i64 level, f32x2 at) {
+		f32x2 low = floor(at - f32x2(0.5));
+		f32x2 part = at - f32x2(0.5) - low;
+		i64 x = i64(low.x);
+		i64 y = i64(low.y);
+		f32x4 above = mix(self.texel(level, x, y), self.texel(level, x + 1, y), part.x);
+		f32x4 below = mix(self.texel(level, x, y + 1), self.texel(level, x + 1, y + 1), part.x);
+		return mix(above, below, part.y);
+	}
+
+	private f32x4 texel(i64 level, i64 x, i64 y) {
+		i64 width = self.widths[level];
+		return self.levels[level][Math.clamp(y, 0, self.heights[level] - 1) * width + Math.clamp(x, 0, width - 1)];
+	}
+
+	/// The sharp picture at a place of the window, in pixels.
+	f32x4 sharpAt(f32x2 pixel) {
+		return self.between(0, pixel);
+	}
+
+	/// The picture with a blur of the standard deviation `sigma`, in pixels.
+	f32x4 softAt(f32x2 pixel, f32 sigma) {
+		SoftMix levels = softMixOf(sigma);
+		return mix(self.levelAt(i64(levels.level), pixel), self.levelAt(i64(levels.level) + 1, pixel), levels.next);
+	}
+
+	private f32x4 levelAt(i64 level, f32x2 pixel) {
+		if (level < 0) {
+			return self.sharpAt(pixel);
+		}
+		SplinePlaces places = splineAt(pixel / exp2(f32(level)));
+		f32x4 above = mix(self.between(level, places.low), self.between(level, f32x2(places.high.x, places.low.y)), places.share.x);
+		f32x4 below = mix(self.between(level, f32x2(places.low.x, places.high.y)), self.between(level, places.high), places.share.x);
+		return mix(above, below, places.share.y);
+	}
+}

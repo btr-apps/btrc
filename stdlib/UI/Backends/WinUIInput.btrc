@@ -5,7 +5,8 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{Win32Constants, Win32Input, Win32Keys, Win32Scroll, WinUIViews};
+import Library.UI.Backends.{UIBackend, Win32Constants, Win32Input, Win32Keys, Win32Scroll, WinUIFields, WinUIPeers, WinUIViews};
+import Library.UI.ControlCatalog;
 import Library.UI.Input.{HeldKeys, Keymap, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Tree.Session;
@@ -119,7 +120,8 @@ class WinUIInput {
 	}
 
 	/// Gives a key to the session before WinUI gets it, and returns true if WinUI shouldn't. `field` is the field in which a person types now.
-	bool key(UISession session, TextBox? field, KeyRoutedEventArgs event) {
+	/// Return is a new line in one of several lines.
+	bool key(UISession session, WinUIPeer? field, KeyRoutedEventArgs event) {
 		var (number, isExtended) = numberOfKey(event);
 		// Shift, Control and Alt alone do nothing yet.
 		self.isByKey = self.isByKey || number < 0x10 || number > 0x12;
@@ -133,17 +135,18 @@ class WinUIInput {
 		}
 		string name = pressed.key;
 		HeldKeys held = heldKeys();
-		bool isReturn = name == "return" || name == "enter";
 		bool isWriting = held.ctrl == held.alt && !held.meta;
+		bool isArea = field.kind == ControlKind.TextArea;
+		bool isReturn = (name == "return" || name == "enter") && !isArea;
 		if (isWriting && !isReturn && name != "escape" && name != "tab") {
 			return false;
 		}
-		if (held == HeldKeys(ctrl = true) && (name == "a" || name == "c" || name == "v" || name == "x" || name == "z")) {
+		if (held == HeldKeys(ctrl = true) && (name == "a" || name == "c" || name == "v" || name == "x")) {
 			return false;
 		}
 		bool isTaken = session.pressKey(pressed);
 		if (isReturn && !session.isClosed) {
-			field.selectAll();
+			editIn(field, TextEdit.SelectAll);
 		}
 		return isTaken || isReturn;
 	}

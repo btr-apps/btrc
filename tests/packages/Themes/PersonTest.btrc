@@ -1,0 +1,181 @@
+//! What a person has chosen in the settings of their system goes before what a theme says.
+
+import Library.Core.Math.Curve;
+import Library.Image.Color;
+import Library.Testing.{Expect, Test};
+import Library.UI.Backends.DrawnUIBackend;
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.{Appearance, DrawnTheme, Legibility, Look, Move, Paint, Part, Redmond, SeenColor, TextStyle};
+
+/// Glass bars, a shadow and a swing for everything, and a gray text that can't be read on a hovered plain button.
+class Loud extends DrawnTheme {
+	private const Material glass = Material(20.0, Color(255, 255, 255, 128), Color.hex(0xF0F0F0FF));
+	private const Vector<Shadow> shadows = [Shadow(8.0, 16.0, Color(0, 0, 0, 80))];
+	private const Move swing = Move.on(Spring.Bouncy);
+	private const Move glide = Move.along(0.25, Curve.bezier(0.0, 0.0, 0.58, 1.0));
+
+	public Loud() {
+		super();
+	}
+
+	public override Look bar(Part part) {
+		return Look.on(Paint.through(self.glass), Paint.light(0.8, Blend.Take), 12.0).shadowed(self.shadows);
+	}
+
+	public override Look button(Part part) {
+		Look look = super.button(part).round(Corners.all(9.0)).shadowed(self.shadows);
+		if (part.role == Role.Plain && part.isHovered && part.mode == ThemeMode.Light) {
+			look.text = Paint.flat(Color.hex(0x909090FF));
+		}
+		return look;
+	}
+
+	public override Look arriving(Piece piece, Part part) {
+		return self.look(piece, part).faded(0.5, 0.8).moved(y = 20.0);
+	}
+
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		return change == Change.Color ? self.glide : self.swing;
+	}
+}
+
+string shown(Look look) {
+	Paint? ground = look.ground;
+	Edge? edge = look.edge;
+	Edge? ring = look.ring;
+	return f"{ground.from || Color.transparent}{ground.material != null ? " glass" : ""}, text {look.text.from}, line {edge.paint.from || Color.transparent} {edge.width || 0.0}, ring {ring.width || 0.0}, corner {look.corner.topStart}, shadows {look.depth.length || 0}, {look.opacity} of {look.size} at {look.y}";
+}
+
+@test void withMoreContrastEachPieceHasTheColorsOfTheTable() {
+	Test.prints([
+		"#000000, text #FFFFFF, line #FFFFFF 1, ring 0, corner 9, shadows 0, 1 of 1 at 0",
+		"#000000, text #78C8FF, line #78C8FF 1, ring 0, corner 9, shadows 0, 1 of 1 at 0",
+		"#78C8FF, text #000000, line #78C8FF 1, ring 2, corner 9, shadows 0, 1 of 1 at 0",
+		"#000000, text #E2E8F2, line #E2E8F2 1, ring 0, corner 9, shadows 0, 1 of 1 at 0",
+		"#000000, text #FFFFFF, line #FFFFFF 1, ring 0, corner 12, shadows 0, 1 of 1 at 0",
+	]);
+	Loud theme = Loud();
+	Appearance seen = Appearance(theme, Person(moreContrast = true), DrawnUIBackend(100, 100, ThemeMode.HighContrast));
+	Part part = theme.part(Piece.Button, 120.0, ThemeMode.HighContrast);
+	part.role = Role.Plain;
+	Console.print(shown(seen.look(Piece.Button, part)));
+	part.isHovered = true;
+	Console.print(shown(seen.look(Piece.Button, part)));
+	part.isHovered = false;
+	part.isFocused = true;
+	part.role = Role.Main;
+	Console.print(shown(seen.look(Piece.Button, part)));
+	part.isFocused = false;
+	part.isEnabled = false;
+	Console.print(shown(seen.look(Piece.Button, part)));
+	Console.print(shown(seen.look(Piece.Bar, theme.part(Piece.Bar, 300.0, ThemeMode.HighContrast))));
+}
+
+@test void withMoreContrastAThemeWithAFrameHasTheRingOnlyThere() {
+	Redmond theme = Redmond();
+	Appearance seen = Appearance(theme, Person(moreContrast = true));
+	Part part = theme.part(Piece.Button, 120.0, ThemeMode.HighContrast);
+	part.isFocused = true;
+	part.isFocusFromKeys = true;
+	part.around = Piece.Button;
+	Expect.isTrue(seen.hasFocusFrame);
+	Expect.isTrue(seen.look(Piece.Button, part).ring == null, "the button has a ring beside its frame");
+	Expect.isTrue(seen.look(Piece.Focus, part).ring != null, "the frame of the button has no ring");
+	part.around = Piece.Field;
+	Expect.isTrue(seen.look(Piece.Focus, part).ring == null, "a field has a frame, though its line says that it has the focus");
+	part.around = Piece.Button;
+	part.isFocused = false;
+	Expect.isTrue(seen.look(Piece.Focus, part).ring == null, "a button without the focus has a frame");
+}
+
+@test void theOtherSettingsChangeSizesMovesAndMaterials() {
+	Test.prints([
+		"a button 32 and 50, a switch 20, a card 0",
+		"a line 18, weights 400 and 600",
+		"a form 0.4 and 0, a color 0.25, a fade 0",
+		"a card comes from 0.5 0.8 20, and 0 1 0",
+		"#FFFFFF80 glass, text #FFFFFFCC, line #00000000 0, ring 0, corner 12, shadows 1, 1 of 1 at 0",
+		"#F0F0F0, text #FFFFFFCC, line #00000000 0, ring 0, corner 12, shadows 1, 1 of 1 at 0",
+	]);
+	Loud theme = Loud();
+	Part part = theme.part(Piece.Button, 120.0);
+	Appearance usual = Appearance(theme, Person());
+	Appearance large = Appearance(theme, Person(boldText = true, textSize = 2.0));
+	Console.print(f"a button {usual.room(Piece.Button, part).height} and {large.room(Piece.Button, part).height}, a switch {large.room(Piece.SwitchTrack, part).height}, a card {large.room(Piece.Card, part).height}");
+	Console.print(f"a line {usual.text(Piece.Button, Font.Body, TextUse.Control, part).line}, weights {usual.text(Piece.Button, Font.Body, TextUse.Control, part).weight} and {large.text(Piece.Button, Font.Body, TextUse.Control, part).weight}");
+	Appearance calm = Appearance(theme, Person(lessMotion = true));
+	Console.print(f"a form {usual.move(Change.Form, Piece.Button, part, 10.0).seconds} and {calm.move(Change.Form, Piece.Button, part, 10.0).seconds}, a color {calm.move(Change.Color, Piece.Button, part, 0.0).seconds}, a fade {calm.move(Change.FadeIn, Piece.Button, part, 0.0).spring.bounce || -1.0}");
+	Look coming = usual.arriving(Piece.Card, part);
+	Look calmly = calm.arriving(Piece.Card, part);
+	Console.print(f"a card comes from {coming.opacity} {coming.size} {coming.y}, and {calmly.opacity} {calmly.size} {calmly.y}");
+	Part bar = theme.part(Piece.Bar, 300.0);
+	Console.print(shown(usual.look(Piece.Bar, bar)));
+	Console.print(shown(Appearance(theme, Person(lessTransparency = true)).look(Piece.Bar, bar)));
+}
+
+@test void aTextThatCantBeReadIsNamedWithItsState() {
+	Test.prints([
+		"Piece.Button Role.Plain, Scale.Regular, hovered in Place.Window, ThemeMode.Light: the text #909090 has a contrast of 2.8 to #F1F1F2, and needs 4.5. #6C6C6C has it",
+		"#000000 #92B4D6 #5686D6",
+	]);
+	Legibility found = Legibility(Loud());
+	Unreadable? gray = null;
+	for fault in found.faults {
+		if (fault.piece == Piece.Button && fault.part.role == Role.Plain && gray == null) {
+			gray = fault;
+		}
+	}
+	Console.print(f"{gray != null ? gray.toString() : "nothing"}");
+	Console.print(f"{mixed(Blend.Take, Color.white, Color.hex(0x123456FF))} {mixed(Blend.Add, Color.hex(0xFFFFFF80), Color.hex(0x123456FF))} {mixed(Blend.Luminosity, Color.hex(0x808080FF), Color.hex(0x2050A0FF))}");
+}
+
+/// Its captions are too pale for a light window. Its busy words are that at times, and not at others.
+class Pale extends DrawnTheme {
+	public Pale() {
+		super();
+	}
+
+	public override Color? textColor(Piece _piece, Font role, Part part) {
+		return role == Font.Caption && part.mode == ThemeMode.Light ? Color.hex(0x999999FF) : null;
+	}
+}
+
+@test void aLabelNeedsTheContrastToo() {
+	Vector<string> labels = [];
+	for fault in Legibility(Pale()).faults {
+		string? label = fault.label;
+		if (label != null && fault.color == Color.hex(0x999999FF)) {
+			Expect.equal(label, "a label in Font.Caption");
+			Expect.equal(fault.part.mode, ThemeMode.Light);
+			labels.push(label);
+		}
+		Expect.isTrue(label == null || !label.endsWith("stands for work"), fault.toString());
+	}
+	Expect.isTrue(!labels.isEmpty, "the pale captions weren't found");
+}
+
+/// Its buttons have a gray text and a quieter one that is a little darker, on white.
+class Faint extends DrawnTheme {
+	public Faint() {
+		super();
+	}
+
+	public override Look button(Part _part) {
+		return Look.on(Paint.flat(Color.white), Paint.flat(Color.hex(0x999999FF)), 4.0).withQuiet(Paint.flat(Color.hex(0x888888FF)));
+	}
+}
+
+@test void aPublishedPairHidesNothingElse() {
+	Legibility found = Legibility(Faint(), [Published(0x999999FF, 0xFFFFFFFF, 2.84, "the gray text"), Published(0x123456FF, 0xFFFFFFFF, 1.0, "a pair that no look has")]);
+	i64 count = 0;
+	for fault in found.faults {
+		if (fault.piece == Piece.Button && fault.part.mode != ThemeMode.HighContrast) {
+			Expect.equal(fault.color, Color.hex(0x888888FF));
+			count += 1;
+		}
+	}
+	Expect.equal(count, 1);
+	Expect.equal(found.unused.length, 1);
+	Expect.equal(found.unused[0].where, "a pair that no look has");
+}

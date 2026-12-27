@@ -260,13 +260,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: limits the memory of the program there, and a browser is several programs"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_audio_graph.SoundFileTest.test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises",
-]
-
-[[cannot]]
 why = "looks at this computer: at the memory and the registers of the process that it starts there, which has no secret of the page"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
@@ -298,13 +291,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "looks at this computer: at its Vulkan drivers"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
-]
-
-[[cannot]]
 why = "btrc has no WebGPU backend yet, so a page has only the software device"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
@@ -322,7 +308,6 @@ tests = [
 why = "PipeWire and ALSA are of Linux alone"
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
-	"tests.test_audio_linux.AlsaTests",
 	"tests.test_audio_linux.PipeWireHeaderTests",
 	"tests.test_audio_linux.PipeWireTests",
 ]
@@ -357,16 +342,8 @@ tests = [
 why = "this test opens the system's own GPU as Vulkan, and on Windows that's Direct3D 12"
 on = ["windows"]
 tests = [
-	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_draws_the_scenes_as_the_rules_allow",
 	"tests.test_stdlib_gpu_software.DeviceTests.test_vulkan_without_24_bits_of_depth_draws_the_scenes_too",
-	"tests.test_gpu_shared.OnDevices.test_vulkan",
-	"tests.test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_vulkan_gpu_agrees_with_the_software_device",
-	"tests.test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_vulkan_tells_a_driver_for_the_cpu_from_a_gpu",
-	"tests.test_stdlib_gpu_rules.GpuRuleTests.test_vulkan_keeps_the_rules",
-	"tests.test_stdlib_gpu_rules.GpuRuleTests.test_vulkan_refuses_a_float_mode_that_the_device_lacks",
-	"tests.test_gpu_mipmaps.Mipmaps.test_vulkan",
 	"tests.test_gpu_textures.Textures.test_vulkan",
-	"tests.test_gpu_new_buffers.NewBuffers.test_vulkan",
 	"tests.test_stdlib_gpu_faults.GpuFaultTests.test_frames_are_presented_to_a_surface",
 	"setUpClass (tests.test_stdlib_gpu_failing_driver_xplat.VulkanFailureTests)",
 ]
@@ -386,18 +363,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "the guest has no NVIDIA card"
-on = ["windows"]
-tests = [
-	"tests.test_gpu_shared.OnDevices.test_cuda",
-	"tests.test_stdlib_gpu_vk_d3d12.GpuLinuxLiveTests.test_cuda_gpu_agrees_with_the_software_device",
-	"tests.test_gpu_mipmaps.Mipmaps.test_cuda",
-	"tests.test_gpu_textures.Textures.test_cuda",
-	"tests.test_gpu_textures.Textures.test_cuda_says_what_is_wrong",
-	"tests.test_gpu_new_buffers.NewBuffers.test_cuda",
-]
-
-[[cannot]]
 why = "iOS and iPadOS let no app open HID devices"
 on = ["iphone", "iphone27", "ipad"]
 tests = [
@@ -410,9 +375,3 @@ on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
 ]
-
-[[cannot]]
-why = "the simulator's MTLCommandBuffer.GPUEndTime is wrong: it says 3.8 ms for 20 million steps that wait for each other, and the program waits 608 ms"
-on = ["iphone", "iphone27", "ipad"]
-tests = ["tests.test_stdlib_gpu_xplat.GpuXplatTests.test_a_frame_that_the_gpu_finishes_late_is_late"]
-

@@ -1,0 +1,166 @@
+//! How a theme sets its texts.
+
+import Library.Fonts.FontFamily;
+import Library.Fonts.System.InstalledFont;
+import Library.UI.ThemeCatalog;
+
+/// What a text belongs to, since some makers have a family for each. `Control` is what a person acts on, with the names and numbers around
+/// it. `Reading` is what is read in lines, such as an article, or an answer that speaks to the person. `Code` has letters of equal width.
+public enum TextUse : u8 { Control = 0, Reading = 1, Code = 2 }
+
+/// What the shipped font needs to look like the original at one weight: a number of its own for the weight, for which its lines are as thick,
+/// and as part of the size how much more room there is between any two letters and between words. `size` is the size of the text that this holds
+/// for, or 0 if it's the same for all.
+public struct Fit {
+	/// The original's weight, as a `TextStyle` has it.
+	public const f64 weight;
+	/// The shipped font's.
+	public const f64 axis;
+	public const f64 tracking = 0.0;
+	public const f64 wordSpace = 0.0;
+	public const f64 size = 0.0;
+}
+
+/// A family of fonts for all systems: the one that ships with the theme, and the one to use instead where a system has it. A theme makes each
+/// once, and writes its texts in the numbers of the original.
+///
+/// A font that stands in for another has other proportions. `size`, `ascent`, `descent`, `cut` and `fits` correct that where the shipped one is
+/// used, so that a text of 14 points has the height, the length, the place and the thickness that it has in the original. The system's font needs
+/// none of that.
+public class Typeface {
+	/// The family that the app brings with it. Its licence allows that.
+	public const FontFamily shipped;
+	/// The family by system, or null to use the shipped one there.
+	public const string? onApple;
+	public const string? onWindows;
+	public const string? onAndroid;
+	public const string? onLinux;
+	/// How much larger the shipped one is set than the text's size says.
+	public const f64 size;
+	/// The height of a line above and below the baseline, as part of the text's size. Null is what the font itself says.
+	public const f64? ascent;
+	public const f64? descent;
+	/// The size that the shipped font's letters are always drawn for, or null for that of the text.
+	public const f64? cut;
+	/// By weight, and by size within one weight. Between two of them the numbers go evenly from one to the other, and beyond the last they stay.
+	/// Without any, the shipped font gets the original's weight and nothing more.
+	public const Vector<Fit> fits;
+	/// The one of these families that the system here has and that can be read, or null.
+	public const FontFamily? installed;
+
+	public Typeface(FontFamily shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null, f64? cut = null, Vector<Fit>? fits = null) {
+		self.shipped = shipped;
+		self.onApple = onApple;
+		self.onWindows = onWindows;
+		self.onAndroid = onAndroid;
+		self.onLinux = onLinux;
+		self.size = size;
+		self.ascent = ascent;
+		self.descent = descent;
+		self.cut = cut;
+		self.fits = fits == null ? [] : fits;
+		self.installed = installedFamily(onApple, onWindows, onAndroid, onLinux);
+	}
+
+	/// What the shipped font needs for a text of `weight` and `size`.
+	public Fit fitFor(f64 weight, f64 size) {
+		if (self.fits.isEmpty) {
+			return Fit(weight, weight);
+		}
+		f64 low = self.fits[0].weight;
+		f64 high = self.fits[self.fits.length - 1].weight;
+		for fit in self.fits {
+			if (fit.weight <= weight) {
+				low = fit.weight;
+			} else {
+				high = fit.weight;
+				break;
+			}
+		}
+		Fit one = self.fitAt(low, size);
+		return weight <= low || high <= low ? one : between(one, self.fitAt(high, size), (weight - low) / (high - low));
+	}
+
+	/// The same for a weight that is in the list.
+	private Fit fitAt(f64 weight, f64 size) {
+		Fit? last = null;
+		for fit in self.fits {
+			if (fit.weight != weight) {
+				continue;
+			}
+			if (fit.size >= size) {
+				return last == null || fit.size <= last.size ? fit : between(last, fit, (size - last.size) / (fit.size - last.size));
+			}
+			last = fit;
+		}
+		return last == null ? Fit(weight, weight) : last;
+	}
+}
+
+/// The numbers that are `share` of the way from `one` to `other`.
+Fit between(Fit one, Fit other, f64 share) {
+	return Fit(
+		Math.lerp(one.weight, other.weight, share), Math.lerp(one.axis, other.axis, share), Math.lerp(one.tracking, other.tracking, share),
+		Math.lerp(one.wordSpace, other.wordSpace, share), Math.lerp(one.size, other.size, share),
+	);
+}
+
+/// How one text is set, in the numbers of the original font. A theme gives one for each `Font`, `TextUse` and `Part`, so a weight can be lighter in the dark.
+public struct TextStyle {
+	/// Null for the system's own family.
+	public const Typeface? face;
+	/// In points, before the person's setting for larger text.
+	public const f64 size;
+	/// From one line to the next, in points, for a text of `size`.
+	public const f64 line;
+	/// From 100 to 900. A font with an axis for the weight has every number, and another one takes the closest that it has.
+	public const f64 weight;
+	/// Between any two letters, and between words in addition to that, as part of the size.
+	public const f64 tracking;
+	public const f64 wordSpace;
+	/// The size that the letters are drawn for, for a font with an axis for that. Null is the text's own size.
+	public const f64? cut;
+	public const bool hasEqualDigits;
+	/// How far each line is moved up from the middle of its place, in points, for a product whose texts aren't in the middle of a control.
+	public const f64 raised;
+	/// Whether its letters are drawn as macOS does it: a little wider than the font has them, and more so in a bright color.
+	public const bool isWider;
+
+	public TextStyle(Typeface? face, f64 size, f64 line, f64 weight = 400.0, f64 tracking = 0.0, f64 wordSpace = 0.0, f64? cut = null, bool hasEqualDigits = false, f64 raised = 0.0, bool isWider = false) {
+		self.face = face;
+		self.size = size;
+		self.line = line;
+		self.weight = weight;
+		self.tracking = tracking;
+		self.wordSpace = wordSpace;
+		self.cut = cut;
+		self.hasEqualDigits = hasEqualDigits;
+		self.raised = raised;
+		self.isWider = isWider;
+	}
+
+	/// Whether a text looks the same in both. A theme makes each of its typefaces once.
+	public bool isSameAs(TextStyle other) {
+		return self.face === other.face && self.size == other.size && self.line == other.line && self.weight == other.weight && self.tracking == other.tracking && self.wordSpace == other.wordSpace && self.cut == other.cut && self.hasEqualDigits == other.hasEqualDigits && self.raised == other.raised && self.isWider == other.isWider;
+	}
+
+	/// What a window that we draw has for `role`: the system's family with our sizes.
+	public static TextStyle of(Font role) {
+		f64 size = typeScaleSize(role);
+		return TextStyle(null, size, Math.round(size * 1.4), TextStyle.weightOf(typeScaleWeight(role)));
+	}
+
+	/// `weight` as a number.
+	public static f64 weightOf(FontWeight weight) {
+		switch (weight) {
+			case FontWeight.Regular:
+				return 400.0;
+			case FontWeight.Medium:
+				return 500.0;
+			case FontWeight.Semibold:
+				return 600.0;
+			case FontWeight.Bold:
+				return 700.0;
+		}
+	}
+}

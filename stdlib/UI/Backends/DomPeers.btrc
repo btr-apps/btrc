@@ -24,6 +24,8 @@ class DomScroll {
 	private const OnScroll moved;
 	/// Whether the next place that the browser tells is one that it got from here.
 	bool isOwn = false;
+	/// Whether it begins at the top of the window, under the bar with the title.
+	bool isUnderTitle = false;
 	/// Whether cells in it have got other items since `DomItems.settle`, and whether some have since the last frame.
 	bool isUnsettled = false;
 	bool hasOtherItems = false;

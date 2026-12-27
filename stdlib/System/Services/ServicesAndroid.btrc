@@ -1,0 +1,82 @@
+//! Android system services: ACTION_VIEW intents and Window FLAG_KEEP_SCREEN_ON.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Interop.Android.{AndroidApp, RawAndroidApp};
+import Library.System.Services.RawAndroidServices;
+
+class AndroidAwakeCount {
+	static Atomic<i64> active = Atomic<i64>(0);
+}
+
+/// Active Android keep-screen-on window flag token.
+class AwakeToken {
+	private bool held = true;
+
+	AwakeToken() {}
+
+	~AwakeToken() {
+		self.close();
+	}
+
+	@closes @noThrow @send void close() {
+		if (!self.held) {
+			return;
+		}
+		self.held = false;
+		i64 remaining = AndroidAwakeCount.active.sub(1) - 1;
+		if (remaining <= 0) {
+			AndroidAwakeCount.active.set(0);
+			try {
+				Activity? act = AndroidApp.activity();
+				AndroidWindow? win = act == null ? null : Activity_getWindow(act);
+				if (win != null) {
+					Window_clearFlags(win, FLAG_KEEP_SCREEN_ON());
+				}
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+@blocking(io) @send void platformOpenURL(string address, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	Context? ctx = AndroidApp.context();
+	if (ctx == null) {
+		throw PlatformError("System.open", path = address, kind = ErrorKind.Unsupported, detail = "only a running Android app can open a URL");
+	}
+	AndroidUri? uri = Uri_parse(address);
+	if (uri == null) {
+		throw InvalidArgumentError(f"System.open: invalid URI '{address}'");
+	}
+	AndroidIntent intent = Intent_new(ACTION_VIEW(), uri);
+	Intent_addFlags(intent, FLAG_ACTIVITY_NEW_TASK());
+	Context_startActivity(ctx, intent);
+}
+
+@blocking(io) @send void platformOpenPath(string path, bool _isBackground) {
+	throw PlatformError("System.open", path = path, kind = ErrorKind.Unsupported, detail = "Android does not open raw file paths directly in another app");
+}
+
+@blocking(io) @send void platformShowPath(string path, bool _isBackground) {
+	throw PlatformError("System.show", path = path, kind = ErrorKind.Unsupported, detail = "Android has no desktop file manager");
+}
+
+@blocking(io) @send void platformTrashPaths(Vector<string> _paths) {
+	throw PlatformError("System.trash", kind = ErrorKind.Unsupported, detail = "Android has no system trash");
+}
+
+@noThrow @blocking(threadWait) @send AwakeToken? acquireAwakeToken(string _reason) {
+	try {
+		Activity? act = AndroidApp.activity();
+		AndroidWindow? win = act == null ? null : Activity_getWindow(act);
+		if (win == null) {
+			return null;
+		}
+		AndroidAwakeCount.active.add(1);
+		Window_addFlags(win, FLAG_KEEP_SCREEN_ON());
+		return AwakeToken();
+	} catch (IError ignored) {
+		return null;
+	}
+}

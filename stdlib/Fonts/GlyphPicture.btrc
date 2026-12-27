@@ -1,0 +1,94 @@
+//! GlyphPicture: an outline as a small gray picture, for a painter that keeps letters in a texture.
+
+import Library.Fonts.{GlyphOutline, OutlineEdges};
+
+/// No letter is drawn larger than this. A painter draws larger ones from the outline.
+const i64 MOST_SIDE = 4096;
+
+/// The pixels that a letter needs, counted from its origin on the baseline, to the right and down.
+public struct GlyphBounds {
+	public const i64 left;
+	public const i64 top;
+	public const i64 width;
+	public const i64 height;
+
+	public bool isEmpty { get => self.width <= 0 || self.height <= 0; }
+}
+
+/// Draws letters and symbols in gray. Each pixel says how much of it the outline covers, from 0 to 255, by its exact area and without any
+/// curve for the eye. It asks for no memory once `space` has been used for a letter of that size.
+public class GlyphPicture {
+	/// The pixels that `glyph` needs if the text's size is `pixels`, and its origin is `shift` of a pixel, from 0 to 1, to the right. Each of its
+	/// strokes is `wider` pixels wider and higher than in the font.
+	public static GlyphBounds boundsOf(IGlyphShapes shapes, i64 glyph, f64 pixels, f64 shift, GlyphSpace space, f64 wider = 0.0) {
+		space.hold(shapes, glyph, wider > 0.0 ? f32(wider * 0.5 / pixels) : f32(0.0));
+		if (space.outline.isEmpty) {
+			return GlyphBounds(0, 0, 0, 0);
+		}
+		OutlinePoint first = space.outline.points[0];
+		f32 left = first.x;
+		f32 top = first.y;
+		f32 right = first.x;
+		f32 bottom = first.y;
+		for point in space.outline.points {
+			left = Math.min(left, point.x);
+			top = Math.min(top, point.y);
+			right = Math.max(right, point.x);
+			bottom = Math.max(bottom, point.y);
+		}
+		f64 most = f64(MOST_SIDE);
+		i64 from = i64(Math.floor(Math.clamp(f64(left) * pixels + shift, -most, most)));
+		i64 above = i64(Math.floor(Math.clamp(f64(top) * pixels, -most, most)));
+		i64 to = i64(Math.ceil(Math.clamp(f64(right) * pixels + shift, -most, most)));
+		i64 below = i64(Math.ceil(Math.clamp(f64(bottom) * pixels, -most, most)));
+		return GlyphBounds(from, above, Math.min(to - from, MOST_SIDE), Math.min(below - above, MOST_SIDE));
+	}
+
+	/// Draws `glyph` into `into`, whose rows are `stride` bytes apart. Every pixel of its bounds is written, those that it doesn't cover too.
+	public static void draw(IGlyphShapes shapes, i64 glyph, f64 pixels, f64 shift, GlyphSpace space, MemoryRange<u8> into, i64 stride, f64 wider = 0.0) {
+		GlyphBounds bounds = GlyphPicture.boundsOf(shapes, glyph, pixels, shift, space, wider);
+		if (bounds.isEmpty) {
+			return;
+		}
+		if (stride < bounds.width || into.length < (bounds.height - 1) * stride + bounds.width) {
+			throw InvalidArgumentError("GlyphPicture.draw: the picture is larger than the room for it");
+		}
+		// A line that ends at the right edge counts for the pixel after it too.
+		i64 across = bounds.width + 2;
+		if (space.cover.length < across * bounds.height) {
+			space.cover = MemoryRange.allocate<f32>(across * bounds.height);
+		}
+		MemoryRange<f32> cover = space.cover.subrange(0, across * bounds.height);
+		cover.fill(0.0);
+		f32 scale = f32(pixels);
+		f32 moveX = f32(shift - f64(bounds.left));
+		f32 moveY = f32(-f64(bounds.top));
+		GlyphOutline outline = space.outline;
+		OutlineEdges edges = space.edges;
+		edges.begin(cover, across, bounds.height);
+		i64 start = 0;
+		for end in outline.ends {
+			OutlinePoint from = outline.points[start];
+			f32 x = from.x * scale + moveX;
+			f32 y = from.y * scale + moveY;
+			for (i64 i = start + 1; i + 1 < end; i += 2) {
+				OutlinePoint control = outline.points[i];
+				OutlinePoint to = outline.points[i + 1];
+				f32 toX = to.x * scale + moveX;
+				f32 toY = to.y * scale + moveY;
+				edges.addCurve(x, y, control.x * scale + moveX, control.y * scale + moveY, toX, toY);
+				x = toX;
+				y = toY;
+			}
+			start = end;
+		}
+		edges.end();
+		for (i64 row = 0; row < bounds.height; row += 1) {
+			f32 sum = 0.0;
+			for (i64 column = 0; column < bounds.width; column += 1) {
+				sum += cover[row * across + column];
+				into[row * stride + column] = u8(Math.min(Math.abs(sum), f32(1.0)) * 255.0 + 0.5);
+			}
+		}
+	}
+}

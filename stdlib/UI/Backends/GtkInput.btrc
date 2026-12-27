@@ -64,15 +64,20 @@ class GtkInput {
 		return true;
 	}
 
-	/// Handles the event that GTK has now. True if a key was for the session, so that GTK doesn't get it.
+	/// Handles the event that GTK has now, before any widget does. True if a key was for the session, so that GTK doesn't get it.
 	private bool handle() {
 		GtkEvent? event = gtk_event_controller_get_current_event(self.controller);
 		GtkBackend? backend = self.backend;
 		UISession? session = backend.session;
-		if (event == null || backend == null || session == null || session.isClosed) {
+		if (event == null || backend == null || session == null || session.isClosed || backend.isAsking && !self.hasPress && !self.isTouched) {
 			return false;
 		}
 		i32 kind = gdk_event_get_event_type(event);
+		if (kind == code(GDK_KEY_PRESS()) || kind == code(GDK_BUTTON_PRESS()) || kind == code(GDK_TOUCH_BEGIN())) {
+			// Shows what GTK's controls have done with the one before. They send their signals in the middle of their own work, where that
+			// can't be.
+			session.finishInput();
+		}
 		if (kind == code(GDK_KEY_PRESS())) {
 			return self.key(backend, session, event);
 		}

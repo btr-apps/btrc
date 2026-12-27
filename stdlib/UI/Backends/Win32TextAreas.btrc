@@ -1,0 +1,271 @@
+//! Win32TextAreas: a field of several lines, which is Windows' own, with a bar that looks as those of the scroll views do.
+//!
+//! Only Windows knows where it breaks a text, so another field of its kind that nobody sees counts the lines for the layout. Such a field
+//! scrolls by whole lines.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Drawing, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Scroll, Win32Text, Win32TextLayout};
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{NodeStorage, TextParts, ViewTree};
+import Library.UI.View.View;
+import Library.UI.Win32.RawWin32;
+
+/// The room above and below the lines.
+const f64 AREA_DOWN = 6.0;
+/// How far Windows' field stays from the right edge, which is drawn around it.
+const f64 AREA_EDGE = 1.0;
+
+/// The room between the edge of such a field and its lines. The bar is in the one at the right.
+@realtime Insets win32AreaInsets() {
+	return Insets(FIELD_INSET, AREA_DOWN, BAR_ROOM, AREA_DOWN);
+}
+
+/// How many pixels a line can be wide in such a field with `width` points between its insets.
+@realtime i32 pixelsOfLine(f64 width, f64 scale) {
+	return i32(Math.floor(width * scale + 0.01));
+}
+
+/// `text` with the line ends that Windows' fields know. A 0 would end it there.
+string windowsLines(string text) {
+	return text.replace("\0", "").replace("\r\n", "\n").replace("\n", "\r\n");
+}
+
+/// `text` with the line ends that an app has.
+string appLines(string text) {
+	return text.replace("\r\n", "\n");
+}
+
+/// Counts the lines of a text as Windows breaks them, for the fields of one window.
+class AreaLines {
+	private const HWND window;
+	private const ControlFonts fonts = ControlFonts();
+	/// How many pixels the display has for a point.
+	f64 scale;
+	/// The field that nobody sees, once there is a text to measure, and what it has.
+	private HWND? field = null;
+	private u64 font = 0;
+	private i64 high = 1;
+	private i32 width = 0;
+	private string text = "";
+
+	AreaLines(HWND window, f64 scale) {
+		self.window = window;
+		self.scale = scale;
+	}
+
+	/// How `text` is before a width breaks it. No width has room for all of it, so that Windows is asked for each.
+	TextExtent measure(string text, SystemFont font) {
+		return TextExtent(f64(ENDLESS), text.split("\n").length, f64(self.heightOf(font)) / self.scale);
+	}
+
+	/// How many pixels a line of `font` is high.
+	i64 heightOf(SystemFont font) {
+		self.fieldWith(font);
+		return self.high;
+	}
+
+	/// How many lines `text` has in a field with `width` points for them.
+	i64 count(string text, SystemFont font, f64 width) {
+		HWND field = self.fieldWith(font);
+		i32 pixels = pixelsOfLine(width, self.scale);
+		if (pixels != self.width) {
+			self.width = pixels;
+			SetWindowPos(field, 0, 0, 0, pixels, i32(self.high), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+		}
+		if (text != self.text) {
+			self.text = text;
+			SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(text)));
+		}
+		return SendMessageW(field, EM_GETLINECOUNT, 0, 0);
+	}
+
+	private HWND fieldWith(SystemFont font) {
+		u64 wanted = self.fonts.of(font, self.scale).rawAddress();
+		HWND? known = self.field;
+		if (known != null && wanted == self.font) {
+			return known;
+		}
+		HWND field = known || createControl(0, utf8ToWideNullTerminated("EDIT"), utf8ToWideNullTerminated(""), WS_CHILD | ES_MULTILINE | ES_AUTOVSCROLL, 0, 0, 0, 0, self.window, 0);
+		self.field = field;
+		self.font = wanted;
+		SendMessageW(field, WM_SETFONT, wanted, 0);
+		SendMessageW(field, EM_SETMARGINS, EC_BOTHMARGINS, 0);
+		// The letter in the second line begins where the first line ends.
+		self.text = "\nx";
+		SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(self.text)));
+		self.high = Math.max(1, i64(highHalf(SendMessageW(field, EM_POSFROMCHAR, 2, 0))));
+		return field;
+	}
+
+	@noThrow void close() {
+		self.fonts.clear();
+	}
+}
+
+/// What a field shows now: how many lines it has, the first one that is seen, how many there is room for, and how many pixels one is high.
+struct ShownLines {
+	const i64 all;
+	const i64 first;
+	const i64 room;
+	const i64 high;
+
+	/// How many lines there are above the last ones that fill the field.
+	@realtime i64 most { get => Math.max(0, self.all - self.room); }
+}
+
+/// The fields of several lines in one window: their bars, the wheel over them, and the hint in an empty one.
+class Win32TextAreas {
+	private const Win32TextMeasurer texts;
+	private const SystemFonts fonts;
+	private const Win32Palette colors;
+	private const AreaLines lines;
+	/// The field whose bar is under the pointer or dragged.
+	private Handle<View> hovered = Handle();
+	private bool isDragged = false;
+	/// Where on the thumb the pointer is.
+	private f64 grip = 0.0;
+	/// The part of a line that the wheel has turned already.
+	private f64 turned = 0.0;
+
+	Win32TextAreas(Win32TextMeasurer texts, SystemFonts fonts, Win32Palette colors, AreaLines lines) {
+		self.texts = texts;
+		self.fonts = fonts;
+		self.colors = colors;
+		self.lines = lines;
+	}
+
+	/// Whether the pointer is over the bar of `node`.
+	bool isOver(Handle<View> node) {
+		return self.hovered == node;
+	}
+
+	private ShownLines shownIn(ViewTree tree, Handle<View> node, HWND field, i32 height) {
+		i64 high = self.lines.heightOf(self.fonts.of(tree.fontOf(node)));
+		return ShownLines(SendMessageW(field, EM_GETLINECOUNT, 0, 0), SendMessageW(field, EM_GETFIRSTVISIBLELINE, 0, 0), Math.max(1, i64(height) / high), high);
+	}
+
+	/// The bar for `shown` in a field with the corner `at`, or null when it shows all lines.
+	private ScrollBar? barOf(ShownLines shown, Point at, i32 width) {
+		f64 line = f64(shown.high) / self.lines.scale;
+		return barFor(Rect(at.x, at.y, f64(width) / self.lines.scale, f64(shown.room) * line), false, f64(shown.all) * line, f64(shown.first) * line);
+	}
+
+	private void show(HWND field, ShownLines shown, i64 line) {
+		i64 wanted = Math.clamp(line, 0, shown.most);
+		if (wanted != shown.first) {
+			// Windows would move what is on the screen already, also the bar.
+			SendMessageW(field, WM_SETREDRAW, 0, 0);
+			SendMessageW(field, EM_LINESCROLL, 0, wanted - shown.first);
+			SendMessageW(field, WM_SETREDRAW, 1, 0);
+		}
+	}
+
+	/// Fits the lines in a field that has another size now: just as wide as the layout has measured them, and with none free at the end
+	/// while there are some above.
+	void fit(ViewTree tree, Handle<View> node, Win32Peer peer, HWND field) {
+		i64 beside = i64(peer.place.width - pixelsOfLine(peer.rect.width - win32AreaInsets().horizontal, self.lines.scale));
+		if (SendMessageW(field, EM_GETMARGINS, 0, 0) != beside << 16) {
+			SendMessageW(field, EM_SETMARGINS, EC_BOTHMARGINS, beside << 16);
+		}
+		ShownLines shown = self.shownIn(tree, node, field, peer.place.height);
+		self.show(field, shown, shown.first);
+	}
+
+	/// Handles a message of the mouse for the bar of `field`. Null for one that the text needs.
+	i64? answer(ViewTree tree, Handle<View> node, Win32Peer peer, HWND field, u32 message, u64 first, i64 second) {
+		switch (message) {
+			case WM_LBUTTONDOWN, WM_LBUTTONDBLCLK:
+				ShownLines shown = self.shownIn(tree, node, field, peer.place.height);
+				ScrollBar? bar = self.barOf(shown, Point(), peer.place.width);
+				Point at = self.pointOf(second);
+				if (bar == null || !bar.track.contains(at)) {
+					return null;
+				}
+				SetCapture(field);
+				self.hovered = node;
+				self.isDragged = true;
+				bool isOnThumb = at.y >= bar.start && at.y < bar.start + bar.thumb;
+				self.grip = isOnThumb ? at.y - bar.start : bar.thumb * 0.5;
+				self.drag(field, shown, bar, at.y);
+				return 0;
+			case WM_MOUSEMOVE:
+				ShownLines shown = self.shownIn(tree, node, field, peer.place.height);
+				ScrollBar? bar = self.barOf(shown, Point(), peer.place.width);
+				Point at = self.pointOf(second);
+				if (self.isDragged && self.hovered == node) {
+					if (bar != null) {
+						self.drag(field, shown, bar, at.y);
+					}
+					return 0;
+				}
+				bool isOver = bar != null && bar.track.contains(at) && (first & MK_BUTTONS) == 0;
+				self.hovered = isOver ? node : Handle();
+				return null;
+			case WM_MOUSELEAVE:
+				self.hovered = self.isDragged ? self.hovered : Handle();
+				return null;
+			case WM_LBUTTONUP, WM_CAPTURECHANGED:
+				if (!self.isDragged || self.hovered != node) {
+					return null;
+				}
+				self.isDragged = false;
+				ReleaseCapture();
+				return 0;
+			case WM_SETCURSOR:
+				// The window around it has the arrow.
+				HWND? around = peer.around.window;
+				return self.hovered == node && around != null ? SendMessageW(around, message, first, second) : null;
+			default:
+				return null;
+		}
+	}
+
+	private Point pointOf(i64 at) {
+		return Point(f64(lowHalf(at)) / self.lines.scale, f64(highHalf(at)) / self.lines.scale);
+	}
+
+	private void drag(HWND field, ShownLines shown, ScrollBar bar, f64 at) {
+		f64 line = f64(shown.high) / self.lines.scale;
+		self.show(field, shown, i64(Math.round((at - self.grip) * bar.ratio / line)));
+	}
+
+	/// Scrolls the field by a turn of the wheel, which goes `notch` lines for 120. False if it has nothing more on that side.
+	bool wheel(ViewTree tree, Handle<View> node, Win32Peer peer, HWND field, i32 turn, f64 notch) {
+		ShownLines shown = self.shownIn(tree, node, field, peer.place.height);
+		if (turn > 0 ? shown.first == 0 : shown.first >= shown.most) {
+			self.turned = 0.0;
+			return false;
+		}
+		f64 way = self.turned - f64(turn) / WHEEL_NOTCH * notch;
+		i64 whole = i64(way);
+		self.turned = way - f64(whole);
+		self.show(field, shown, shown.first + whole);
+		return true;
+	}
+
+	/// Draws at `area` what Windows doesn't draw in such a field: the hint while it's empty, and the bar.
+	void draw(Win32Painter painter, ViewTree tree, Handle<View> node, Win32Peer peer, HWND field, Rect area, f64 opacity) {
+		string hint = GetWindowTextLengthW(field) == 0 ? tree.placeholderOf(node) : "";
+		if (!hint.isEmpty) {
+			SetText set = self.texts.setPart(node, 0, hint, self.fonts.of(tree.fontOf(node)));
+			set.setAlign(ownAlignOf(tree, node));
+			set.fit(peer.rect.width - win32AreaInsets().horizontal, area.height, 0);
+			painter.text(set, area.origin, self.colors.of(Ink.TextSecondary), opacity);
+		}
+		ScrollBar? bar = self.barOf(self.shownIn(tree, node, field, peer.place.height), area.origin, peer.place.width);
+		if (bar != null) {
+			drawBar(painter, bar, self.hovered == node, self.colors.of(Ink.TextSecondary), opacity);
+		}
+	}
+}
+
+/// Where the text of a field lies if the app says so, and otherwise at the start, also in a form: a field of Windows has a box around it,
+/// and there the box ends where the row does.
+TextAlign ownAlignOf(ViewTree tree, Handle<View> node) {
+	bool isOwn = (tree.storage.flags[tree.requireSlot(node)] & NODE_FLAG_TEXT_ALIGN) != 0;
+	return isOwn ? textAlignOf(tree, node) || TextAlign.Start : TextAlign.Start;
+}

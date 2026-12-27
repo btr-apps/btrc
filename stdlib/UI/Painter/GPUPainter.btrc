@@ -1,0 +1,291 @@
+//! GPUPainter: draws a `DrawList` into a texture, on the GPU.
+//!
+//! The device has a copy of every table. A frame copies the rows that were written since the last one, and draws the instances of the
+//! order in one call. So what a frame costs the CPU depends on what has changed, and what it costs the GPU on the pixels.
+//!
+//! Only what takes light away or reads what's behind it needs pieces of its own. For a material the picture so far is copied, and made
+//! smaller and softer, before the material is drawn. Materials beside each other share one copy.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.{CommandEncoder, Device, PipelineDesc, RenderPassDesc, ShaderCalls, UploadRing};
+import Library.GPU.{Format, Settings, ShaderModule};
+import Library.UI.Painter.{BehindStages, ChangedRows, DrawList, Glass, GlyphTexture, Instance, LookRow, PaintStages, PaintTarget, PictureTexture, SceneTextures};
+
+/// How many bytes one frame can copy. A frame that needs more is drawn in the next one.
+const i64 FRAME_BYTES = 8388608;
+
+/// Draws one list. Nothing else may draw the same one, because the list forgets a change when it's copied.
+public class GPUPainter {
+	private const GPUDevice device;
+	private const DrawList list;
+	private const ShaderCalls shaders;
+	private const UploadRing uploads;
+	private const GPUBuffer order;
+	private const GPUBuffer instances;
+	private const GPUBuffer parts;
+	private const GPUBuffer groups;
+	private const GPUBuffer looks;
+	private const GPUBuffer shapes;
+	private const GPUBuffer glasses;
+	private const GPUTexture letters;
+	/// The pictures with colors: layers of 256 by 256 pixels, with the colors multiplied by the alpha. Whoever took a layer from the list can
+	/// draw into it, before `draw` is called.
+	public GPUTexture pictures { get; private set; }
+	private i64 pictureLayers;
+	/// The pictures from before there were more layers, until the frame is on its way that has copied them.
+	private GPUTexture? fewerPictures = null;
+	private const SceneTextures scene;
+	private GPURenderPipeline? over = null;
+	private GPURenderPipeline? take = null;
+	private GPURenderPipeline? behind = null;
+	private GPUFormat format = GPUFormat.BGRA8Unorm;
+
+	public GPUPainter(GPUDevice device, DrawList list) {
+		self.device = device;
+		self.list = list;
+		ShaderCalls shaders = ShaderCalls(device);
+		self.shaders = shaders;
+		self.uploads = UploadRing(device, FRAME_BYTES * 3, FRAME_BYTES);
+		self.order = tableOf(device, list.order.asBytes(), "order");
+		self.instances = tableOf(device, list.instances.asBytes(), "instances");
+		self.parts = tableOf(device, list.parts.asBytes(), "parts");
+		self.groups = tableOf(device, list.groups.asBytes(), "groups");
+		self.looks = tableOf(device, list.looks.asBytes(), "looks");
+		self.shapes = tableOf(device, list.shapes.asBytes(), "shapes");
+		self.glasses = tableOf(device, list.glasses.asBytes(), "glasses");
+		self.letters = device.createTextureWithDesc(GPUTextureDesc(i32(GLYPH_SIDE), i32(GLYPH_SIDE), format = GPUFormat.R8Unorm, usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(list.glyphs.layers), label = "letters"));
+		self.pictures = picturesOf(device, list.pictures.layers);
+		self.pictureLayers = list.pictures.layers;
+		self.scene = SceneTextures(device, shaders);
+	}
+
+	~GPUPainter() {
+		self.close();
+	}
+
+	@closes @noThrow public void close() {
+		self.shaders.clear();
+		self.over = null;
+		self.take = null;
+		self.behind = null;
+		self.scene.close();
+		self.glasses.close();
+		self.order.close();
+		self.instances.close();
+		self.parts.close();
+		self.groups.close();
+		self.looks.close();
+		self.shapes.close();
+		self.letters.close();
+		self.pictures.close();
+	}
+
+	/// Records what draws the list into `target`, which begins at the corner of the window. What was in the target is gone.
+	///
+	/// Returns false if the device is so far behind that there was no room for all changes, or has no memory for more pictures. Then nothing is
+	/// drawn, what was recorded still has to be submitted, and a later frame copies the rest.
+	public bool draw(GPUCommandEncoder encoder, PaintTarget target) {
+		if (!self.copyChanges(encoder)) {
+			return false;
+		}
+		self.makePipelines(target.format);
+		if (!self.list.hasWays && self.list.fadingGroups == 0) {
+			self.beginPass(encoder, target.id, GPULoadOp.Clear);
+			self.drawPiece(encoder, WAY_OVER, 0, self.list.orderCount, self.frameOf(target));
+			encoder.endRenderPass();
+			return true;
+		}
+		self.scene.fit(target);
+		PaintFrame frame = self.frameOf(target);
+		self.beginPass(encoder, self.scene.picture.id, GPULoadOp.Clear);
+		self.drawPieces(encoder, frame);
+		encoder.endRenderPass();
+		self.scene.show(encoder, target);
+		return true;
+	}
+
+	private PaintFrame frameOf(PaintTarget target) {
+		f64 seconds = self.list.seconds;
+		return PaintFrame(f32x2(f32(target.width), f32(target.height)), self.list.pointer, self.list.pixelsPerPoint, f32(seconds - 3600.0 * Math.floor(seconds / 3600.0)), self.scene.room);
+	}
+
+	private void beginPass(GPUCommandEncoder encoder, Handle<GPUTexture> to, GPULoadOp loads) {
+		f32x4 color = self.list.background;
+		encoder.beginRenderPass(ColorAttachmentDesc(to, loads, GPUStoreOp.Store, f64x4(f64(color.x), f64(color.y), f64(color.z), f64(color.w))));
+	}
+
+	/// Draws the order in pieces, each as long as all of it is drawn in the same way. Before something needs a picture behind it that isn't
+	/// there yet, the pass ends and the picture is taken. So it does before a group that fades as one picture. When all of the group is
+	/// drawn, what was there before it goes over it.
+	private void drawPieces(GPUCommandEncoder encoder, PaintFrame frame) {
+		self.scene.useWindow(encoder);
+		i64 count = self.list.orderCount;
+		i64 from = 0;
+		i64 taken = -1;
+		u32 way = WAY_OVER;
+		u32 fading = 0;
+		for (i64 place = 0; place < count; place += 1) {
+			u32 next = self.list.wayOf(place);
+			u32 with = self.list.fadesWith(place);
+			bool isOther = with != fading;
+			bool isOld = next == WAY_BEHIND && (isOther || self.list.isBehindOld(place, taken));
+			if (next == way && !isOld && !isOther) {
+				continue;
+			}
+			self.drawPiece(encoder, way, from, place, frame);
+			from = place;
+			way = next;
+			if (isOther) {
+				self.fade(encoder, fading);
+				if (with != 0) {
+					encoder.endRenderPass();
+					self.scene.keep(encoder);
+					self.beginPass(encoder, self.scene.picture.id, GPULoadOp.Load);
+					self.scene.useWindow(encoder);
+				}
+				fading = with;
+				taken = -1;
+			}
+			if (isOld) {
+				encoder.endRenderPass();
+				self.scene.takeBehind(encoder);
+				self.beginPass(encoder, self.scene.picture.id, GPULoadOp.Load);
+				self.scene.useWindow(encoder);
+				taken = place;
+			}
+		}
+		self.drawPiece(encoder, way, from, count, frame);
+		self.fade(encoder, fading);
+	}
+
+	/// Takes the group in the row `fading` back as far as it isn't seen.
+	private void fade(GPUCommandEncoder encoder, u32 fading) {
+		if (fading != 0) {
+			self.scene.fade(encoder, self.list.groupAt(i64(fading)).opacity);
+		}
+	}
+
+	/// Draws the order from `from` to before `end`.
+	private void drawPiece(GPUCommandEncoder encoder, u32 way, i64 from, i64 end, PaintFrame frame) {
+		GPURenderPipeline? pipeline = way == WAY_BEHIND ? self.behind : way == WAY_TAKE ? self.take : self.over;
+		if (pipeline == null || end <= from) {
+			return;
+		}
+		encoder.setRenderPipeline(pipeline.id);
+		self.shaders.bind(encoder, GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), frame));
+		if (way == WAY_BEHIND) {
+			self.shaders.bind(encoder, GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.scene.smooth.argument(), frame));
+		} else {
+			self.shaders.bind(encoder, GPU.call(paintPixel, self.shapes.argument(), self.letters.argument(), self.pictures.argument()));
+		}
+		encoder.draw(4, i32(end - from), 0, i32(from));
+	}
+
+	private bool copyChanges(GPUCommandEncoder encoder) {
+		DrawList list = self.list;
+		if (!self.fitPictures(encoder)) {
+			return false;
+		}
+		bool isDone = self.copyRows(encoder, list.changedOrder, list.order.asBytes(), 4, self.order);
+		isDone = isDone && self.copyRows(encoder, list.changedInstances, list.instances.asBytes(), 32, self.instances);
+		isDone = isDone && self.copyRows(encoder, list.changedParts, list.parts.asBytes(), 48, self.parts);
+		isDone = isDone && self.copyRows(encoder, list.changedGroups, list.groups.asBytes(), 64, self.groups);
+		isDone = isDone && self.copyRows(encoder, list.changedLooks, list.looks.asBytes(), LOOK_VECTORS * 16, self.looks);
+		isDone = isDone && self.copyRows(encoder, list.changedShapes, list.shapes.asBytes(), SHAPE_VECTORS * 16, self.shapes);
+		isDone = isDone && self.copyRows(encoder, list.changedGlasses, list.glasses.asBytes(), GLASS_VECTORS * 16, self.glasses);
+		return isDone && self.copyTexture(encoder, self.list.glyphs.changedRows, self.list.glyphs.texels, GLYPH_SIDE, 1, self.letters) && self.copyTexture(encoder, self.list.pictures.changedRows, self.list.pictures.texels, PICTURE_SIDE, 4, self.pictures);
+	}
+
+	/// Gets as many layers for the pictures as the list has now. What was in them is copied on the GPU, which may have drawn some of it. False if the
+	/// device has no memory for them. Then the list goes back to those that there are, and is filled again for the next frame.
+	private bool fitPictures(GPUCommandEncoder encoder) {
+		self.fewerPictures = null;
+		i64 layers = self.list.pictures.layers;
+		if (layers == self.pictureLayers) {
+			return true;
+		}
+		GPUTexture before = self.pictures;
+		GPUTexture? larger = self.morePictures(layers);
+		if (larger == null) {
+			self.list.pictures.shrink(self.pictureLayers);
+			return false;
+		}
+		i64 count = self.pictureLayers;
+		i32 side = i32(PICTURE_SIDE);
+		self.fewerPictures = before;
+		self.pictures = larger;
+		self.pictureLayers = layers;
+		for (i64 layer = 0; layer < count; layer += 1) {
+			encoder.copyTextureToTexture(TextureRegion(before.id, 0, 0, side, side, layer = i32(layer)), TextureRegion(self.pictures.id, 0, 0, side, side, layer = i32(layer)));
+		}
+		return true;
+	}
+
+	private GPUTexture? morePictures(i64 layers) {
+		try {
+			return picturesOf(self.device, layers);
+		} catch (IError none) {
+			return null;
+		}
+	}
+
+	/// Copies the changed rows of a table, each `stride` bytes long. False if there was no room for all of them.
+	private bool copyRows(GPUCommandEncoder encoder, ChangedRows changed, const MemoryRange<u8> table, i64 stride, GPUBuffer to) {
+		RowSpan? rows = changed.take();
+		while (rows != null) {
+			if (!self.uploads.uploadToBuffer(encoder, to, rows.from * stride, table.subrange(rows.from * stride, rows.length * stride))) {
+				changed.giveBack(rows);
+				return false;
+			}
+			rows = changed.take();
+		}
+		return true;
+	}
+
+	/// Copies the changed rows of a texture with layers of `side` by `side` pixels, each `bytes` long. False if there was no room for all.
+	private bool copyTexture(GPUCommandEncoder encoder, ChangedRows changed, const MemoryRange<u8> texels, i64 side, i64 bytes, GPUTexture to) {
+		RowSpan? rows = changed.take();
+		while (rows != null) {
+			i64 from = rows.from;
+			while (from < rows.end) {
+				i64 layer = from / side;
+				i64 end = Math.min(rows.end, (layer + 1) * side);
+				if (!self.uploads.uploadToTexture(encoder, to, 0, i32(layer), 0, i32(from % side), i32(side), i32(end - from), texels.subrange(from * side * bytes, (end - from) * side * bytes))) {
+					changed.giveBack(RowSpan(from, rows.end));
+					return false;
+				}
+				from = end;
+			}
+			rows = changed.take();
+		}
+		return true;
+	}
+
+	/// Makes the pipelines for a target of `format`, if they aren't there yet: one that puts colors over what's there, one that takes light
+	/// away from it, and one that reads what's behind.
+	private void makePipelines(GPUFormat format) {
+		if (self.over != null && self.take != null && self.behind != null && self.format == format) {
+			return;
+		}
+		self.format = format;
+		ColorTargetState puts = ColorTargetState(format, true, GPUBlendFactor.One, GPUBlendFactor.OneMinusSrcAlpha);
+		ColorTargetState takes = ColorTargetState(format, true, GPUBlendFactor.One, GPUBlendFactor.One, GPUBlendOp.ReverseSubtract, GPUBlendFactor.Zero, GPUBlendFactor.One);
+		PaintFrame frame = PaintFrame(f32x2(1.0), f32x2(0.0), 1.0, 0.0, f32x2(1.0));
+		ShaderModule corner = self.shaders.module(GPU.call(paintCorner, self.order.argument(), self.instances.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), frame));
+		ShaderModule pixel = self.shaders.module(GPU.call(paintPixel, self.shapes.argument(), self.letters.argument(), self.pictures.argument()));
+		ShaderModule behind = self.shaders.module(GPU.call(paintBehind, self.shapes.argument(), self.letters.argument(), self.parts.argument(), self.groups.argument(), self.looks.argument(), self.glasses.argument(), self.scene.sharp.argument(), self.scene.odd.argument(), self.scene.even.argument(), self.scene.smooth.argument(), frame));
+		self.over = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [puts], topology = GPUTopology.TriangleStrip, label = "painter"));
+		self.take = self.device.createRenderPipeline(RenderPipelineDesc(corner, pixel, [takes], topology = GPUTopology.TriangleStrip, label = "painter that takes light"));
+		self.behind = self.device.createRenderPipeline(RenderPipelineDesc(corner, behind, [puts], topology = GPUTopology.TriangleStrip, label = "painter of materials"));
+	}
+}
+
+/// A buffer as large as a table. The first frame copies what's in the table.
+GPUBuffer tableOf(GPUDevice device, const MemoryRange<u8> table, string name) {
+	return device.createBuffer(table.length, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, 256, name);
+}
+
+GPUTexture picturesOf(GPUDevice device, i64 layers) {
+	u32 usage = TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_RENDER_TARGET;
+	return device.createTextureWithDesc(GPUTextureDesc(i32(PICTURE_SIDE), i32(PICTURE_SIDE), format = GPUFormat.RGBA8Unorm, usage = usage, dimension = GPUTextureDimension.D2Array, depthOrArrayLayers = i32(layers), label = "pictures"));
+}

@@ -1,0 +1,215 @@
+//! What a surface is painted with, what's at its edge, and what lies below it.
+
+import Library.Image.Color;
+import Library.UI.Themes.Glass;
+
+/// `color` with `amount` of its strength, from 0 to 1.
+public Color faded(Color color, f64 amount) {
+	return color.withAlpha(u8(i64(f64(color.a) * Math.clamp(amount, 0.0, 1.0) + 0.5)));
+}
+
+/// How a paint mixes with what's under it. `Add` gives light to what's behind and `Take` takes it away, which is how text stays readable on
+/// glass. `Luminosity` and `Hue` replace only that of what's behind.
+public enum Blend : u8 { Over = 0, Add = 1, Take = 2, Luminosity = 3, Hue = 4 }
+
+/// How a surface treats what's behind it. Its numbers may depend on the size of the part, so a theme makes one for each `Part`.
+public struct Material {
+	/// The radius of the blur, in points. For a `glass`, how much of its softness is there, from 0 to 1.
+	public const f64 blur;
+	/// Lies over what's behind.
+	public const Color tint;
+	/// Stands in for the whole material when the person wants no transparency, and where nothing can be read from behind.
+	public const Color solid;
+	/// How strong the colors behind are: 1 keeps them, and 0 is gray. For a `glass`, how much of its own colors is there.
+	public const f64 saturation;
+	/// How strong the grain is, from 0 to 1.
+	public const f64 noise;
+	/// How much of the bending of a `glass` is there, and how much of its light, its shadow and its line, from 0 to 1. So a plain surface can
+	/// turn into a glass and back.
+	public const f64 bend;
+	public const f64 light;
+	/// The kind of glass, or null for a material that only blurs.
+	public const Glass? glass;
+
+	public Material(f64 blur, Color tint, Color solid, f64 saturation = 1.0, f64 noise = 0.0, f64 bend = 0.0, f64 light = 0.0, Glass? glass = null) {
+		self.blur = blur;
+		self.tint = tint;
+		self.solid = solid;
+		self.saturation = saturation;
+		self.noise = noise;
+		self.bend = bend;
+		self.light = light;
+		self.glass = glass;
+	}
+
+	/// A piece of `glass`, with all that it has. `tint` lies over it.
+	public static Material of(Glass glass, Color solid, Color tint = Color.transparent) {
+		return Material(1.0, tint, solid, bend = 1.0, light = 1.0, glass = glass);
+	}
+}
+
+/// One layer of paint: a color, a gradient, a light at the pointer, or a material.
+public struct Paint {
+	public const Color from;
+	public const Color to;
+	/// Where the gradient goes, in degrees: 0 is to the end of the line, and 90 is down.
+	public const f64 angle = 90.0;
+	/// How long the gradient is, in points. Null is as long as the surface.
+	public const f64? length = null;
+	/// How far from the side where it comes from the gradient begins, in points. Before that everything is `from`.
+	public const f64 start = 0.0;
+	/// A third color between the two, and where it is on the way from `from` at 0 to `to` at 1. Null is what both mix to there.
+	public const Color? middle = null;
+	public const f64 middleAt = 0.5;
+	/// Whether `to` is in the middle and `from` on both sides, as in a light that runs through a text.
+	public const bool isBand = false;
+	/// The radius of the light around the pointer, in points, or 0 for a paint that doesn't follow it.
+	public const f64 spot = 0.0;
+	public const Material? material = null;
+	public const Blend blend = Blend.Over;
+	/// Whether the gradient goes once around the middle of the surface, in the direction of a clock, and begins where `angle` points.
+	public const bool isAround = false;
+
+	public static Paint flat(Color color) {
+		return Paint(color, color);
+	}
+
+	public static Paint gradient(Color from, Color to, f64 angle = 90.0, f64? length = null, f64 start = 0.0, Color? middle = null, f64 middleAt = 0.5) {
+		return Paint(from, to, angle, length, start, middle, middleAt);
+	}
+
+	/// `light` in the middle of a band that is `length` points long and begins at `start`, and `color` on both sides of it.
+	public static Paint band(Color color, Color light, f64 length, f64 start = 0.0, f64 angle = 0.0) {
+		return Paint(color, light, angle, length, start, isBand = true);
+	}
+
+	/// `from` at the top, and from there once around the middle of the surface to `to`, as in a ring that fades.
+	public static Paint around(Color from, Color to) {
+		return Paint(from, to, -90.0, isAround = true);
+	}
+
+	/// `light` at the pointer, which gets weaker until nothing is left at `radius`.
+	public static Paint atPointer(Color light, f64 radius) {
+		return Paint(light, light.withAlpha(0), spot = radius);
+	}
+
+	/// `amount` of white that changes what's behind as `blend` says, from 0 to 1.
+	public static Paint light(f64 amount, Blend blend) {
+		return Paint(faded(Color.white, amount), faded(Color.white, amount), blend = blend);
+	}
+
+	public static Paint through(Material material) {
+		return Paint(material.tint, material.tint, material = material);
+	}
+
+	/// The same paint with `amount` of its strength.
+	public Paint faded(f64 amount) {
+		Color? middle = self.middle;
+		return Paint(
+			faded(self.from, amount), faded(self.to, amount), self.angle, self.length, self.start, middle == null ? null : faded(middle, amount), self.middleAt, self.isBand, self.spot,
+			self.material, self.blend, self.isAround,
+		);
+	}
+}
+
+/// On which side of the outline a line lies. One that is outside takes no room in the layout.
+public enum EdgeSide : u8 { Inside = 0, Outside = 1 }
+
+/// Which part of the outline a line follows. `Start` is where a person begins to read. The last three are for rows below each other that share
+/// one outline: `NoBottom` for the first, `Sides` for those between, and `NoTop` for the last. `Arc` is for
+/// `Edge.arc`, and `Spokes` for `Edge.spokes`.
+public enum EdgeSpan : u8 { All = 0, Top = 1, Bottom = 2, Start = 3, End = 4, Sides = 5, NoBottom = 6, NoTop = 7, Arc = 8, Spokes = 9 }
+
+/// A line along the outline. It's at least one pixel of the display wide, however small `width` is, so a hairline of 0.5 points is sharp on
+/// every display.
+public struct Edge {
+	public const Paint paint;
+	public const f64 width;
+	public const EdgeSide side;
+	/// The room between the line and the surface, as a focus ring has it.
+	public const f64 gap;
+	public const EdgeSpan span;
+	/// How much shorter the line is at each of its ends, in points, as below a row whose text doesn't begin at the edge. Then its ends are round.
+	/// For `Edge.arc` it's the share of the circle, and for `Edge.spokes` how many there are.
+	public const f64 inset;
+
+	public Edge(Paint paint, f64 width, EdgeSide side = EdgeSide.Inside, f64 gap = 0.0, EdgeSpan span = EdgeSpan.All, f64 inset = 0.0) {
+		self.paint = paint;
+		self.width = width;
+		self.side = side;
+		self.gap = gap;
+		self.span = span;
+		self.inset = inset;
+	}
+
+	/// A line along `share` of the largest circle in the box, from above and clockwise, with round ends: a round sign for how much is done, or for
+	/// work without a known end. 1 is the whole circle, as the track behind it, and 0 is nothing. `share` moves with the form of the look, and
+	/// `Look.turn` and `Look.spin` turn the line with all else.
+	public static Edge arc(Paint paint, f64 width, f64 share) {
+		return Edge(paint, width, span = EdgeSpan.Arc, inset = share);
+	}
+
+	/// `count` spokes that end at the largest circle in the box, each `length` long and two fifths of that wide: the sign for work without a known
+	/// end. The one above has the first color of `paint`, and each one against the clock is closer to the second.
+	public static Edge spokes(Paint paint, f64 length, i64 count) {
+		return Edge(paint, length, span = EdgeSpan.Spokes, inset = f64(count));
+	}
+}
+
+/// A shadow outside the surface, or inside it.
+public struct Shadow {
+	public const f64 x;
+	public const f64 y;
+	/// Twice the standard deviation of the blur, in points, as CSS and Figma count it.
+	public const f64 blur;
+	/// How much larger the shadow is than the surface on each side.
+	public const f64 spread;
+	public const Color color;
+	public const bool isInside;
+
+	public Shadow(f64 y, f64 blur, Color color, f64 x = 0.0, f64 spread = 0.0, bool isInside = false) {
+		self.x = x;
+		self.y = y;
+		self.blur = blur;
+		self.spread = spread;
+		self.color = color;
+		self.isInside = isInside;
+	}
+}
+
+/// How round the four corners are, in points. More than half of the shorter side counts as half of it.
+public struct Corners {
+	public const f64 topStart;
+	public const f64 topEnd;
+	public const f64 bottomEnd;
+	public const f64 bottomStart;
+	/// How smoothly the straight sides go over into the corners: 0 is a part of a circle, and 1 is Apple's continuous corner.
+	public const f64 smooth;
+
+	public Corners(f64 topStart, f64 topEnd, f64 bottomEnd, f64 bottomStart, f64 smooth = 0.0) {
+		self.topStart = topStart;
+		self.topEnd = topEnd;
+		self.bottomEnd = bottomEnd;
+		self.bottomStart = bottomStart;
+		self.smooth = smooth;
+	}
+
+	/// The corners of an outline that lies `distance` points further out, or further in below 0. A square corner stays square.
+	public Corners further(f64 distance) {
+		return Corners(self.next(self.topStart, distance), self.next(self.topEnd, distance), self.next(self.bottomEnd, distance), self.next(self.bottomStart, distance), self.smooth);
+	}
+
+	/// The corners of an outline that is `factor` times as large.
+	public Corners scaled(f64 factor) {
+		return Corners(factor * self.topStart, factor * self.topEnd, factor * self.bottomEnd, factor * self.bottomStart, self.smooth);
+	}
+
+	private f64 next(f64 radius, f64 distance) {
+		return radius == 0.0 ? 0.0 : Math.max(0.0, radius + distance);
+	}
+
+	/// Four equal corners.
+	public static Corners all(f64 radius, f64 smooth = 0.0) {
+		return Corners(radius, radius, radius, radius, smooth);
+	}
+}

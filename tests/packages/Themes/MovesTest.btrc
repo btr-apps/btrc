@@ -1,0 +1,528 @@
+//! How numbers, looks and outlines move from one end to the next.
+
+import Library.Core.Math.Curve;
+import Library.Core.MemoryRange;
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.Testing.{Expect, Measure};
+import Library.UI.Motion.Spring;
+import Library.UI.Painter.LookRow;
+import Library.UI.{Person, ThemeCatalog};
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Move, Paint, Part, Shape};
+import Library.UI.Themes.Motion.{LookRows, MoveTable, MovingRows, PlaceRows};
+
+const f64 FRAME = 1.0 / 120.0;
+
+/// Rows of one number.
+MovingRows single(MoveTable table) {
+	MemoryRange<f32> limits = MemoryRange.allocate<f32>(1);
+	limits[0] = 0.001;
+	MovingRows rows = MovingRows([0, 1], limits, table);
+	rows.fit(1);
+	rows.next[0] = f32x4(0.0);
+	rows.put(0);
+	return rows;
+}
+
+void goTo(MovingRows rows, f64 end, Move move) {
+	rows.next[0] = f32x4(f32(end), 0.0, 0.0, 0.0);
+	rows.go(0, 0, rows.table.numberOf(move));
+}
+
+/// Goes on by `seconds`, and returns where the number is then.
+f64 after(MovingRows rows, f64 seconds) {
+	rows.table.begin(seconds);
+	rows.tick(seconds);
+	rows.endFrame();
+	return f64(rows.shownAt(0, 0).x);
+}
+
+@test void aSpringSwingsPastItsEndAndRests() {
+	MovingRows rows = single(MoveTable());
+	Move swing = Move.on(Spring(0.222, 0.4));
+	goTo(rows, 1.0, swing);
+	f64 most = 0.0;
+	i64 frames = 0;
+	while (rows.count > 0 && frames < 1000) {
+		most = Math.max(most, after(rows, FRAME));
+		frames += 1;
+	}
+	// A spring with the damping 0.6 goes e^(-0.6 pi / 0.8) past its end.
+	Expect.near(most, 1.0 + Math.exp(-0.75 * Math.pi()), 0.005);
+	Expect.equal(f64(rows.shownAt(0, 0).x), 1.0);
+	Expect.isTrue(frames < 60, f"{frames} frames");
+	// The length of a frame makes no difference.
+	MovingRows other = single(MoveTable());
+	goTo(rows, 0.0, swing);
+	goTo(other, -1.0, swing);
+	f64 one = after(rows, 0.05);
+	for (i64 i = 0; i < 9; i += 1) {
+		after(other, 0.005);
+	}
+	Expect.near(one - 1.0, after(other, 0.005), 1.0e-5);
+}
+
+@test void anInterruptedSpringKeepsItsPlaceAndItsSpeed() {
+	MovingRows rows = single(MoveTable());
+	Move move = Move.on(Spring(0.3, 0.0));
+	goTo(rows, 100.0, move);
+	f64 before = after(rows, 0.05);
+	f64 here = after(rows, 0.001);
+	f64 speed = here - before;
+	goTo(rows, 0.0, move);
+	Expect.near(f64(rows.shownAt(0, 0).x), here, 1.0e-4);
+	// It still goes the old way first, nearly as fast as before.
+	f64 next = after(rows, 0.001);
+	Expect.near(next - here, speed, 0.12 * speed);
+	Expect.isTrue(next > here);
+}
+
+@test void aCurveWaitsAndThenTakesItsTime() {
+	MovingRows rows = single(MoveTable());
+	Curve ease = Curve.bezier(0.2, 0.0, 0.0, 1.0);
+	goTo(rows, 1.0, Move.along(0.2, ease, 0.1));
+	Expect.equal(after(rows, 0.05), 0.0);
+	Expect.near(after(rows, 0.1), ease.at(0.25), 1.0e-6);
+	Expect.near(after(rows, 0.1), ease.at(0.75), 1.0e-6);
+	Expect.equal(rows.count, 1);
+	Expect.equal(after(rows, 0.05), 1.0);
+	Expect.equal(rows.count, 0);
+	// Measured points may go past the end, and steps have nothing between them.
+	goTo(rows, 0.0, Move.along(1.0, Curve.evenly([0.0, 0.8, 1.2, 1.0])));
+	Expect.near(after(rows, 2.0 / 3.0), -0.2, 1.0e-6);
+	after(rows, 1.0);
+	goTo(rows, 1.0, Move.along(1.0, Curve.evenly([0.0, 0.5, 1.0], shape = CurveShape.Step)));
+	Expect.equal(after(rows, 0.49), 0.0);
+	Expect.equal(after(rows, 0.02), 0.5);
+	Expect.equal(after(rows, 0.4), 0.5);
+}
+
+@test void aCurveThatTurnsBackTakesAsLongAsItHasGone() {
+	MovingRows rows = single(MoveTable());
+	Move move = Move.along(0.2, Curve.bezier(0.0, 0.0, 1.0, 1.0));
+	goTo(rows, 1.0, move);
+	Expect.near(after(rows, 0.05), 0.25, 1.0e-6);
+	// The way back is a quarter as long, so it takes a quarter of the time, as in a browser.
+	goTo(rows, 0.0, move);
+	Expect.near(after(rows, 0.025), 0.125, 1.0e-6);
+	Expect.equal(after(rows, 0.026), 0.0);
+	Expect.equal(rows.count, 0);
+	// To another place it takes all of its time, from where it is.
+	goTo(rows, 1.0, move);
+	after(rows, 0.1);
+	goTo(rows, 2.0, move);
+	Expect.near(after(rows, 0.1), 1.25, 1.0e-6);
+	// A spring that takes over has the speed of the curve.
+	goTo(rows, 10.0, Move.on(Spring(10.0, 0.0)));
+	Expect.near(after(rows, 0.001), 1.25 + 0.0075, 0.0006);
+}
+
+/// A theme whose form swings and whose colors don't.
+class Swinging extends DrawnTheme {
+	private const Move swing = Move.on(Spring(0.222, 0.4));
+	private const Move fade = Move.along(0.2, Curve.bezier(0.0, 0.0, 1.0, 1.0));
+	Vector<Change> asked = [];
+
+	public Swinging() {
+		super();
+	}
+
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		self.asked.push(change);
+		return change == Change.Form ? self.swing : self.fade;
+	}
+}
+
+@test void eachChangeOfALookMovesInItsOwnWay() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(2);
+	Part part = theme.part(Piece.Button, 100.0);
+	Paint words = Paint.flat(Color.white);
+	Look from = Look.on(Paint.flat(Color(0, 0, 0)), words, 20.0);
+	Look to = Look.on(Paint.flat(Color(200, 100, 0)), words, 8.0);
+	rows.put(1, from, part);
+	rows.go(1, to, appearance, Piece.Button, part);
+	Expect.equal(theme.asked.length, 2);
+	f64 least = 20.0;
+	for (i64 i = 0; i < 24; i += 1) {
+		rows.tick(FRAME);
+		LookRow seen = rows.rowOf(1);
+		least = Math.min(least, f64(seen.corners.x));
+		Expect.near(f64(seen.ground.from.x), 200.0 / 255.0 * f64(i + 1) / 24.0, 1.0e-5);
+		Expect.equal(rows.movingAt(0), 1);
+		rows.endFrame();
+	}
+	// 12 points of way, and 9.5 % past the end.
+	Expect.near(least, 8.0 - 12.0 * Math.exp(-0.75 * Math.pi()), 0.1);
+	// The same look again changes nothing, and another color doesn't touch the form.
+	theme.asked.clear();
+	rows.go(1, to, appearance, Piece.Button, part);
+	Expect.equal(theme.asked.length, 0);
+	i64 frames = 0;
+	while (rows.endFrame() && frames < 1000) {
+		rows.tick(FRAME);
+		frames += 1;
+	}
+	Expect.equal(f64(rows.rowOf(1).corners.x), 8.0);
+	Expect.equal(rows.count, 0);
+}
+
+@test void shadowsOfAnyNumberMixAndLinesFadeInTheirPlace() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.Button, 100.0);
+	Paint words = Paint.flat(Color.white);
+	Look flat = Look.on(Paint.flat(Color.white), words, 4.0);
+	Look high = flat.shadowed([Shadow(2.0, 4.0, Color.black), Shadow(8.0, 20.0, Color.black, spread = 2.0), Shadow(1.0, 1.0, Color.white, isInside = true)]).focused(Edge(Paint.flat(Color.black), 2.0, EdgeSide.Outside, 3.0));
+	rows.put(0, flat, part);
+	rows.go(0, high, appearance, Piece.Button, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	LookRow half = rows.rowOf(0);
+	Expect.equal(half.shadowCount, u32(2));
+	Expect.equal(half.innerShadowCount, u32(1));
+	// A shadow grows out of nothing, as in CSS.
+	Expect.near(f64(half.shadows[1].offset.y), 4.0, 1.0e-5);
+	Expect.near(f64(half.shadows[1].blur), 10.0, 1.0e-5);
+	Expect.near(f64(half.shadows[1].color.w), 0.5, 1.0e-5);
+	// The ring has its width at once, and its color comes.
+	Expect.near(f64(half.edgeForms[i64(LINE_RING)].width), 2.0, 1.0e-5);
+	Expect.near(f64(half.edgeForms[i64(LINE_RING)].outer), 5.0, 1.0e-5);
+	Expect.near(f64(half.edges[i64(LINE_RING)].from.w), 0.5, 1.0e-5);
+	rows.go(0, flat, appearance, Piece.Button, part);
+	rows.tick(0.05);
+	rows.endFrame();
+	LookRow quarter = rows.rowOf(0);
+	Expect.near(f64(quarter.edgeForms[i64(LINE_RING)].width), 2.0, 1.0e-5);
+	Expect.near(f64(quarter.edges[i64(LINE_RING)].from.w), 0.25, 1.0e-5);
+	rows.tick(1.0);
+	rows.endFrame();
+	Expect.equal(rows.rowOf(0).shadowCount, u32(0));
+	Expect.equal(rows.count, 0);
+}
+
+@test void colorsMixAsTheThemeSays() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	Part part = theme.part(Piece.Button, 100.0);
+	Paint words = Paint.flat(Color.white);
+	Vector<f64> middles = [];
+	for mixing in [ColorMixing.Stored, ColorMixing.Linear, ColorMixing.Oklab] {
+		LookRows rows = LookRows(mixing);
+		rows.fit(1);
+		rows.put(0, Look.on(Paint.flat(Color.black), words, 0.0), part);
+		rows.go(0, Look.on(Paint.flat(Color.white), words, 0.0), appearance, Piece.Button, part);
+		rows.tick(0.1);
+		middles.push(f64(rows.rowOf(0).ground.from.x));
+	}
+	Expect.near(middles[0], 0.5, 1.0e-5);
+	Expect.near(middles[1], 0.7354, 1.0e-3);
+	// Half the lightness of Oklab is an eighth of the light.
+	Expect.near(middles[2], 0.3886, 1.0e-3);
+}
+
+@test void shapesFitTheirBoxAndMorph() {
+	Shape square = Shape.of([ShapePoint(0.0, 0.0), ShapePoint(4.0, 0.0), ShapePoint(4.0, 4.0), ShapePoint(0.0, 4.0)]);
+	Expect.near(square.at(0.0), 1.0, 1.0e-6);
+	Expect.near(square.at(45.0), Math.sqrt(2.0), 1.0e-6);
+	Expect.near(square.at(90.0), 1.0, 1.0e-6);
+	// Corners with a radius of half the side make a circle.
+	Shape round = Shape.of([ShapePoint(0.0, 0.0, 2.0), ShapePoint(4.0, 0.0, 2.0), ShapePoint(4.0, 4.0, 2.0), ShapePoint(0.0, 4.0, 2.0)]);
+	for (i64 i = 0; i < 360; i += 7) {
+		Expect.near(round.at(f64(i)), 1.0, 0.003);
+	}
+	Shape cookie = Shape.star(9, 0.8, 0.5);
+	// Its box is in the middle, and so its own middle is a little lower than that.
+	Expect.near(cookie.at(-90.0), cookie.at(-50.0), 0.01);
+	Expect.isTrue(cookie.at(-90.0) > cookie.at(-70.0) + 0.05);
+	Expect.near(cookie.turned(20.0).at(-70.0), cookie.at(-90.0), 1.0e-3);
+	// A corner again and again, mirrored: Material's clover with four leaves is the same in all four directions.
+	Shape clover = Shape.of([ShapePoint(0.5, 0.074), ShapePoint(0.725, -0.099, 0.476)], 4, true);
+	Expect.near(clover.at(30.0), clover.at(120.0), 2.0e-3);
+	Expect.near(clover.at(30.0), clover.at(-30.0), 2.0e-3);
+
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	Part part = theme.part(Piece.Button, 100.0);
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Look look = Look.on(Paint.flat(Color.black), Paint.flat(Color.white), 0.0);
+	Look other = look;
+	look.shape = round;
+	other.shape = square;
+	rows.put(0, look, part);
+	Expect.isTrue(rows.rowOf(0).shape > 0);
+	rows.go(0, other, appearance, Piece.Button, part);
+	f64 most = 0.0;
+	MemoryRange<f32x4> outline = MemoryRange.allocate<f32x4>(SHAPE_VECTORS);
+	for (i64 i = 0; i < 100; i += 1) {
+		rows.tick(FRAME);
+		rows.copyOutline(i64(rows.rowOf(0).shape) - 1, outline);
+		// The direction 45 is the second number of the twelfth vector.
+		most = Math.max(most, f64(outline[11].y));
+		rows.endFrame();
+	}
+	Expect.near(most, 1.0 + (Math.sqrt(2.0) - 1.0) * (1.0 + Math.exp(-0.75 * Math.pi())), 0.005);
+	Expect.near(f64(outline[11].y), Math.sqrt(2.0), 1.0e-5);
+}
+
+@test void aFrameNeedsNoMemory() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Oklab);
+	rows.fit(64);
+	Part part = theme.part(Piece.Button, 100.0);
+	Paint words = Paint.flat(Color.white);
+	Look from = Look.on(Paint.flat(Color.black), words, 20.0).shadowed([Shadow(2.0, 4.0, Color.black)]);
+	Look to = Look.on(Paint.gradient(Color.white, Color.black), words, 8.0).focused(Edge(words, 2.0));
+	MemoryRange<LookRow> table = MemoryRange.allocate<LookRow>(64);
+	for (i64 row = 0; row < 64; row += 1) {
+		rows.put(row, from, part);
+		rows.go(row, to, appearance, Piece.Button, part);
+	}
+	theme.asked = Vector<Change>(1000);
+	i64 before = Measure.allocations();
+	for (i64 frame = 0; frame < 20; frame += 1) {
+		// A change on the way needs none either.
+		if (frame == 10) {
+			for (i64 row = 0; row < 64; row += 1) {
+				rows.go(row, from, appearance, Piece.Button, part);
+			}
+		}
+		rows.tick(FRAME);
+		for (i64 i = 0; i < rows.count; i += 1) {
+			table[rows.movingAt(i)] = rows.rowOf(rows.movingAt(i));
+		}
+		rows.endFrame();
+	}
+	Expect.equal(Measure.allocations() - before, 0);
+}
+
+@test void aPlaceGlidesByItsDistance() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	PlaceRows places = PlaceRows();
+	places.fit(3);
+	places.put(2, Rect(2.0, 2.0, 16.0, 16.0));
+	Part part = theme.part(Piece.SwitchThumb);
+	places.go(2, Rect(18.0, 2.0, 16.0, 16.0), appearance, Piece.SwitchThumb, part);
+	places.tick(0.1);
+	Expect.equal(places.count, 1);
+	Expect.equal(places.movingAt(0), 2);
+	Expect.near(places.seenAt(2).x, 10.0, 1.0e-5);
+	Expect.isTrue(places.endFrame());
+	places.tick(0.2);
+	Expect.equal(places.seenAt(2).x, 18.0);
+	Expect.isFalse(places.endFrame());
+	// A cell with another item is there at once, and nothing goes on.
+	places.go(2, Rect(2.0, 2.0, 16.0, 16.0), appearance, Piece.SwitchThumb, part);
+	places.tick(0.1);
+	places.put(2, Rect(2.0, 2.0, 16.0, 16.0));
+	places.tick(0.1);
+	Expect.equal(places.seenAt(2).x, 2.0);
+	Expect.isFalse(places.endFrame());
+}
+
+@test void aSignForWaitingTurnsOnAndItsNumbersStaySmall() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.ProgressFill, 38.0);
+	Look look = Look();
+	rows.put(0, look, part);
+	// A whole turn with each beat goes forward each time, and never stands still.
+	for (i64 beat = 1; beat <= 1000; beat += 1) {
+		look.turn = 360.0 * f64(beat);
+		rows.go(0, look, appearance, Piece.ProgressFill, part);
+		f64 before = rows.turnAt(0);
+		rows.tick(0.1);
+		Expect.isTrue(rows.turnAt(0) > before && rows.turnAt(0) < 720.0, f"beat {beat}: {before} {rows.turnAt(0)}");
+		rows.endFrame();
+		rows.finish();
+		rows.tick(0.01);
+		rows.endFrame();
+	}
+	// Back to the start is the shorter way: this one stands at a whole turn already.
+	look.turn = 0.0;
+	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	rows.tick(0.01);
+	rows.endFrame();
+	Expect.isFalse(rows.isMoving(0));
+	look.turn = 90.0;
+	rows.put(0, look, part);
+	look.turn = 0.0;
+	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	rows.tick(0.1);
+	Expect.isTrue(rows.turnAt(0) < 90.0 && rows.turnAt(0) > -45.0);
+}
+
+@test void whatTurnsAllTheTimeGoesHomeOnTheShorterWay() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.ProgressFill, 38.0);
+	Look look = Look();
+	look.spin = 90.0;
+	rows.put(0, look, part);
+	for (i64 i = 0; i < 35; i += 1) {
+		rows.tick(0.1);
+		Expect.equal(rows.count, 1);
+		Expect.isTrue(rows.endFrame());
+	}
+	// 315 degrees, so home is 45 degrees further.
+	Expect.near(rows.turnAt(0), 315.0, 0.01);
+	look.spin = 0.0;
+	rows.go(0, look, appearance, Piece.ProgressFill, part);
+	rows.tick(0.1);
+	// It goes there on the spring for a form.
+	Expect.near(rows.turnAt(0), 360.0 - Spring(0.222, 0.4).step(0.1).away(45.0, 0.0), 0.01);
+	rows.endFrame();
+	rows.tick(1.0);
+	Expect.near(rows.turnAt(0), 360.0, 0.01);
+	rows.endFrame();
+	Expect.isFalse(rows.endFrame());
+	// However long it turns, the numbers stay small.
+	look.spin = -720.0;
+	rows.put(0, look, part);
+	for (i64 i = 0; i < 100; i += 1) {
+		rows.tick(0.3);
+		rows.endFrame();
+	}
+	Expect.isTrue(Math.abs(rows.turnAt(0)) < 720.0);
+	rows.forget(0);
+	Expect.isFalse(rows.endFrame());
+}
+
+@test void aLightSpreadsFromThePointerAndIsEverywhereThen() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.Button, 40.0);
+	Look plain = Look.on(Paint.flat(Color.white), Paint.flat(Color.black), 8.0);
+	Look hovered = plain.tint(Color.black, 0.2);
+	Look pressed = plain.spreading(faded(Color.black, 0.4), faded(Color.black, 0.2), 100.0, Move.along(0.4, Curve.bezier(0.0, 0.0, 1.0, 1.0)));
+	rows.put(0, hovered, part);
+	rows.go(0, pressed, appearance, Piece.Button, part);
+	LookRow seen = rows.rowOf(0);
+	// It begins with a fifth of its size, and at first it has the color around it, so one color is all there is to paint.
+	Expect.equal(seen.overPaint % 256, PAINT_FLAT);
+	Expect.near(f64(seen.overLine.startPoints), 20.0, 0.001);
+	Expect.near(f64(seen.over.from.w), 0.2, 0.001);
+	Expect.near(f64(seen.over.to.w), 0.2, 0.001);
+	rows.tick(0.2);
+	rows.endFrame();
+	seen = rows.rowOf(0);
+	Expect.equal(seen.overPaint % 256, PAINT_POINTER);
+	Expect.near(f64(seen.overLine.startPoints), 60.0, 0.01);
+	Expect.near(f64(seen.over.from.w), 0.4, 0.001);
+	// Another fact changes while it's pressed, and the light goes on.
+	rows.go(0, pressed.grown(2.0, 2.0), appearance, Piece.Button, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	Expect.near(f64(rows.rowOf(0).overLine.startPoints), 80.0, 0.01);
+	rows.tick(0.2);
+	rows.endFrame();
+	seen = rows.rowOf(0);
+	Expect.equal(seen.overPaint % 256, PAINT_FLAT);
+	Expect.near(f64(seen.over.to.w), 0.4, 0.001);
+	// Let go and pressed again, it begins anew, and around it the part stays as it was.
+	rows.go(0, hovered, appearance, Piece.Button, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	Expect.near(f64(rows.rowOf(0).over.from.w), 0.3, 0.003);
+	rows.go(0, pressed, appearance, Piece.Button, part);
+	seen = rows.rowOf(0);
+	Expect.near(f64(seen.overLine.startPoints), 20.0, 0.001);
+	Expect.near(f64(seen.over.to.w), 0.3, 0.003);
+	// Without motion it's there at once.
+	rows.put(0, hovered, part);
+	rows.go(0, pressed, Appearance(theme, Person(lessMotion = true)), Piece.Button, part);
+	Expect.equal(rows.rowOf(0).overPaint % 256, PAINT_FLAT);
+}
+
+@test void aThirdColorComesOutOfTheMiddleOfTwo() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.Card, 100.0);
+	Look two = Look.on(Paint.gradient(Color.black, Color.white), Paint.flat(Color.black), 0.0);
+	Look three = Look.on(Paint.gradient(Color.black, Color.white, middle = Color(255, 0, 0), middleAt = 0.25), Paint.flat(Color.black), 0.0);
+	rows.put(0, two, part);
+	// The painter mixes two colors as always.
+	Expect.equal(rows.rowOf(0).groundLine.middleAt, f32(0.0));
+	rows.go(0, three, appearance, Piece.Card, part);
+	rows.tick(0.1);
+	rows.endFrame();
+	LookRow seen = rows.rowOf(0);
+	Expect.near(f64(seen.groundLine.middleAt), 0.375, 0.001);
+	Expect.near(f64(seen.groundMiddle.x), 0.75, 0.001);
+	Expect.near(f64(seen.groundMiddle.y), 0.25, 0.001);
+	rows.tick(0.2);
+	rows.endFrame();
+	seen = rows.rowOf(0);
+	Expect.near(f64(seen.groundLine.middleAt), 0.25, 0.001);
+	Expect.near(f64(seen.groundMiddle.x), 1.0, 0.001);
+	rows.go(0, two, appearance, Piece.Card, part);
+	rows.tick(0.3);
+	Expect.equal(rows.rowOf(0).groundLine.middleAt, f32(0.0));
+}
+
+@test void aWaveNeedsFramesUntilItIsFlatOrGone() {
+	Swinging theme = Swinging();
+	Appearance appearance = Appearance(theme, Person());
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Part part = theme.part(Piece.ProgressFill, 200.0);
+	Look flat = Look();
+	Look waving = Look();
+	waving.wave = Wave(40.0, 3.0, 1.0);
+	rows.put(0, flat, part);
+	Expect.isFalse(rows.endFrame());
+	rows.go(0, waving, appearance, Piece.ProgressFill, part);
+	rows.finish();
+	rows.tick(0.01);
+	// It rests, and still the window goes on.
+	Expect.equal(rows.rowOf(0).waveHeight, f32(3.0));
+	Expect.equal(rows.rowOf(0).waveSpeed, f32(1.0));
+	rows.endFrame();
+	rows.tick(0.01);
+	Expect.equal(rows.count, 0);
+	Expect.isTrue(rows.endFrame());
+	// While it gets flat it keeps its length and its speed.
+	rows.go(0, flat, appearance, Piece.ProgressFill, part);
+	rows.tick(0.1);
+	Expect.isTrue(rows.rowOf(0).waveHeight < f32(3.0));
+	Expect.equal(rows.rowOf(0).waveLength, f32(40.0));
+	Expect.equal(rows.rowOf(0).waveSpeed, f32(1.0));
+	rows.finish();
+	rows.tick(0.01);
+	rows.endFrame();
+	Expect.isFalse(rows.endFrame());
+	rows.put(0, waving, part);
+	Expect.isTrue(rows.endFrame());
+	rows.forget(0);
+	Expect.isFalse(rows.endFrame());
+}
+
+@test void whatIsThereAtOnceIsDrawnOnce() {
+	LookRows rows = LookRows(ColorMixing.Stored);
+	rows.fit(1);
+	Swinging theme = Swinging();
+	Appearance still = Appearance(theme, Person(lessMotion = true));
+	Part part = theme.part(Piece.Button, 80.0);
+	rows.put(0, theme.button(part), part);
+	Expect.equal(rows.count, 0);
+	part.isPressed = true;
+	rows.go(0, still.look(Piece.Button, part), still, Piece.Button, part);
+	rows.tick(1.0 / 120.0);
+	Expect.equal(rows.count, 1);
+	rows.endFrame();
+}

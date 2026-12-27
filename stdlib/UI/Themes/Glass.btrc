@@ -1,0 +1,196 @@
+//! A kind of glass, as a theme describes it.
+
+import Library.Core.MemoryRange;
+import Library.Image.Color;
+import Library.UI.Themes.SeenColor;
+
+/// How many vectors of four numbers a glass has for the painter.
+const i64 GLASS_VECTORS = 21;
+
+/// What colors become behind the glass: white becomes `white` and black becomes `black`, as brightness from 0 to 1 or a little beyond, and all
+/// others lie between. `brightest` is how much of its brightness a white ground keeps behind a small piece, and `brightestLarge` behind a
+/// large one.
+public struct GlassFace {
+	public const f64 white = 1.0;
+	public const f64 black = 0.0;
+	public const f64 saturation = 1.0;
+	public const f64 brightest = 1.0;
+	public const f64 brightestLarge = 1.0;
+	/// Lies on what comes through.
+	public const Color veil = Color.transparent;
+}
+
+/// How the edge bends what's behind. All lengths follow the shorter side of the piece up to a limit in points.
+public struct GlassBend {
+	/// How far inside of the piece the outline looks, as a share of the shorter side and at most.
+	public const f64 inner = 0.0;
+	public const f64 innerMost = 0.0;
+	/// How wide the rim is that bends.
+	public const f64 rim = 0.25;
+	public const f64 rimMost = 20.0;
+	/// How far outside of its place the edge looks, and how wide the rim is that does so. It makes what's behind look narrower.
+	public const f64 outward = 0.0;
+	public const f64 outwardRim = 1.0;
+	/// From 0 for a bend straight towards the outline to 1 for one towards the middle of the piece.
+	public const f64 oval = 0.0;
+	/// How much less red is bent, and how much more blue.
+	public const f64 split = 0.0;
+}
+
+/// The picture of what lies outside, mirrored in the outermost points of the edge.
+public struct GlassMirror {
+	/// How far outside the outline looks, and how wide the rim is, as shares of the shorter side and at least.
+	public const f64 reach = 0.25;
+	public const f64 reachLeast = 16.0;
+	public const f64 rim = 0.2;
+	public const f64 rimLeast = 16.0;
+	/// How strong the picture is on the outline, and in how many points it's gone.
+	public const f64 strength = 0.0;
+	public const f64 depth = 1.0;
+}
+
+/// How soft what's behind becomes. Small pieces stay sharp but for their outline.
+public struct GlassSoftness {
+	/// The radius of the blur, and how much of it is seen in the middle of a large piece, one point inside of its outline, and on the outline.
+	public const f64 radius = 5.0;
+	public const f64 middle = 0.0;
+	public const f64 near = 0.0;
+	public const f64 edge = 0.0;
+	/// The radius of a wider blur, and how much of it is seen where it's lighter than the picture, where it's darker, and everywhere. The first
+	/// takes dark text out of a light glass, and the second bright text out of a dark one.
+	public const f64 wide = 8.0;
+	public const f64 lighter = 0.0;
+	public const f64 darker = 0.0;
+	public const f64 all = 0.0;
+}
+
+/// The color that a large piece takes from its wide surrounding.
+public struct GlassSpill {
+	/// The radius of that surrounding, as a share of the shorter side.
+	public const f64 radius = 0.35;
+	/// How strong it is, and how much of that is left over a ground with a color of its own.
+	public const f64 strength = 0.0;
+	public const f64 onColor = 0.0;
+	/// What its white, its black and its colors become.
+	public const f64 white = 1.0;
+	public const f64 black = 0.0;
+	public const f64 saturation = 1.0;
+}
+
+/// The shadow below the glass, and the dark ring inside that makes it look thick. The second number of a pair is that of a large piece.
+public struct GlassDepth {
+	public const f64 y = 0.0;
+	public const f64 radius = 1.0;
+	public const f64 radiusLarge = 1.0;
+	public const f64 strength = 0.0;
+	public const f64 strengthLarge = 0.0;
+	/// How far the ring lies below the outline, how wide and how soft it is, and how dark.
+	public const f64 ringY = 0.0;
+	public const f64 ringWidth = 4.0;
+	public const f64 ringSoftness = 5.0;
+	public const f64 ringStrength = 0.0;
+}
+
+/// The light on the rim, which comes from above and from below, and the thin line outside at the two sides.
+public struct GlassLight {
+	/// How strong the light is right at the outline and how many points deep, and the same for the softer light further in.
+	public const f64 core = 0.0;
+	public const f64 coreDepth = 1.0;
+	public const f64 soft = 0.0;
+	public const f64 softDepth = 1.0;
+	/// At how many degrees from the vertical it has faded, how much of it goes further around, and until where.
+	public const f64 angle = 25.0;
+	public const f64 around = 0.0;
+	public const f64 aroundAngle = 80.0;
+	/// How dark the line is, how many points wide, and how much stronger the colors beside it are.
+	public const f64 line = 0.0;
+	public const f64 lineWidth = 0.5;
+	public const f64 lineColor = 0.0;
+	/// How much light the line takes away, for one that darkens the color below it. At 0 the line is black.
+	public const f64 lineTakes = 0.0;
+	/// Light in two of the corners and in the two others, as red, green and blue that is added, and how many points deep.
+	public const f64x4 warm = f64x4(0.0);
+	public const f64x4 cool = f64x4(0.0);
+	public const f64 cornerDepth = 0.0;
+}
+
+/// A color that glass itself has: what red, green and blue become, each from red, green, blue and one.
+public struct GlassTint {
+	public const f64x4 red = f64x4(1.0, 0.0, 0.0, 0.0);
+	public const f64x4 green = f64x4(0.0, 1.0, 0.0, 0.0);
+	public const f64x4 blue = f64x4(0.0, 0.0, 1.0, 0.0);
+	/// From 0 for clear glass to 1.
+	public const f64 strength = 0.0;
+}
+
+/// A kind of glass, which a `Material` names. The same glass looks different on a small piece and on a large one, so its numbers aren't those
+/// of one part: `smallSide` and `largeSide` are the shorter sides, in points, between which it goes over from one to the other.
+///
+/// A theme makes each kind once and keeps it. Every `Glass` that a look has takes a row of the painter for good, and there are 95.
+///
+/// ```btrc ignore
+/// const Glass clear = Glass(GlassFace(1.03, 0.4, 1.2), GlassBend(0.5, 60.0), light = GlassLight(1.9, 1.2, 0.85, 1.8));
+/// Paint ground = Paint.through(Material(1.0, Color.transparent, Color.white, bend = 1.0, light = 1.0, glass = clear));
+/// ```
+public class Glass {
+	private const GlassFace face;
+	private const GlassTint tint;
+	private MemoryRange<f32x4> row = MemoryRange.allocate<f32x4>(GLASS_VECTORS);
+
+	public Glass(
+		GlassFace face = GlassFace(), GlassBend bend = GlassBend(), GlassMirror mirror = GlassMirror(), GlassSoftness softness = GlassSoftness(),
+		GlassSpill spill = GlassSpill(), GlassDepth depth = GlassDepth(), GlassLight light = GlassLight(), GlassTint tint = GlassTint(), f64 smallSide = 64.0, f64 largeSide = 160.0,
+	) {
+		self.face = face;
+		self.tint = tint;
+		f64 veil = f64(face.veil.a) / 255.0;
+		self.row[0] = numbers(face.white, face.black, face.saturation, face.brightest);
+		self.row[1] = numbers(face.brightestLarge, smallSide, largeSide, bend.oval);
+		self.row[2] = numbers(bend.inner, bend.innerMost, bend.rim, bend.rimMost);
+		self.row[3] = numbers(mirror.reach, mirror.reachLeast, mirror.rim, mirror.rimLeast);
+		self.row[4] = numbers(mirror.strength, mirror.depth, bend.outward, bend.outwardRim);
+		self.row[5] = numbers(softness.radius, softness.middle, softness.near, softness.edge);
+		self.row[6] = numbers(softness.wide, softness.lighter, softness.darker, softness.all);
+		self.row[7] = numbers(f64(face.veil.r) / 255.0 * veil, f64(face.veil.g) / 255.0 * veil, f64(face.veil.b) / 255.0 * veil, veil);
+		self.row[8] = numbers(spill.radius, spill.strength, spill.onColor, 0.0);
+		self.row[9] = numbers(spill.white, spill.black, spill.saturation, 0.0);
+		self.row[10] = numbers(depth.y, depth.radius, depth.radiusLarge, depth.strength);
+		self.row[11] = numbers(depth.strengthLarge, tint.strength, bend.split, 0.0);
+		self.row[12] = numbers(depth.ringY, depth.ringWidth, depth.ringSoftness, depth.ringStrength);
+		self.row[13] = numbers(light.core, light.coreDepth, light.soft, light.softDepth);
+		self.row[14] = numbers(light.angle, light.around, light.aroundAngle, 0.0);
+		self.row[15] = numbers(light.line, light.lineWidth, light.lineColor, light.lineTakes);
+		self.row[16] = numbers(tint.red.x, tint.red.y, tint.red.z, tint.red.w);
+		self.row[17] = numbers(tint.green.x, tint.green.y, tint.green.z, tint.green.w);
+		self.row[18] = numbers(tint.blue.x, tint.blue.y, tint.blue.z, tint.blue.w);
+		self.row[19] = numbers(light.warm.x, light.warm.y, light.warm.z, light.cornerDepth);
+		self.row[20] = numbers(light.cool.x, light.cool.y, light.cool.z, 0.0);
+	}
+
+	/// The color of the middle of a large piece over a ground that is `behind` everywhere.
+	public Color over(Color behind) {
+		f64 r = f64(behind.r) / 255.0;
+		f64 g = f64(behind.g) / 255.0;
+		f64 b = f64(behind.b) / 255.0;
+		GlassFace face = self.face;
+		f64 light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+		f64 plain = face.black + (face.white - face.black) * light;
+		f64 held = (plain - (face.white - face.black) * (1.0 - face.brightestLarge) * light * light) / Math.max(plain, 0.0001);
+		f64 red = (plain + (r - light) * face.saturation) * held;
+		f64 green = (plain + (g - light) * face.saturation) * held;
+		f64 blue = (plain + (b - light) * face.saturation) * held;
+		Color faced = face.veil.over(Color(byteOf(red * 255.0), byteOf(green * 255.0), byteOf(blue * 255.0), 255));
+		f64x4 all = f64x4(f64(faced.r) / 255.0, f64(faced.g) / 255.0, f64(faced.b) / 255.0, 1.0);
+		GlassTint tint = self.tint;
+		return between(faced, Color(byteOf(dot(tint.red, all) * 255.0), byteOf(dot(tint.green, all) * 255.0), byteOf(dot(tint.blue, all) * 255.0), 255), tint.strength);
+	}
+
+	/// Writes the numbers into `row`, in the order that the painter has them in.
+	public void write(MemoryRange<f32x4> row) {
+		row.copyRange(0, self.row, 0, GLASS_VECTORS);
+	}
+}
+
+f32x4 numbers(f64 x, f64 y, f64 z, f64 w) {
+	return f32x4(f32(x), f32(y), f32(z), f32(w));
+}

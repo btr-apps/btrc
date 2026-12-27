@@ -17,7 +17,6 @@ import Library.Image.Color;
 import Library.Image.Image;
 import Library.Testing.Test;
 import Library.UI.Backends.DrawnUIBackend;
-import Library.UI.Backends.NativeDispatch;
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Input.Drag;
@@ -163,23 +162,16 @@ void drag(UISession session, View view, (f64, f64) from, (f64, f64) to) {
 	}
 }
 
-/// Check control roles, tints, contrast, spacing, corners and refresh rates.
+/// Check control roles, tints, contrast, spacing and corners.
 @test void catalogsThemeWcagAndHardwareAgnosticism() {
-	Test.prints(["true:true:true:true:true"]);
+	Test.prints(["true:true:true:true"]);
 	bool rolesOk = controlIsContainer(ControlKind.Grid) && controlIsContainer(ControlKind.Viewport) && !controlIsContainer(ControlKind.Button) && controlIsInteractive(ControlKind.Switch) && controlIsFocusable(ControlKind.TextField) && controlRole(ControlKind.Dialog) == "alertdialog";
 	bool matOk = materialTint(ThemeMode.Light, MaterialKind.HUD) != materialTint(ThemeMode.Dark, MaterialKind.HUD) && materialTint(ThemeMode.Light, MaterialKind.Popover).r > 200 && materialTint(ThemeMode.Dark, MaterialKind.Popover).r < 60 && materialBlurPx(MaterialKind.Sidebar) > 0;
 	bool wcagOk = verifyContrast(ThemeMode.Light) && verifyContrast(ThemeMode.Dark) && verifyContrast(ThemeMode.HighContrast)
 		&& themeMinContrast(ThemeMode.Light) >= 4.5 && themeMinContrast(ThemeMode.Dark) >= 4.5 && themeMinContrast(ThemeMode.HighContrast) >= 7.0;
 	ViewLook look = ViewLook(gap = 6.0, smallCorner = 3.0);
 	bool sizesOk = look.gap == 6.0 && look.padding == 12.0 && look.radiusOf(Corner.Small) == 3.0 && look.radiusOf(Corner.Full) > 1000.0;
-	bool rateOk = Math.abs(displayRefreshPeriodMs(240.0) - (1000.0 / 240.0)) < 1e-9 && Math.abs(displayRefreshPeriodMs(144.0) - (1000.0 / 144.0)) < 1e-9;
-	bool rejZero = false;
-	bool rejNeg = false;
-	bool rejNan = false;
-	try { displayRefreshPeriodMs(0.0); } catch (InvalidArgumentError _e) { rejZero = true; }
-	try { displayRefreshPeriodMs(-60.0); } catch (InvalidArgumentError _e) { rejNeg = true; }
-	try { displayRefreshPeriodMs(Math.nan()); } catch (InvalidArgumentError _e) { rejNan = true; }
-	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}:{rateOk && rejZero && rejNeg && rejNan}");
+	Console.print(f"{rolesOk}:{matOk}:{wcagOk}:{sizesOk}");
 }
 
 Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }

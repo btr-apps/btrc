@@ -1,0 +1,8 @@
+# Tests of the themes that draw every control themselves: what a person sees of them, and how their looks move.
+[package]
+name = "ThemesTests"
+stdlib = [
+	"Library.Commands", "Library.Core", "Library.Fonts", "Library.Geometry", "Library.Image", "Library.Testing", "Library.UI", "Library.UI.Drawn", "Library.UI.Painter",
+	"Library.UI.Symbols", "Library.UI.Symbols.Fluent", "Library.UI.Symbols.Lucide", "Library.UI.Symbols.Material", "Library.UI.Symbols.Spectrum",
+	"Library.UI.Themes", "Library.UI.Themes.Motion",
+]

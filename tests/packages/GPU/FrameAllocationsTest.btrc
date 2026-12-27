@@ -1,0 +1,136 @@
+//! What a frame allocates that uploads, computes, draws, copies and is shown, once the frames before it filled the rings.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Memory.Runtime;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareCompute, SoftwareRaster};
+import Library.Geometry.Rect;
+import Library.Testing.{Expect, Test};
+
+/// `countFrames` counts this many frames.
+const i64 COUNTED_FRAMES = 20;
+/// What Metal returns new to a frame, each in an object of its own: the drawable, its texture, the command buffer, and the
+/// encoders that compute, draw and copy. A handle that C returns is an object and not a value, so it can't be fewer yet.
+const i64 OBJECTS_OF_METAL = 6;
+
+void recordFrame(GPUCommandEncoder enc, GPUCommandBuffer cmd, GPUComputePipeline mix, GPURenderPipeline? draw, GPUBuffer a, GPUBuffer b, GPUTexture? depth, Handle<GPUTexture> target, MemoryRange<u8> word, MemoryRange<u8> tint) {
+	enc.reset();
+	enc.beginComputePass();
+	enc.setComputePipeline(mix.id);
+	enc.setPushConstants(2, SHADER_STAGE_COMPUTE, word);
+	for (i32 round = 0; round < 3; round += 1) {
+		enc.bindBuffer(0, round == 1 ? b.id : a.id);
+		enc.bindBuffer(1, round == 1 ? a.id : b.id);
+		enc.dispatch(2);
+	}
+	enc.endComputePass();
+	if (draw != null && depth != null) {
+		enc.beginRenderPass(ColorAttachmentDesc(target), DepthStencilAttachmentDesc(depth.id));
+		enc.setRenderPipeline(draw.id);
+		enc.setViewport(Rect(0.0, 0.0, 64.0, 48.0));
+		enc.setScissor(Rect(0.0, 0.0, 64.0, 48.0));
+		for (i32 t = 0; t < 2; t += 1) {
+			enc.bindBuffer(0, a.id, i64(t) * 48);
+			enc.setPushConstants(0, SHADER_STAGE_PIXEL, tint);
+			enc.draw(3);
+		}
+		enc.endRenderPass();
+	}
+	enc.copyBufferToBuffer(b.id, 0, a.id, 2048, 64);
+	enc.finishInto(cmd);
+}
+
+/// Uploads, computes, draws if there are shaders for it, copies, and presents if there is a `chain`.
+i64 countFrames(GPUDevice dev, ShaderModule compute, GPURenderPipeline? draw, GPUTexture? depth, IGPUSwapchain? chain) {
+	GPUComputePipeline mix = dev.createComputePipeline(compute, "count");
+	try {
+		GPUBuffer a = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+		try {
+			GPUBuffer b = dev.createBuffer(4096, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+			try {
+				MemoryRange<u8> bytes = MemoryRange.allocate<u8>(96);
+				MemoryRange<u8> word = MemoryRange.allocate<u8>(4);
+				MemoryRange<u8> tint = MemoryRange.allocate<u8>(16);
+				GPUCommandEncoder enc = dev.createCommandEncoder("frame");
+				GPUCommandBuffer cmd = GPUCommandBuffer.empty("frame");
+				i64 before = 0;
+				for (i32 f = 0; f < 40; f += 1) {
+					if (f == 20) {
+						before = Runtime.allocationCount();
+					}
+					SwapchainFrame? frame = chain == null ? null : chain.acquireNextDrawable(dev.queue.poll());
+					a.writeBytes(0, bytes);
+					recordFrame(enc, cmd, mix, draw, a, b, depth, frame == null ? Handle<GPUTexture>() : frame.textureId, word, tint);
+					i64 ticket = frame == null || chain == null ? dev.queue.submit(cmd) : dev.queue.submitAndPresent(cmd, chain, frame);
+					// The first frames overlap on the GPU and fill the rings. The counted ones each end before the next.
+					dev.queue.waitFor(f < 19 ? Math.max(ticket - 2, 0) : ticket);
+				}
+				return Runtime.allocationCount() - before;
+			} finally {
+				b.close();
+			}
+		} finally {
+			a.close();
+		}
+	} finally {
+		mix.close();
+	}
+}
+
+i64 countDrawnFrames(GPUDevice dev, ShaderModule compute, ShaderModule vert, ShaderModule frag) {
+	GPURenderPipeline draw = dev.createRenderPipeline(RenderPipelineDesc(vert, frag, colorTargets = [ColorTargetState(GPUFormat.BGRA8Unorm)], depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), label = "count"));
+	try {
+		GPUTexture depth = dev.createTexture(64, 48, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET);
+		try {
+			IGPUSwapchain chain = dev.createSwapchain(SwapchainDesc(64, 48));
+			try {
+				return countFrames(dev, compute, draw, depth, chain);
+			} finally {
+				chain.close();
+			}
+		} finally {
+			depth.close();
+		}
+	} finally {
+		draw.close();
+	}
+}
+
+i64 allocatedOnSoftware() {
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerVertexShader("vert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		out.position = inp.readBufferF32x4(0, i64(inp.vertexId) * 16);
+	});
+	sw.registerPixelShader("frag", (SoftwareFragmentInput inp) => {
+		inp.emit(inp.readBufferF32x4(0, 0));
+	});
+	sw.registerComputeShader("mix", (SoftwareComputeContext c) => {
+		c.writeBufferU32(1, i64(c.globalIdX) * 4, c.readBufferU32(0, i64(c.globalIdX) * 4) * 3 + c.readBufferU32(2, 0));
+	});
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		return countDrawnFrames(dev, ShaderModule.fromSoftware("mix", GPUShaderStage.Compute, 64), ShaderModule.fromSoftware("vert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("frag", GPUShaderStage.Pixel));
+	} finally {
+		dev.close();
+	}
+}
+
+i64 allocatedOnMetal() {
+	string msl = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 vert(uint id [[vertex_id]], device const float4 *v [[buffer(0)]]) { return v[id]; }\nfragment float4 frag(constant float4 &t [[buffer(0)]]) { return t; }\nkernel void mix_(device const uint *a [[buffer(0)]], device uint *b [[buffer(1)]], constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) { b[i] = a[i] * 3 + n; }\n";
+	GPUDevice dev = openNativeDevice();
+	try {
+		return countDrawnFrames(dev, ShaderModule.fromMSL("mix_", GPUShaderStage.Compute, msl, 64), ShaderModule.fromMSL("vert", GPUShaderStage.Vertex, msl), ShaderModule.fromMSL("frag", GPUShaderStage.Pixel, msl));
+	} finally {
+		dev.close();
+	}
+}
+
+@test(timeoutMs = 60000) void aFrameOnTheSoftwareDeviceAllocatesNothing() {
+	Expect.equal(allocatedOnSoftware(), 0);
+}
+
+@test(timeoutMs = 60000) void aFrameOnMetalAllocatesOnlyWhatMetalReturns() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.MacOS);
+	Expect.lessOrEqual(allocatedOnMetal(), COUNTED_FRAMES * OBJECTS_OF_METAL);
+}

@@ -1,0 +1,126 @@
+//! What a screen reader finds in a window whose controls btrc draws, and what a person does there with one.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.Core.Text.SecretText;
+import Library.Testing.Expect;
+import Library.UI.Tree.{AccessibilityTree, Session};
+import Library.UI.View.{UI, View};
+
+/// A window with one of the controls that a person sets.
+class Mixer {
+	const UISession session = UISession.headless(400, 600, 120.0);
+	const State<bool> loud = State(false);
+	const State<f64> level = State(0.5);
+	const State<string> name = State("Song");
+	const State<SecretText> password = State(SecretText("".toBytes()));
+	const State<f64?> share = State<f64?>(null);
+	i64 saved = 0;
+
+	Mixer() {
+		Commands commands = self.session.commands;
+		State<f64?> share = self.share;
+		Command save = commands.action("save", "Save", () => {
+			Mixer? mixer = @weak(self);
+			if (mixer != null) {
+				mixer.saved += 1;
+			}
+		});
+		UI.window("Mixer", 400, 600).body(UI.column([
+			UI.label("Output").heading(),
+			UI.toggle(self.loud).labeled("Loud"),
+			UI.slider(self.level, 0.0, 2.0).labeled("Level"),
+			UI.textField(self.name, "Title").labeled("Name"),
+			UI.passwordField(self.password, "Password").labeled("Password"),
+			UI.picker(commands.choice("part", "Part", ["Mix", "Tracks"]), PickerStyle.Tabs),
+			UI.progress(share.value).labeled("Export"),
+			UI.button(save),
+		])).mount(self.session.host);
+		self.session.sync();
+	}
+
+	/// Each part with its role, its name and its value, and what is inside of it behind that.
+	Vector<string> read(AccessiblePart? around, Vector<string> into) {
+		AccessibilityTree tree = AccessibilityTree(self.session);
+		for part in tree.partsIn(around) {
+			string value = tree.valueOf(part);
+			bool? isOn = tree.isOn(part);
+			into.push(f"{tree.roleOf(part)} '{tree.nameOf(part)}'" + (value.isEmpty ? "" : f" is {value}") + (isOn == null ? "" : isOn ? " on" : " off") + (tree.isBusyPart(part) ? " busy" : ""));
+			self.read(part, into);
+		}
+		return into;
+	}
+
+	AccessiblePart find(string name) {
+		AccessibilityTree tree = AccessibilityTree(self.session);
+		Vector<AccessiblePart> left = tree.partsIn(null);
+		while (!left.isEmpty) {
+			AccessiblePart part = left.removeAt(0);
+			if (tree.nameOf(part) == name) {
+				return part;
+			}
+			left.extend(tree.partsIn(part));
+		}
+		throw InvalidArgumentError(f"there's nothing called '{name}'");
+	}
+}
+
+@test void aReaderFindsWhatEveryControlIs() {
+	Mixer mixer = Mixer();
+	try {
+		Vector<string> read = mixer.read(null, []);
+		for line in [
+			"AccessibleRole.Heading 'Output'", "AccessibleRole.Switch 'Loud' off", "AccessibleRole.TextField 'Name' is Song", "AccessibleRole.TabList 'Part' is Mix",
+			"AccessibleRole.Tab 'Mix' on", "AccessibleRole.Tab 'Tracks' off", "AccessibleRole.Busy 'Export' busy", "AccessibleRole.Button 'Save'",
+		] {
+			Expect.containsItem(read, line);
+		}
+		mixer.share.value = 0.25;
+		mixer.session.sync();
+		AccessibilityTree tree = AccessibilityTree(mixer.session);
+		AccessiblePart export = mixer.find("Export");
+		Expect.isFalse(tree.isBusyPart(export));
+		Expect.near(tree.rangeOf(export).value || 0.0, 0.25);
+	} finally {
+		mixer.session.close();
+	}
+}
+
+@test void aReaderHearsHowLongAPasswordIsAndNothingElse() {
+	Mixer mixer = Mixer();
+	try {
+		AccessibilityTree tree = AccessibilityTree(mixer.session);
+		AccessiblePart field = mixer.find("Password");
+		Expect.equal(tree.valueOf(field), "");
+		Expect.isTrue(tree.setText(field, "sésame"));
+		Expect.equal(tree.valueOf(field), "\u{2022}".repeat(6));
+		Expect.equal(mixer.password.value.bytes.length, 7);
+	} finally {
+		mixer.session.close();
+	}
+}
+
+@test void aReaderDoesWhatThePointerDoes() {
+	Mixer mixer = Mixer();
+	try {
+		AccessibilityTree tree = AccessibilityTree(mixer.session);
+		Expect.isTrue(tree.press(mixer.find("Loud")));
+		Expect.isTrue(mixer.loud.value);
+		Expect.isTrue(tree.press(mixer.find("Save")));
+		Expect.equal(mixer.saved, 1);
+		AccessiblePart level = mixer.find("Level");
+		Expect.isTrue(tree.step(level, 1));
+		Expect.near(mixer.level.value, 0.6);
+		Expect.isTrue(tree.setNumber(level, 9.0));
+		Expect.near(mixer.level.value, 2.0);
+		Expect.isTrue(tree.focus(mixer.find("Name")));
+		AccessiblePart? focused = tree.focused;
+		Expect.equal(focused == null ? "nothing" : tree.nameOf(focused), "Name");
+		// A text can't be pressed, and what is gone does nothing.
+		Expect.isFalse(tree.press(mixer.find("Output")));
+		mixer.session.close();
+		Expect.isFalse(tree.press(level));
+	} finally {
+		mixer.session.close();
+	}
+}

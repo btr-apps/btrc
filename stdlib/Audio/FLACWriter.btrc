@@ -66,7 +66,7 @@ class FLACWriter implements IAudioWriter {
 	private bool isFinished = false;
 
 	FLACWriter(IAudioStore store, f64 sampleRate, i64 channels, i64 bitsPerSample, i64 blockSize = FLAC_WRITER_BLOCK) {
-		self.rate = checkedRate(sampleRate, channels, f64(FLAC_MAX_SAMPLE_RATE), 8, "FLAC");
+		self.rate = checkedRate(sampleRate, channels, f64(FLAC_MAX_SAMPLE_RATE), 8, "a FLAC");
 		self.store = store;
 		self.channelCount = channels;
 		self.bitsPerSample = bitsPerSample;

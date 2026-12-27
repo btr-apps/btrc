@@ -1,0 +1,162 @@
+//! The CPU runs the threads of a workgroup in turn. What each thread keeps over a wait, a loop with a wait in it, and what several
+//! workgroups add up on different cores are what plain loops give.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
+import Library.Core.GPU.{CPUShader, GPUArguments};
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Testing.{Expect, Test};
+import GPUTests.SharedMemory;
+
+@gpu(compute) public void outside(ReadWriteBuffer<u32> output) {
+	@shared u32[10] tile;
+	tile[GPU.localId().x] = 1;
+	output[0] = tile[0];
+}
+
+@gpu(compute) public void apart(ReadWriteBuffer<u32> output) {
+	for (u32 n = 0; n < GPU.localId().x; n += 1) {
+		GPU.waitForWorkgroup();
+	}
+	output[0] = 1;
+}
+
+@gpu(compute) public void between(ReadWriteBuffer<GPUAtomic<u32>> output) {
+	output[0].add(1);
+}
+
+class Stored {
+	Stored() {}
+}
+
+class NoTextures implements ICPUTextures {
+	NoTextures() {}
+	@send public u32x4 texel(i32 _slot, CPUTexel _kind, u32x3 _at, u32 _level) {
+		return u32x4(0, 0, 0, 0);
+	}
+	@send public f32x4 filtered(i32 _slot, i32 _sampler, f32x3 _at, i32 _layer, f32 _level) {
+		return f32x4(0.0, 0.0, 0.0, 0.0);
+	}
+	@send public f32x4 sampled(i32 _slot, i32 _sampler, f32x3 _at, i32 _layer) {
+		return f32x4(0.0, 0.0, 0.0, 0.0);
+	}
+	@send public void store(i32 _slot, u32x2 _at, f32x4 _color) {}
+	@send public u32x3 size(i32 _slot, u32 _level) {
+		return u32x3(0, 0, 0);
+	}
+}
+
+u32 at(MemoryRange<u8> bytes, i64 index) {
+	return Bytes.readU32LE(bytes, index * 4);
+}
+
+/// The first `count` numbers, with their signs.
+Vector<i64> signs(MemoryRange<u8> bytes, i64 count) {
+	Vector<i64> made = [];
+	for (i64 n = 0; n < count; n += 1) {
+		made.push(i64(i32(at(bytes, n))));
+	}
+	return made;
+}
+
+void run(CPURun cpu, GPUCall call, i32 groups, Vector<MemoryRange<u8>> slots) {
+	for (i64 n = 0; n < slots.length; n += 1) {
+		cpu.setMemory(i32(n), slots[n]);
+	}
+	CPUShader? shader = GPUArguments.onCPU(call);
+	if (shader != null) {
+		cpu.dispatch(shader, groups, 1, 1);
+	}
+}
+
+void counts(CPURun cpu, i64 count, i32 groups) {
+	MemoryRange<u8> values = numbers(count, (n) => u32((n * n + n / 7) % 1000));
+	MemoryRange<u8> bins = numbers(64, (_n) => 0);
+	ReadBuffer<u32> input = GPUArguments.buffer(Handle<Stored>());
+	ReadWriteBuffer<u32> output = GPUArguments.buffer(Handle<Stored>());
+	u32 threads = u32(groups) * 64;
+	run(cpu, GPU.call(histogram, input, output, u32(count), threads), groups, [values, bins, numbers(1, (_n) => u32(count)), numbers(1, (_n) => threads)]);
+	MemoryRange<u8> wanted = numbers(64, (_n) => 0);
+	for (i64 n = 0; n < count; n += 1) {
+		i64 bin = i64(at(values, n) & 63);
+		Bytes.writeU32LE(wanted, bin * 4, at(wanted, bin) + 1);
+	}
+	for (i64 n = 0; n < 64; n += 1) {
+		Expect.equal(at(bins, n), at(wanted, n), f"bin {n} of {count} numbers");
+	}
+}
+
+void sums(CPURun cpu, i64 count) {
+	MemoryRange<u8> values = numbers(count, (n) => u32(n * 31 % 257));
+	MemoryRange<u8> made = numbers(count, (_n) => 0);
+	ReadWriteBuffer<u32> both = GPUArguments.buffer(Handle<Stored>());
+	run(cpu, GPU.call(blockSums, both, both, u32(count)), i32((count + 63) / 64), [values, made, numbers(1, (_n) => u32(count))]);
+	u32 sum = 0;
+	for (i64 n = 0; n < count; n += 1) {
+		sum = (n % 64 == 0 ? u32(0) : sum) + at(values, n);
+		Expect.equal(at(made, n), sum, f"sum {n} of {count}");
+	}
+}
+
+@test void theCPUGivesWhatPlainLoopsGive() {
+	CPURun cpu = CPURun(NoTextures());
+	counts(cpu, 100000, 40);
+	counts(cpu, 63, 1);
+	sums(cpu, 6400);
+	sums(cpu, 1000);
+}
+
+@test void theCPUDoesEveryOperationOnAnAtomicNumber() {
+	MemoryRange<u8> whole = numbers(9, (n) => n == 1 || n == 2 || n == 4 ? U32_MAX : 0);
+	MemoryRange<u8> signed = numbers(6, (n) => n == 1 ? U32_MAX - 999 : 0);
+	run(CPURun(NoTextures()), GPU.call(operations, GPUArguments.buffer(Handle<Stored>()), GPUArguments.buffer(Handle<Stored>())), 50, [whole, signed]);
+	// 50 groups of 16 threads, whose numbers from 0 to 15 add up to 120, and from 1 to 16 to 136.
+	Expect.equalItems(signs(whole, 7), [50 * 120, -1 - 50 * 16, 7, 22, -1 - 0xFFFF, 0xFFFF, 0]);
+	Expect.isTrue(at(whole, 7) >= 1 && at(whole, 7) <= 16, "any one thread wins");
+	Expect.equal(at(whole, 8), 1, "only one thread wins");
+	Expect.equalItems(signs(signed, 6), [-15, -85, 50 * 136, 50 * -120, -15, 15]);
+}
+
+/// What `mixed` gives for the thread `n`, worked out as each thread of a GPU does it.
+Vector<f32> mixedAt(i64 n) {
+	i64 start = n / 8 * 8;
+	i64 me = n % 8;
+	i64 x = 0;
+	i64 y = 0;
+	for (i64 far = 1; far <= 3; far += 1) {
+		// In the round r a light has r more power, and `turns` still has the first.
+		i64 other = (me + far) % 8;
+		x += (other + 1) * (start + other);
+		y += other + 1;
+	}
+	i64 next = (me + 1) % 8;
+	return [f32(x), f32(y), f32(start + next + 3), f32(next + 1 + 3)];
+}
+
+@test void theCPUKeepsWhatAThreadHasOverAWait() {
+	MemoryRange<u8> seen = MemoryRange.allocate<u8>(16 * 16);
+	run(CPURun(NoTextures()), GPU.call(mixed, GPUArguments.buffer(Handle<Stored>()), GPUArguments.buffer(Handle<Stored>())), 2, [lightsOf(16), seen]);
+	for (i64 n = 0; n < 16; n += 1) {
+		Vector<f32> found = [];
+		for (i64 lane = 0; lane < 4; lane += 1) {
+			found.push(Bytes.readF32LE(seen, n * 16 + lane * 4));
+		}
+		Expect.equalItems(found, mixedAt(n), f"thread {n}");
+	}
+}
+
+@test void theCPUThrowsWhatAWorkgroupDidWrong() {
+	CPURun cpu = CPURun(NoTextures());
+	ReadWriteBuffer<u32> some = GPUArguments.buffer(Handle<Stored>());
+	MemoryRange<u8> large = MemoryRange.allocate<u8>(16);
+	Expect.throws(() => {
+		run(cpu, GPU.call(outside, some), 1, [large]);
+	}, "index 10 out of range for length 10");
+	Expect.throws(() => {
+		run(cpu, GPU.call(apart, some), 1, [large]);
+	}, "some threads of a workgroup left a loop in which the others wait for them");
+	Expect.throws(() => {
+		run(cpu, GPU.call(between, GPUArguments.buffer(Handle<Stored>())), 1, [large.subrange(1, 9)]);
+	}, "the memory of a GPUAtomic has to start at a multiple of its size");
+}

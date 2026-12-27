@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{NodeMenu, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -23,6 +23,7 @@ class WinUIMeasures implements ITextMeasurer {
 	/// What has the controls that are asked. They are in the window, because WinUI gives a control its look and its scale there.
 	private const Canvas content;
 	private Button? button = null;
+	private DropDownButton? menuButton = null;
 	private TextBox? field = null;
 	private ComboBox? picker = null;
 	private SelectorBar? bar = null;
@@ -77,8 +78,8 @@ class WinUIMeasures implements ITextMeasurer {
 		SystemFont font = self.fonts.of(tree.fontOf(control));
 		switch (tree.kindOf(control)) {
 			case ControlKind.Button:
-				return self.sizeOfButton(tree.titleOf(control), tree.iconOf(control), font);
-			case ControlKind.TextField, ControlKind.SearchField:
+				return self.sizeOfButton(opensMenu(tree, control) ? self.askedMenuButton : self.askedButton, tree.titleOf(control), tree.iconOf(control), font);
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField:
 				// How wide a field is has nothing to do with what is in it.
 				return Size(self.texts.sizeOfControl(tree, control).width, self.heightOfField(font));
 			case ControlKind.Picker:
@@ -90,18 +91,35 @@ class WinUIMeasures implements ITextMeasurer {
 		}
 	}
 
-	private Size sizeOfButton(string title, IconKind icon, SystemFont font) {
-		Button asked = self.button || self.views.button(true);
-		if (self.button == null) {
-			self.views.hide(asked, self.content);
-			self.button = asked;
+	private Button askedButton {
+		get {
+			Button asked = self.button || self.views.button(true);
+			if (self.button == null) {
+				self.views.hide(asked, self.content);
+				self.button = asked;
+			}
+			return asked;
 		}
+	}
+
+	private Button askedMenuButton {
+		get {
+			DropDownButton asked = self.menuButton || self.views.menuButton(true);
+			if (self.menuButton == null) {
+				self.views.hide(asked, self.content);
+				self.menuButton = asked;
+			}
+			return asked;
+		}
+	}
+
+	private Size sizeOfButton(Button asked, string title, IconKind icon, SystemFont font) {
 		self.views.setControlFont(asked, font.family, font.size, font.weight);
 		string symbols = self.fonts.symbolsOf(font.size + 2.0).family;
 		self.views.setContent(asked, title, title.isEmpty || icon == IconKind.None ? "" : symbolOf(icon), symbols, font.size);
 		var (width, height) = self.sizeOf(asked);
-		// One with only an icon is as wide as it's high.
-		return Size(title.isEmpty ? height : width, height);
+		// One with only an icon is as wide as it's high, if it has no arrow.
+		return Size(title.isEmpty && asked === self.button ? height : width, height);
 	}
 
 	private f64 heightOfField(SystemFont font) {

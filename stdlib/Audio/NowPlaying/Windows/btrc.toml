@@ -12,14 +12,13 @@ os = ["windows"]
 modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
 system = "api-ms-win-core-winrt-l1-1-0"
 
+# A module has one library that it names, so these are there for every program that uses the package.
 [[native.libraries]]
 os = ["windows"]
-modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
 system = "shlwapi"
 
 [[native.libraries]]
 os = ["windows"]
-modules = ["Library.Audio.NowPlaying.Windows.RawFactory"]
 system = "shcore"
 
 [[native.bindings]]

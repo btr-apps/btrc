@@ -1,0 +1,6 @@
+# Source Serif 4, a serif for reading, with weights from 200 to 900 and drawings for sizes from 8 to 60. The files are as their makers give them out, under the SIL Open Font License in OFL.txt, which goes along with every app that
+# has this font.
+[package]
+name = "Library.Fonts.SourceSerif"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["SourceSerif4.ttf", "OFL.txt"]

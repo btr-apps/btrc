@@ -1,6 +1,9 @@
 //! SliderDrags: the sliders that a person drags now. On a touch screen each finger can have one.
 
 import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Drag;
+import Library.UI.Tree.ControlHost;
 import Library.UI.View.View;
 
 /// More fingers than two hands have.
@@ -66,5 +69,83 @@ class SliderDrags {
 
 	void clear() {
 		self.drags.clear();
+	}
+
+	/// Whether `target` can be set to a value: a slider, or any node with a slider handler.
+	bool isSlider(ControlHost host, Handle<View> target) {
+		return host.isInteractable(target) && (host.tree.kindOf(target) == ControlKind.Slider || host.handlers[target].slider != null);
+	}
+
+	/// Begins a drag of the slider `target`. Others can be dragged at the same time.
+	bool beginOn(ControlHost host, Handle<View> target) {
+		if (!self.isSlider(host, target)) {
+			return false;
+		}
+		self.begin(target, host.tree.valueOf(target));
+		host.capturedNode = target;
+		return true;
+	}
+
+	/// Gives the slider `target` a value while it's dragged, and with `commit` the last one of the drag.
+	bool dispatch(ControlHost host, Handle<View> target, f64 value, bool commit) {
+		if (!Math.isFinite(value) || !self.isSlider(host, target) || !host.isUsable(target)) {
+			return false;
+		}
+		if (self.of(target) == null) {
+			self.beginOn(host, target);
+		}
+		host.tree.setValue(target, value);
+		self.move(target, host.tree.valueOf(target));
+		if (commit) {
+			self.endOn(host, target);
+		}
+		self.tell(host, target, commit ? DragPhase.End : DragPhase.Move);
+		return true;
+	}
+
+	private void tell(ControlHost host, Handle<View> target, DragPhase phase) {
+		@ui Function<void(Handle<View>, f64, DragPhase)>? told = host.quietDepth == 0 ? host.handlers[target].slider : null;
+		if (told != null) {
+			told(target, host.tree.valueOf(target), phase);
+		}
+	}
+
+	/// Ends the drag of `slider` where it is now, or for null those of all sliders. One that isn't dragged stays as it is.
+	void commit(ControlHost host, Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.of(slider) : self.last;
+		while (drag != null) {
+			self.dispatch(host, drag.node, drag.now, true);
+			self.endOn(host, drag.node);
+			drag = slider != null ? null : self.last;
+		}
+	}
+
+	/// Forgets the drag of `slider`, or for null those of all sliders, without telling anybody. The values stay.
+	void endOn(ControlHost host, Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.of(slider) : self.last;
+		while (drag != null) {
+			self.end(drag.node);
+			SliderDrag? next = self.last;
+			if (host.capturedNode == drag.node) {
+				host.capturedNode = next != null ? next.node : Handle();
+			}
+			drag = slider != null ? null : next;
+		}
+	}
+
+	/// Takes `slider` back to where it was before its drag, or for null all sliders that are dragged. False when none is.
+	bool cancel(ControlHost host, Handle<View>? slider = null) {
+		SliderDrag? drag = slider != null ? self.of(slider) : self.last;
+		bool isAny = false;
+		while (drag != null) {
+			self.endOn(host, drag.node);
+			if (host.tree.isValid(drag.node)) {
+				host.tree.setValue(drag.node, drag.before);
+				self.tell(host, drag.node, DragPhase.Cancel);
+				isAny = true;
+			}
+			drag = slider != null ? null : self.last;
+		}
+		return isAny;
 	}
 }

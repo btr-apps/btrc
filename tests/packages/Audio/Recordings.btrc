@@ -1,0 +1,60 @@
+//! What the tests of `AudioRecorder` share: devices in memory that hear numbered frames, and the look into the file.
+
+import AudioTests.VirtualSound;
+import Library.Audio.AudioReader;
+import Library.Audio.Devices.{AudioBlock, AudioFileBytes, AudioStream, VirtualAudioBackend};
+
+/// What a device in memory hears: each sample says which frame it is, and the second channel is the negative.
+f32 numbered(i64 channel, f64 seconds) {
+	f64 frame = Math.round(seconds * 48000.0) + 1.0;
+	return f32((channel == 0 ? frame : -frame) / 8388608.0);
+}
+
+VirtualAudioBackend numberedDevices(i64 inputs = 2) {
+	VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128, inputs);
+	devices.setSound("virtual", (channel, seconds) => numbered(channel, seconds));
+	return devices;
+}
+
+/// Which frame of the device a sample is, or 0 for silence.
+i64 frameOf(f32 sample) {
+	return i64(Math.round(f64(Math.abs(sample)) * 8388608.0));
+}
+
+/// Says what a file has: its rate and channels, how many frames are silent, and whether each other sample is the one
+/// that belongs there, counted from the first.
+string contentOf(string path) {
+	IAudioReader reader = openAudio(AudioFileBytes(path));
+	Vector<MemoryRange<f32>> all = [];
+	for (i64 c = 0; c < reader.channels; c += 1) {
+		all.push(MemoryRange.allocate<f32>(reader.frameCount));
+	}
+	i64 got = reader.read(all, 0, reader.frameCount);
+	i64 first = frameOf(all[0][0]);
+	i64 silent = 0;
+	i64 wrong = got - reader.frameCount;
+	for (i64 i = 0; i < reader.frameCount; i += 1) {
+		silent += all[0][i] == 0.0 ? 1 : 0;
+		wrong += all[0][i] != 0.0 && frameOf(all[0][i]) != first + i ? 1 : 0;
+		for (i64 c = 1; c < reader.channels; c += 1) {
+			wrong += Math.abs(all[c][i]) != Math.abs(all[0][i]) ? 1 : 0;
+		}
+	}
+	return f"{reader.sampleRate} {reader.channels} {silent} silent {wrong} wrong";
+}
+
+i64 framesOf(string path) {
+	return openAudio(AudioFileBytes(path)).frameCount;
+}
+
+/// Plays what the inputs hear.
+class Through implements IAudioCallback {
+	Through() {}
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		for (i64 c = 0; c < outputs.length && c < inputs.length; c += 1) {
+			outputs[c].tryCopyRange(0, inputs[c], 0, block.frames);
+		}
+	}
+}

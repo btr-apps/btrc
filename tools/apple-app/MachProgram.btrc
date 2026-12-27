@@ -22,6 +22,7 @@ public struct MachProgram {
 	public bool isOnMac { get => self.platform == "MacOSX"; }
 	/// Whether it's for an iPhone or an iPad itself, which only take an app that is signed, and not for the simulator.
 	public bool isOnDevice { get => self.platform == "iPhoneOS"; }
+	public bool isInSimulator { get => self.platform == "iPhoneSimulator"; }
 }
 
 /// Whether a file with this content is a program for one of Apple's systems.
@@ -35,13 +36,22 @@ public MachProgram readProgram(string path) {
 	if (!isMachProgram(data)) {
 		throw FormatError(f"{path} is no program for one of Apple's systems");
 	}
-	i64 at = HEADER_BYTES;
-	i64 left = i64(Bytes.readU32LE(data, COMMAND_COUNT));
-	while (left > 0 && at + BUILD_BYTES <= data.length) {
+	for at in commandsIn(data, path) {
 		if (Bytes.readU32LE(data, at) == BUILD_VERSION) {
 			u32 version = Bytes.readU32LE(data, at + 12);
 			return MachProgram(platformOf(Bytes.readU32LE(data, at + 8), path), f"{version >> 16}.{version >> 8 & 0xFF}");
 		}
+	}
+	throw FormatError(f"{path} doesn't say which system it's for");
+}
+
+/// Where each command in the head of the program `data` begins.
+Vector<i64> commandsIn(const MemoryRange<u8> data, string path) {
+	Vector<i64> places = [];
+	i64 at = HEADER_BYTES;
+	i64 left = i64(Bytes.readU32LE(data, COMMAND_COUNT));
+	while (left > 0 && at + BUILD_BYTES <= data.length) {
+		places.push(at);
 		i64 length = i64(Bytes.readU32LE(data, at + 4));
 		if (length <= 0) {
 			throw FormatError(f"{path} is damaged: a part of its head has no length");
@@ -49,7 +59,7 @@ public MachProgram readProgram(string path) {
 		at += length;
 		left -= 1;
 	}
-	throw FormatError(f"{path} doesn't say which system it's for");
+	return places;
 }
 
 string platformOf(u32 number, string path) {

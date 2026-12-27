@@ -93,6 +93,13 @@ class OnAndroid:
             "branch: opened, 1 open", "branch: closed, 0 open",
         ], done.output)
 
+    def test_keys_that_come_at_once_find_their_fields(self):
+        done = run_on(self.name, self.apk, ["keys"], timeout=120)
+        self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), [
+            "keys: 'onea' and 'twob'",
+            # An arrow is a hundredth, and a page is a tenth.
+            "slider: 62", "button: pressed at 51", "button: pressed at 52"], done.output)
+
     def test_the_app_reads_the_files_that_it_brings(self):
         done = run_on(self.name, self.apk, ["brought"], timeout=120)
         has = "the app brings no such file. It has files/empty.txt, files/inner/two.txt, files/one.txt"

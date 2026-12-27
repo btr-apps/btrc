@@ -1,0 +1,7 @@
+# The menu of a slider of WinUI 3, opened through UI Automation.
+[package]
+name = "WinUIMenu"
+stdlib = ["Library.Core", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

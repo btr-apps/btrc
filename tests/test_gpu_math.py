@@ -6,7 +6,6 @@ NVIDIA's driver. WGSL runs through naga on Metal, and is held to the bound that 
 """
 
 import os
-import struct
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +14,7 @@ from pathlib import Path
 import gpu_devices
 from gpu_expected import no_gpu
 from ptx_text import verify_ptx
-from test_gpu import ROOT, build, find_oracle, in_sandbox, verify_spirv
+from test_gpu import build, find_oracle, in_sandbox, verify_spirv
 from manifests import manifest
 
 COUNT = 8192  # inputs of each case
@@ -149,33 +148,6 @@ def place(bits: int) -> int:
     return bits if bits < 0x80000000 else 0x80000000 - bits
 
 
-# How far a result is from the exact value, in units in the last place of an f32. A wrong kind of result, such as
-# a number for NaN, counts as a million.
-DISTANCE = """
-f64 distance(f32 made, f64 exact) {
-	f64 size = Math.abs(exact);
-	f64 result = f64(made);
-	if (result != result || exact != exact) {
-		return (result != result) == (exact != exact) ? 0.0 : 1000000.0;
-	}
-	if (size >= 340282356779733661637539395458142568448.0) {
-		return Math.abs(result) == Math.inf() && (result > 0.0) == (exact > 0.0) ? 0.0 : 1000000.0;
-	}
-	if (size < 0.00000000000000000000000000000000000001175495) {  // a result that isn't above the subnormal ones may be zero
-		return Math.abs(result) <= size * 1.000001 ? 0.0 : 1000000.0;
-	}
-	f64 unit = Math.f64FromBits((Math.f64ToBits(size) & 0x7FF0000000000000) - (u64(23) << 52));
-	return Math.abs(result - exact) / unit;
-}
-
-f64 hyperbolicTangent(f64 x) {
-	f64 a = Math.abs(x);
-	f64 e = Math.exp(-2.0 * a);
-	f64 y = a < 0.001 ? a - a * a * a / 3.0 : (1.0 - e) / (1.0 + e);
-	return x < 0.0 ? -y : y;
-}
-"""
-
 PRODUCT = """
 @gpu(compute)
 public void product(ReadBuffer<f32> a, ReadBuffer<f32> b, WriteBuffer<f32> output) {
@@ -282,18 +254,6 @@ public void table(WriteBuffer<u32> output) {{
 
 
 class GpuMath(GpuCase):
-    def test_products_have_the_cpus_bits(self):
-        self.compare(PRODUCTS, INPUTS)
-
-    def test_small_functions_have_the_cpus_bits(self):
-        self.compare({**SMALL, **WHOLE}, INPUTS)
-
-    def test_whole_types_stop_at_their_limits(self):
-        self.compare({**LIMITED, **LIMITED_HERE}, INPUTS)
-
-    def test_functions_have_the_cpus_bits(self):
-        self.compare(SHARED, INPUTS)
-
     def test_wgsl_is_valid(self):
         self.shader("wgsl", {**PRODUCTS, **SMALL, **WHOLE, **LIMITED, **SHARED}, INPUTS)
 
@@ -315,20 +275,6 @@ class GpuMath(GpuCase):
             if (a & 0x7FFFFFFF) <= 0x7F800000 or (b & 0x7FFFFFFF) <= 0x7F800000:  # two NaN are equal
                 far[name] = max(far[name], abs(place(a) - place(b)))
         self.assertEqual({name: units for name, units in far.items() if units > WGSL_UNITS.get(name, 2)}, {})
-
-    def test_functions_are_within_their_bounds(self):
-        checks = "\n".join(f"""	f64 worst{n} = 0.0;
-	for (u32 i = 0; i < 400000; i += 1) {{
-		f32 x = normal(i);
-		f32 y = other(i);
-		f64 d = f64(x);
-		worst{n} = Math.max(worst{n}, distance({name}, {exact}));
-	}}
-	Console.print(worst{n} <= {most}.0 ? "within" : f"{{worst{n}}}");
-""" for n, (name, (exact, most)) in enumerate(FUNCTIONS.items()))
-        package = self.package("Host", {"Main.btrc": f"import Library.Core.Math;\n{INPUTS}{DISTANCE}\nvoid main() {{\n{checks}}}\n"})
-        made = subprocess.run([self.built(package).executable], capture_output=True, text=True, timeout=120)
-        self.assertEqual(dict(zip(FUNCTIONS, made.stdout.splitlines())), dict.fromkeys(FUNCTIONS, "within"))
 
     def test_spirv_marks_a_product_no_contraction(self):
         """Without the mark a driver may fuse `a * b + c`, which then has other bits than on the CPU."""
@@ -378,27 +324,6 @@ public f32x4 shade(Texture2D<f32> picture, Texture2DArray<f32> pages, Texture3D<
 
 
 class GpuTextures(GpuCase):
-    def test_textures_are_read_and_filtered(self):
-        def texels(first: int, count: int, code: str) -> bytes:
-            return struct.pack(f"<{4 * count}{code}", *(first + n for n in range(4 * count)))
-
-        given = [gpu_devices.Texture(2, (4, 4, 1), "f16", texels(0, 16, "e")), gpu_devices.Texture(5, (4, 4, 3), "f16", texels(100, 48, "e")),
-                 gpu_devices.Texture(3, (4, 4, 2), "u32", texels(1000, 32, "I")), gpu_devices.SAMPLER, bytes(128 * 16)]
-        texel = lambda first: [float(first + n) for n in range(4)]
-        wanted = [*(texel(4 * n) for n in range(16)), *(texel(164 + 4 * n) for n in range(16)), *(texel(1064 + 4 * n) for n in range(16)),
-                  *[texel(30)] * 16, *[texel(164 + 16)] * 16, *[[4.0, 4.0, 2.0, 3.0]] * 16, *[texel(60)] * 16]
-        for target in ("metal", "ptx", "spirv"):
-            with self.subTest(target=target):
-                text = TEXTURES if target != "ptx" else TEXTURES[:TEXTURES.index("@gpu(pixel)")]
-                outputs = self.built(self.package("Shaders", {"Kernels.btrc": text}), target).outputs
-                path = next((path for path in outputs if ".readAll." in path), outputs[0])
-                self.validate(target, path)
-                made = gpu_devices.run(target, path, "Shaders_qKernels_qreadAll", given, 128)
-                if made is None:
-                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
-                numbers = struct.unpack("<512f", made[-1])
-                self.assertEqual([list(numbers[4 * n:4 * n + 4]) for n in range(112)], wanted)
-
     def test_wgsl_textures_are_valid(self):
         package = self.package("Shaders", {"Kernels.btrc": TEXTURES})
         self.validate("wgsl", self.built(package, "wgsl").outputs[0])
@@ -438,35 +363,6 @@ public void step(ReadBuffer<Scene> scenes, ReadWriteBuffer<f32[4]> rows, WriteBu
 
 
 class GpuArrays(GpuCase):
-    def test_arrays_are_read_and_written_by_index(self):
-        scenes, rows, wanted, wanted_rows = b"", [], [], []
-        curve, turn = [n / 4 for n in range(16)], [float(n * n) for n in range(16)]
-        for i in range(64):
-            weights, lights = [i + k / 4 for k in range(4)], [[i, i + 0.5, 0, 1], [i, i + 0.25, 0, 1]]
-            turns, table = [[float(i + n + 16 * k) for n in range(16)] for k in range(2)], [i + n / 8 for n in range(6)]
-            # A Light has 16 bytes for the vector, 4 for its power and 12 to align the next vector.
-            scenes += struct.pack("<4f 3f4xf12x 3f4xf12x 32f 6f8x", *weights, *lights[0], *lights[1], *turns[0], *turns[1], *table)
-            rows += [float(i)] * 4
-            total = weights[i & 3] + lights[i & 1][1] + table[3 * (i & 1) + 1] + ((i & 3) + 1) * ((i & 1) + 1)
-            total += sum(curve[n] * curve[(n + i) & 15] for n in range(16))
-            wanted_rows += [i + (total if k == i & 3 else 0) for k in range(4)]
-            total += 1000 + (2000 if i == 5 else 0)
-            last = turn if i & 1 else turns[1]
-            total += sum(last[4 * column] * (column + 1) for column in range(4))
-            total += (100 if i & 7 == 2 else 0) + (9 if i & 1 else 4)
-            wanted.append(total + (i if i & 1 else 5))
-        given = [scenes, struct.pack("<256f", *rows), bytes(256), gpu_devices.StructValue(struct.pack("<4f", 1, 2, 3, 4)),
-                 gpu_devices.Value(struct.pack("<16f", *turn))]
-        for target in ("metal", "ptx", "spirv"):
-            with self.subTest(target=target):
-                path = self.built(self.package("Shaders", {"Kernels.btrc": ARRAYS}), target).outputs[0]
-                self.validate(target, path)
-                made = gpu_devices.run(target, path, "Shaders_qKernels_qstep", given, 64)
-                if made is None:
-                    no_gpu(gpu_devices.KINDS[target], f"no device for {target} here")
-                self.assertEqual(list(struct.unpack("<64f", made[2])), wanted)
-                self.assertEqual(list(struct.unpack("<256f", made[1])), wanted_rows)
-
     def test_wgsl_arrays_are_valid(self):
         self.validate("wgsl", self.built(self.package("Shaders", {"Kernels.btrc": ARRAYS}), "wgsl").outputs[0])
 

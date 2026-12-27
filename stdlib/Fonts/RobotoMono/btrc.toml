@@ -1,0 +1,6 @@
+# Roboto Mono, with letters that are all equally wide and weights from 100 to 700. The file is as its makers give it out, under the SIL Open Font
+# License in OFL.txt, which goes along with every app that has this font.
+[package]
+name = "Library.Fonts.RobotoMono"
+stdlib = ["Library.Core", "Library.Fonts"]
+files = ["RobotoMono.ttf", "OFL.txt"]

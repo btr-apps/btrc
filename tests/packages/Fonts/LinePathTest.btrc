@@ -1,0 +1,15 @@
+//! What a path with a mistake says: the path and the place in it.
+
+import Library.Fonts.LinePath;
+import Library.Testing.{Expect, Test};
+
+@test void aWrongPathSaysWhere() {
+	LinePath line = LinePath();
+	Expect.throws(() => line.read("M1 1L5", 1.0), "a path has no number at 6: M1 1L5");
+	Expect.throws(() => line.read("M1 1 5 x", 1.0), "a path has no number at 7: M1 1 5 x");
+	Expect.throws(() => line.read("M1 1X5 5", 1.0), "a path has a command that isn't known, before 5: M1 1X5 5");
+	Expect.throws(() => line.read("M1 1A2 2 0 2 1 5 5", 1.0), "a path has no 0 or 1 at 11: M1 1A2 2 0 2 1 5 5");
+	Expect.throws(() => line.read("L5 5", 1.0), "a path has to start with M: L5 5");
+	// A number after Z would be read for ever.
+	Expect.throws(() => line.read("M1 1L5 5Z5", 1.0), "a path has no command at 9: M1 1L5 5Z5");
+}

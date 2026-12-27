@@ -381,7 +381,7 @@ class AppKitApplication implements IUIApplication {
 		window.setContentSize(width, height);
 		place.backend.attachWindow(window);
 		var (rate, scale) = window.display;
-		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme, place.backend);
+		return OpenedWindow(place.backend, window.contentSize, rate || RATE_WITHOUT_DISPLAY, scale || window.backingScaleFactor, theme, place.backend, window);
 	}
 }
 

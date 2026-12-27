@@ -1,0 +1,14 @@
+//! Siblings: the views before and after one in the same parent.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
+
+/// The nearest sibling of `node` that a person can see: the one after it, or the one before it. None at the end.
+public Handle<View> siblingOf(ViewTree tree, Handle<View> node, bool isAfter) {
+	i64 slot = node.slot;
+	do {
+		slot = isAfter ? tree.storage.nextSiblings[slot] : tree.storage.prevSiblings[slot];
+	} while (slot >= 0 && !tree.isVisible(tree.storage.slotHandles[slot]));
+	return slot >= 0 ? tree.storage.slotHandles[slot] : Handle();
+}

@@ -90,3 +90,8 @@ helper liveAt;
 // What the devices of this system read: a `@gpu` function that the program calls is compiled for it too.
 @emit("static const _Alignas(16) unsigned char metal__[] = {{ {compiled.metal:, } }};\nstatic const btrc__gpu_shader__ shaders__[] = {{ {{ \"metal\", metal__, sizeof metal__ }}, {{ NULL, NULL, 0U }} }};")
 helper gpuShaders;
+
+// What an app may do is in its signature on a device, and in this section of its program in the simulator, where a program without a name has no
+// Keychain. The packer of an app puts the app's name there. The spaces are its room, since such a name can have 155 characters.
+@emit("\n#if defined(__APPLE_EMBEDDED_SIMULATOR__)\n__asm__(\".section __TEXT,__entitlements,regular,no_dead_strip\\n.ascii \\\"<?xml version='1.0' encoding='UTF-8'?><plist version='1.0'><dict><key>application-identifier</key><string>btrc.program</string></dict></plist>\\\"\\n.space 256, 32\\n.text\\n\");\n#endif")
+helper targetEntryState;

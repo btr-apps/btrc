@@ -1,0 +1,69 @@
+//! ButtonGroup: buttons that stand side by side, in which a pressed one takes room from those beside it.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.Rect;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Tree.{ControlHost, Siblings, ViewTree};
+import Library.UI.View.View;
+
+/// A button and those that stand beside it in the same row, with nothing else between them.
+///
+/// While one is pressed it's wider by the share `Room.pressedWider` of its width, and its neighbors give that room, so the group stays as wide as
+/// it is. That is only seen: where the layout has put a button, and where a person can press it, doesn't change.
+struct ButtonGroup {
+	/// The place of the button in the group, and how many are in there.
+	const i64 index = 0;
+	const i64 count = 1;
+	const Handle<View> before = Handle();
+	const Handle<View> after = Handle();
+
+	static ButtonGroup of(ControlHost host, Handle<View> node) {
+		if (host.tree.kindOf(node) != ControlKind.Button) {
+			return ButtonGroup();
+		}
+		i64 index = ButtonGroup.countOf(host, node, false);
+		return ButtonGroup(index, index + 1 + ButtonGroup.countOf(host, node, true), ButtonGroup.besides(host, node, false), ButtonGroup.besides(host, node, true));
+	}
+
+	/// How many buttons of the group are after `node`, or before it.
+	private static i64 countOf(ControlHost host, Handle<View> node, bool isAfter) {
+		i64 count = 0;
+		Handle<View> at = ButtonGroup.besides(host, node, isAfter);
+		while (!at.isNone) {
+			count += 1;
+			at = ButtonGroup.besides(host, at, isAfter);
+		}
+		return count;
+	}
+
+	/// The button that comes after `node`, or before it, at the same height. None if something else does.
+	private static Handle<View> besides(ControlHost host, Handle<View> node, bool isAfter) {
+		Handle<View> next = siblingOf(host.tree, node, isAfter);
+		if (next.isNone || host.tree.kindOf(next) != ControlKind.Button) {
+			return Handle();
+		}
+		Rect own = host.layout.frame.rectAtSlot(node.slot);
+		Rect other = host.layout.frame.rectAtSlot(next.slot);
+		return own.y == other.y && own.height == other.height ? next : Handle();
+	}
+
+	/// Where the button is seen that the layout has made `size` large, counted from its own corner. `pressed` is the one that is pressed now, and
+	/// `wider` its share.
+	Rect placeOf(LayoutFrame frame, Size size, bool isPressed, Handle<View> pressed, f64 wider, bool isRightToLeft) {
+		f64 start = 0.0;
+		f64 end = size.width;
+		if (self.count > 1 && isPressed) {
+			// One at an end of the group has a single neighbor, which gives all of it.
+			f64 more = size.width * wider;
+			start -= self.index == 0 ? 0.0 : self.index == self.count - 1 ? more : more / 2.0;
+			end += self.index == self.count - 1 ? 0.0 : self.index == 0 ? more : more / 2.0;
+		} else if (!pressed.isNone && pressed == self.before) {
+			start += frame.rectAtSlot(pressed.slot).width * wider * (self.index == 1 ? 1.0 : 0.5);
+		} else if (!pressed.isNone && pressed == self.after) {
+			end -= frame.rectAtSlot(pressed.slot).width * wider * (self.index == self.count - 2 ? 1.0 : 0.5);
+		}
+		f64 width = Math.max(0.0, end - start);
+		return Rect(isRightToLeft ? size.width - start - width : start, 0.0, width, size.height);
+	}
+}

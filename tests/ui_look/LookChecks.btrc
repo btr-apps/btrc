@@ -298,6 +298,13 @@ public class Checks {
 			f64 found = self.shot.contrast(area);
 			f64 wanted = self.isSystems(node.handle, isButton, systems, theme) ? Math.min(least, SYSTEM_CONTRAST) : least;
 			self.expect(found >= wanted, f"'{node.shownText}' has a contrast of {Math.round(found * 10.0) / 10.0} on {written(self.shot.ground(area))}");
+			if (!isButton && self.session.tree.backgroundInkOf(node.handle) != null) {
+				// The middle of the words and the room before them have one ground.
+				Point middle = Point(seen.x + seen.width / 2.0, seen.y + seen.height / 2.0);
+				Color behind = self.shot.ground(Rect(middle.x - 10.0, middle.y - 8.0, 20.0, 16.0));
+				Color beside = self.shot.color(seen.x + 5.0, middle.y);
+				self.expect(isNear(behind, beside, 3), f"'{node.shownText}' stands on {written(behind)} in a view with the ground {written(beside)}");
+			}
 		}
 	}
 
@@ -328,9 +335,10 @@ public class Checks {
 	}
 
 	/// It can be seen where each field, switch, slider and arrow of a row is, and whether a switch is on: a pixel of its edge, its rail or its
-	/// mark has at least PLACE_CONTRAST with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text. The kinds in `weak` have
-	/// lines that the system draws weaker by itself, and aren't looked at.
-	public void places(Vector<ControlKind> weak = []) {
+	/// mark has at least PLACE_CONTRAST with what is around it. That is WCAG 1.4.11. A button and a picker are known by their text,
+	/// so where they end is looked at only for a high contrast. The kinds in `weak` have lines that the system draws weaker by itself, and aren't
+	/// looked at.
+	public void places(Vector<ControlKind> weak = [], bool isHighContrast = false) {
 		for each in self.wholeNodes() {
 			var (node, seen) = each;
 			if (weak.contains(node.kind)) {
@@ -340,6 +348,11 @@ public class Checks {
 				case ControlKind.TextField, ControlKind.SearchField:
 					// The middle of its lower edge, below its text.
 					self.place(node, "lower edge", Rect(seen.x + seen.width / 2.0 - 2.0, seen.bottom - 4.0, 4.0, 8.0));
+				case ControlKind.Button, ControlKind.Picker:
+					if (isHighContrast) {
+						// Its left edge, half inside and half outside.
+						self.place(node, "edge", Rect(seen.x - 4.0, seen.y + seen.height / 2.0 - 2.0, 8.0, 4.0));
+					}
 				case ControlKind.Disclosure:
 					// Without its arrow nobody sees that a row opens.
 					self.place(node, "arrow", seen);

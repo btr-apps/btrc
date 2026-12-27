@@ -2,7 +2,7 @@
 # brings stand beside its program. Apple supports that on macOS alone: on iOS each has to be a framework in `Frameworks` (Technical Note TN2435).
 [package]
 name = "AppleApp"
-stdlib = ["Library.Core", "Library.Commands", "Library.System"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"]
 
 [dependencies]
 AppFacts = { path = "../app-facts" }

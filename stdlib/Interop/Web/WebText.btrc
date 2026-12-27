@@ -1,0 +1,52 @@
+//! WebText: a text as the browser draws it, for code that shows it by itself.
+
+import Library.Interop.Web.RawCanvas;
+
+/// One line of text in black on nothing. All numbers are in pixels.
+public struct WebText {
+	/// How far the picture's upper left corner is to the right of the text's origin on the baseline, and below it.
+	public const i64 left = 0;
+	public const i64 top = 0;
+	public const i64 width = 0;
+	public const i64 height = 0;
+	/// How far the next letter is from the origin.
+	public const f64 advance = 0.0;
+	/// Row by row from above, 4 bytes for each pixel: red, green, blue and alpha. The colors aren't multiplied by the alpha.
+	public const MemoryRange<u8> pixels;
+}
+
+/// `text` in `font`, which is written as in a style sheet, or null if its picture would be more than `most` pixels wide or high. The browser finds
+/// another font for each letter that this one lacks. It needs no element of the page, so every thread can call it.
+public WebText? drawWebText(string text, string font, i64 most) {
+	TextMetrics size = OffscreenCanvasRenderingContext2D_measureText(penOf(OffscreenCanvas_constructor(1, 1), font), text);
+	// Around the letters is room for what the browser softens at their edges.
+	i64 left = -i64(Math.ceil(TextMetrics_actualBoundingBoxLeft(size))) - 1;
+	i64 top = -i64(Math.ceil(TextMetrics_actualBoundingBoxAscent(size))) - 1;
+	i64 width = i64(Math.ceil(TextMetrics_actualBoundingBoxRight(size))) + 1 - left;
+	i64 height = i64(Math.ceil(TextMetrics_actualBoundingBoxDescent(size))) + 1 - top;
+	f64 advance = TextMetrics_width(size);
+	if (width > most || height > most) {
+		return null;
+	}
+	if (width <= 2 || height <= 2) {
+		return WebText(0, 0, 0, 0, advance, MemoryRange.allocate<u8>(0));
+	}
+	OffscreenCanvasRenderingContext2D pen = penOf(OffscreenCanvas_constructor(u32(width), u32(height)), font);
+	OffscreenCanvasRenderingContext2D_fillText(pen, text, f64(-left), f64(-top));
+	MemoryRange<u8> pixels = ImageData_data(OffscreenCanvasRenderingContext2D_getImageData(pen, 0, 0, i32(width), i32(height))).toBytes();
+	return WebText(left, top, width, height, advance, pixels);
+}
+
+/// How far the letter after `text` is from its origin, in pixels.
+public f64 widthOfWebText(string text, string font) {
+	return TextMetrics_width(OffscreenCanvasRenderingContext2D_measureText(penOf(OffscreenCanvas_constructor(1, 1), font), text));
+}
+
+OffscreenCanvasRenderingContext2D penOf(OffscreenCanvas canvas, string font) {
+	OffscreenCanvasRenderingContext2D? pen = OffscreenCanvas_getContext(canvas, "2d");
+	if (pen == null) {
+		throw PlatformError("OffscreenCanvas.getContext", -1);
+	}
+	OffscreenCanvasRenderingContext2D_setFont(pen, font);
+	return pen;
+}

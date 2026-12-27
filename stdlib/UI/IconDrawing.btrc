@@ -1,0 +1,217 @@
+//! IconDrawing: the icons of the catalog as lines, as pictures and as drawings in SVG, for a system whose own set of icons lacks one.
+
+import Library.Geometry.Point;
+import Library.Image.{Color, Image};
+import Library.UI.IconCatalog;
+
+/// The catalog draws its icons in a square with sides of this length.
+const f64 ICON_SIDE = 16.0;
+/// How wide the lines of an icon are there.
+const f64 ICON_LINE = 1.5;
+/// A whole circle of an icon is made of so many straight lines, which can't be told from a circle at the sizes of an icon.
+const f64 CIRCLE_LINES = 48.0;
+
+/// One line of an icon, in that square.
+struct IconLine {
+	const Vector<Point> points = [];
+	/// Whether it goes back to where it began.
+	bool isClosed = false;
+}
+
+/// Reads a path as SVG writes it, one command or one number after the other.
+class PathText {
+	private const string text;
+	private i64 at = 0;
+
+	PathText(string text) {
+		self.text = text;
+	}
+
+	private void skipSpace() {
+		while (self.at < self.text.length && (self.text.byteAt(self.at) == ' ' || self.text.byteAt(self.at) == ',')) {
+			self.at += 1;
+		}
+	}
+
+	bool isAtEnd {
+		get {
+			self.skipSpace();
+			return self.at >= self.text.length;
+		}
+	}
+
+	/// The letter that comes next, or `before` if a number does, which repeats the last command.
+	u8 command(u8 before) {
+		self.skipSpace();
+		u8 next = self.text.byteAt(self.at);
+		if (next >= 'A' && next <= 'Z' || next >= 'a' && next <= 'z') {
+			self.at += 1;
+			return next;
+		}
+		return before;
+	}
+
+	f64 number() {
+		self.skipSpace();
+		i64 start = self.at;
+		if (self.at < self.text.length && self.text.byteAt(self.at) == '-') {
+			self.at += 1;
+		}
+		while (self.at < self.text.length && (self.text.byteAt(self.at) >= '0' && self.text.byteAt(self.at) <= '9' || self.text.byteAt(self.at) == '.')) {
+			self.at += 1;
+		}
+		f64? read = self.text.slice(start, self.at).parseF64();
+		if (read == null) {
+			throw FormatError(f"a path has a number at {start}: {self.text}");
+		}
+		return read;
+	}
+}
+
+/// Adds the part of a circle with the `radius` from the last of `points` to `to`. SVG says of the four that there are which one it is.
+void addArc(Vector<Point> points, Point to, f64 radius, bool isLarge, bool isClockwise) {
+	Point from = points[points.length - 1];
+	f64 x = (from.x - to.x) * 0.5;
+	f64 y = (from.y - to.y) * 0.5;
+	f64 half = x * x + y * y;
+	if (half <= 0.0) {
+		return;
+	}
+	f64 round = Math.max(radius, Math.sqrt(half));
+	f64 far = Math.sqrt(Math.max(0.0, (round * round - half) / half)) * (isLarge == isClockwise ? -1.0 : 1.0);
+	Point middle = Point((from.x + to.x) * 0.5 + far * y, (from.y + to.y) * 0.5 - far * x);
+	f64 start = Math.atan2(from.y - middle.y, from.x - middle.x);
+	f64 turn = Math.atan2(to.y - middle.y, to.x - middle.x) - start;
+	f64 whole = Math.pi() * 2.0;
+	if (isClockwise && turn <= 0.0) {
+		turn += whole;
+	} else if (!isClockwise && turn >= 0.0) {
+		turn -= whole;
+	}
+	i64 lines = i64(Math.ceil(Math.abs(turn) / whole * CIRCLE_LINES));
+	for (i64 i = 1; i < lines; i += 1) {
+		f64 angle = start + turn * f64(i) / f64(lines);
+		points.push(Point(middle.x + Math.cos(angle) * round, middle.y + Math.sin(angle) * round));
+	}
+	points.push(to);
+}
+
+/// The lines of `icon`, by the commands of SVG that the catalog uses. A small letter counts from the last point.
+Vector<IconLine> iconLines(IconKind icon) {
+	string text = iconVectorPath(icon);
+	PathText reader = PathText(text);
+	Vector<IconLine> lines = [];
+	Vector<Point> points = [];
+	Point at = Point();
+	u8 command = 'M';
+	while (!reader.isAtEnd) {
+		command = reader.command(command);
+		bool isFromLast = command >= 'a';
+		Point from = isFromLast ? at : Point();
+		switch (isFromLast ? command - 32 : command) {
+			case 'M':
+				at = Point(from.x + reader.number(), from.y + reader.number());
+				points = [at];
+				lines.push(IconLine(points));
+				// More points after the first are lines.
+				command = isFromLast ? 'l' : 'L';
+			case 'L':
+				at = Point(from.x + reader.number(), from.y + reader.number());
+				points.push(at);
+			case 'H':
+				at = Point(from.x + reader.number(), at.y);
+				points.push(at);
+			case 'V':
+				at = Point(at.x, from.y + reader.number());
+				points.push(at);
+			case 'A':
+				f64 radius = reader.number();
+				reader.number();
+				reader.number();
+				bool isLarge = reader.number() != 0.0;
+				bool isClockwise = reader.number() != 0.0;
+				at = Point(from.x + reader.number(), from.y + reader.number());
+				addArc(points, at, radius, isLarge, isClockwise);
+			case 'Z':
+				lines[lines.length - 1].isClosed = true;
+				at = points[0];
+			default:
+				throw FormatError(f"a path has a command that isn't known here: {text}");
+		}
+	}
+	return lines;
+}
+
+/// Whether the inside of `icon` is filled, as those of a player are.
+@noThrow bool isFilled(IconKind icon) {
+	return icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop || icon == IconKind.Record;
+}
+
+/// How far `at` is from the straight line between `from` and `to`.
+@noThrow f64 distanceTo(Point from, Point to, Point at) {
+	f64 across = to.x - from.x;
+	f64 down = to.y - from.y;
+	f64 length = across * across + down * down;
+	f64 along = length <= 0.0 ? 0.0 : Math.clamp(((at.x - from.x) * across + (at.y - from.y) * down) / length, 0.0, 1.0);
+	f64 x = at.x - (from.x + across * along);
+	f64 y = at.y - (from.y + down * along);
+	return Math.sqrt(x * x + y * y);
+}
+
+/// `icon` in the color `ink` as a picture with `side` pixels at each edge. The rest of the picture is empty.
+Image iconImage(IconKind icon, i64 side, Color ink) {
+	Image picture = Image.allocate(side, side);
+	Vector<IconLine> lines = iconLines(icon);
+	bool hasInside = isFilled(icon);
+	f64 scale = f64(side) / ICON_SIDE;
+	for (i64 y = 0; y < side; y += 1) {
+		for (i64 x = 0; x < side; x += 1) {
+			Point at = Point((f64(x) + 0.5) / scale, (f64(y) + 0.5) / scale);
+			f64 nearest = ICON_SIDE * 2.0;
+			bool isInside = false;
+			for line in lines {
+				i64 last = line.points.length - 1;
+				for (i64 i = line.isClosed ? 0 : 1; i <= last; i += 1) {
+					Point from = line.points[i == 0 ? last : i - 1];
+					Point to = line.points[i];
+					nearest = Math.min(nearest, distanceTo(from, to, at));
+					if (from.y > at.y != to.y > at.y && at.x < from.x + (at.y - from.y) / (to.y - from.y) * (to.x - from.x)) {
+						isInside = !isInside;
+					}
+				}
+			}
+			f64 inside = hasInside ? (isInside ? nearest : 0.0 - nearest) : ICON_LINE * 0.5 - nearest;
+			f64 covered = Math.clamp(inside * scale + 0.5, 0.0, 1.0);
+			picture.setColorAt(x, y, ink.withAlpha(u8(Math.round(f64(ink.a) * covered))));
+		}
+	}
+	return picture;
+}
+
+/// `icon` as a drawing in SVG that has only filled shapes: each of its lines is a shape with round ends, and they all turn the same way, so that
+/// none cuts a hole into another.
+string filledDrawing(IconKind icon) {
+	StringBuilder path = StringBuilder();
+	f64 half = ICON_LINE * 0.5;
+	for line in iconLines(icon) {
+		i64 last = line.points.length - 1;
+		if (isFilled(icon)) {
+			for (i64 i = 0; i <= last; i += 1) {
+				path.append(f"{i == 0 ? "M" : "L"}{line.points[i].x} {line.points[i].y}");
+			}
+			path.append("Z");
+			continue;
+		}
+		for (i64 i = line.isClosed ? 0 : 1; i <= last; i += 1) {
+			Point from = line.points[i == 0 ? last : i - 1];
+			Point to = line.points[i];
+			f64 length = Math.sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y));
+			if (length > 0.0) {
+				f64 x = (from.y - to.y) / length * half;
+				f64 y = (to.x - from.x) / length * half;
+				path.append(f"M{from.x + x} {from.y + y}L{to.x + x} {to.y + y}A{half} {half} 0 0 0 {to.x - x} {to.y - y}L{from.x - x} {from.y - y}A{half} {half} 0 0 0 {from.x + x} {from.y + y}Z");
+			}
+		}
+	}
+	return f"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{i64(ICON_SIDE)}\" height=\"{i64(ICON_SIDE)}\"><path fill=\"#222222\" d=\"{path}\"/></svg>\n";
+}

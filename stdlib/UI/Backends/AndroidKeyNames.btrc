@@ -1,6 +1,8 @@
 //! AndroidKeyNames: how Android tells of the keys of a keyboard, and how a `KeyChord` does.
 
+import Library.Interop.Android.RawNDK;
 import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.AndroidWindow;
 import Library.UI.Input.{HeldKeys, Keymap};
 
 /// `KeyEvent.META_..._ON`.
@@ -32,7 +34,7 @@ HeldKeys heldIn(i32 state) {
 /// The name of the key `code`, or "" for one that types what it writes.
 string nameOfKey(i32 code) {
 	switch (code) {
-		case 4, 111:
+		case KEY_BACK, 111:
 			return "escape";
 		case 19:
 			return "up";
@@ -68,9 +70,13 @@ string nameOfKey(i32 code) {
 }
 
 /// The key that was pressed with its modifier keys, or null for one that writes nothing, such as Shift alone.
+///
+/// Newer versions of Android tell `AndroidWindow.setBack` when a person has let go of the key that goes back. There the key is null here:
+/// a press that closed a dialog would leave nothing to go back from, so the same key would leave the app when it comes up.
 KeyChord? chordOf(KeyEvent pressed) {
 	i32 state = KeyEvent_getMetaState(pressed);
-	string name = nameOfKey(KeyEvent_getKeyCode(pressed));
+	i32 code = KeyEvent_getKeyCode(pressed);
+	string name = code == KEY_BACK && android_get_device_api_level() >= HAS_BACK_GESTURE ? "" : nameOfKey(code);
 	// What it writes without its modifier keys. The highest bit says that an accent waits for its letter.
 	i32 written = KeyEvent_getUnicodeChar(pressed, 0);
 	if (name.isEmpty && written <= 0) {

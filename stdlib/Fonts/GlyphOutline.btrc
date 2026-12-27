@@ -1,0 +1,181 @@
+//! GlyphOutline: the shape of a letter or a symbol, as curves around what is filled.
+
+import Library.Fonts.{GlyphPoints, LinePath, OutlineEdges};
+
+/// A place on an outline.
+public struct OutlinePoint {
+	public f32 x;
+	public f32 y;
+}
+
+/// Closed lines around what is filled, as quadratic curves. A place is inside if the lines go around it more often one way than the other,
+/// so two parts of a letter may lie over each other. The unit is the size of the text, y goes down, and 0 is on the baseline at the letter's
+/// origin.
+///
+/// The points of one line are its start and then, for each curve, its control point and its end. The last end is the start again. Whoever
+/// draws keeps one of these and has it filled again and again, and then it asks for no memory.
+public class GlyphOutline {
+	public const Vector<OutlinePoint> points = [];
+	/// Where each line ends in `points`: the index after its last one.
+	public const Vector<i64> ends = [];
+
+	public GlyphOutline() {}
+
+	public bool isEmpty { get => self.ends.isEmpty; }
+
+	public void clear() {
+		self.points.truncate(0);
+		self.ends.truncate(0);
+	}
+
+	/// Starts a line at `(x, y)`.
+	public void moveTo(f32 x, f32 y) {
+		self.close();
+		self.points.push(OutlinePoint(x, y));
+	}
+
+	/// Goes on to `(x, y)` in a curve toward `(controlX, controlY)`.
+	public void curveTo(f32 controlX, f32 controlY, f32 x, f32 y) {
+		self.points.push(OutlinePoint(controlX, controlY));
+		self.points.push(OutlinePoint(x, y));
+	}
+
+	/// Goes on to `(x, y)` straight.
+	public void lineTo(f32 x, f32 y) {
+		OutlinePoint last = self.points[self.points.length - 1];
+		self.curveTo((last.x + x) * 0.5, (last.y + y) * 0.5, x, y);
+	}
+
+	/// Turns everything around in a square with the side 1, so that its left is its right.
+	public void mirror() {
+		for (i64 i = 0; i < self.points.length; i += 1) {
+			OutlinePoint point = self.points[i];
+			self.points[i] = OutlinePoint(1.0 - point.x, point.y);
+		}
+	}
+
+	/// Moves every line outward by `far`, so that each stroke is twice as much wider and higher, as if a pen had gone around the outline. Corners
+	/// stay corners. Which side is outside follows from the way that most of the outline goes around.
+	void widen(f32 far) {
+		f32 area = 0.0;
+		i64 start = 0;
+		for end in self.ends {
+			for (i64 i = start; i + 1 < end; i += 1) {
+				area += self.points[i].x * self.points[i + 1].y - self.points[i + 1].x * self.points[i].y;
+			}
+			start = end;
+		}
+		f32 way = area < 0.0 ? -far : far;
+		start = 0;
+		for end in self.ends {
+			// The last point is the first one again.
+			i64 last = end - 1;
+			OutlinePoint first = self.points[start];
+			OutlinePoint before = self.points[last];
+			for (i64 i = last - 1; i > start && isSamePlace(before, first); i -= 1) {
+				before = self.points[i];
+			}
+			for (i64 i = start; i < last; i += 1) {
+				OutlinePoint here = self.points[i];
+				OutlinePoint after = first;
+				for (i64 next = i + 1; next < last; next += 1) {
+					if (!isSamePlace(self.points[next], here)) {
+						after = self.points[next];
+						break;
+					}
+				}
+				self.points[i] = movedOut(before, here, after, way);
+				before = isSamePlace(here, self.points[i + 1]) ? before : here;
+			}
+			self.points[last] = self.points[start];
+			start = end;
+		}
+	}
+
+	/// Ends the line where it began. `moveTo` does that for the one before, and whoever is done calls it for the last.
+	public void close() {
+		i64 start = self.ends.isEmpty ? 0 : self.ends[self.ends.length - 1];
+		i64 count = self.points.length;
+		if (count <= start) {
+			return;
+		}
+		OutlinePoint first = self.points[start];
+		OutlinePoint last = self.points[count - 1];
+		if (first.x != last.x || first.y != last.y) {
+			self.lineTo(first.x, first.y);
+		}
+		self.ends.push(self.points.length);
+	}
+}
+
+/// Two points that are this near to each other have no direction between them, as part of the text's size.
+const f32 SAME_POINT = 0.00001;
+/// How sharp a corner may be that still gets its whole tip when a line is moved outward: the cosine of the turn, plus 1.
+const f32 SHARPEST = 0.125;
+
+bool isSamePlace(OutlinePoint one, OutlinePoint other) {
+	return Math.abs(one.x - other.x) < SAME_POINT && Math.abs(one.y - other.y) < SAME_POINT;
+}
+
+/// `here` moved to where the lines from `before` and to `after` meet once both have gone `far` to the left of their way.
+OutlinePoint movedOut(OutlinePoint before, OutlinePoint here, OutlinePoint after, f32 far) {
+	f32 inX = here.x - before.x;
+	f32 inY = here.y - before.y;
+	f32 outX = after.x - here.x;
+	f32 outY = after.y - here.y;
+	f32 inLength = f32(Math.sqrt(inX * inX + inY * inY));
+	f32 outLength = f32(Math.sqrt(outX * outX + outY * outY));
+	if (inLength < SAME_POINT || outLength < SAME_POINT) {
+		return here;
+	}
+	inX /= inLength;
+	inY /= inLength;
+	outX /= outLength;
+	outY /= outLength;
+	f32 share = far / Math.max(f32(1.0) + inX * outX + inY * outY, SHARPEST);
+	return OutlinePoint(here.x + (inY + outY) * share, here.y - (inX + outX) * share);
+}
+
+/// What has outlines by their number: a font at one setting, or a set of symbols.
+public interface IGlyphShapes {
+	/// Which of all these it is. No two have the same while the program runs, and it never changes.
+	u32 number { get; }
+
+	/// Fills `space.outline` with the outline of `glyph`. It stays empty for a space, and for a number that there isn't.
+	void outlineOf(i64 glyph, GlyphSpace space);
+}
+
+/// What one thread needs to read outlines and to draw them. It grows with the largest letter and is used again, so nothing asks for memory
+/// after that.
+public class GlyphSpace {
+	public const GlyphOutline outline = GlyphOutline();
+	/// Whose outline that is, so that asking for the bounds and then for the picture reads it once.
+	private u32 owner = 0;
+	private i64 glyph = -1;
+	/// How far it was moved outward.
+	private f32 widened = 0.0;
+	/// The lines of a symbol that is drawn with a pen.
+	public const LinePath line = LinePath();
+	const GlyphPoints points = GlyphPoints();
+	const OutlineEdges edges = OutlineEdges();
+	/// The part of each pixel that is covered, before it's added up along its row.
+	MemoryRange<f32> cover = MemoryRange.allocate<f32>(0);
+
+	public GlyphSpace() {}
+
+	/// Has the outline of `glyph` in `outline`, moved outward by `wider`.
+	void hold(IGlyphShapes shapes, i64 glyph, f32 wider = 0.0) {
+		if (self.owner == shapes.number && self.glyph == glyph && self.widened == wider) {
+			return;
+		}
+		self.outline.clear();
+		self.glyph = -1;
+		shapes.outlineOf(glyph, self);
+		if (wider > 0.0) {
+			self.outline.widen(wider);
+		}
+		self.widened = wider;
+		self.owner = shapes.number;
+		self.glyph = glyph;
+	}
+}

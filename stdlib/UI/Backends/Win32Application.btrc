@@ -30,6 +30,8 @@ struct Win32Place {
 /// What an app on Windows runs on. A test runs it itself, to get the session of a window.
 public class Win32Application implements IUIApplication {
 	private const Vector<Win32Place> places = [];
+	/// The closed windows whose dialogs are still there.
+	private const Vector<Win32Place> leaving = [];
 	/// What the windows need of Windows, once the app runs.
 	private Win32Program? program = null;
 	/// A window that is never seen, while the app runs. Other threads post to it, which reaches this one also while Windows has a loop of
@@ -96,7 +98,7 @@ public class Win32Application implements IUIApplication {
 			if (self.another != null) {
 				offerWindowInTaskbar();
 			}
-			while (!self.places.isEmpty) {
+			while (!self.places.isEmpty || !self.leaving.isEmpty) {
 				self.handleNext(program);
 				self.closeLeft();
 			}
@@ -107,6 +109,10 @@ public class Win32Application implements IUIApplication {
 				place.backend.close();
 			}
 			self.places.clear();
+			for place in self.leaving {
+				place.backend.close();
+			}
+			self.leaving.clear();
 			HWND? bell = self.bell;
 			self.bell = null;
 			self.another = null;
@@ -161,6 +167,11 @@ public class Win32Application implements IUIApplication {
 					return 0;
 				case WM_APP_ASK:
 					self.given.takeWork();
+					return 0;
+				case WM_APP_DIALOG:
+					for place in self.places {
+						place.backend.startQuestion();
+					}
 					return 0;
 				case WM_APP_TRAY:
 					self.given.takeTray(u32(first), u32(second & 0xFFFFFFFF));
@@ -332,18 +343,23 @@ public class Win32Application implements IUIApplication {
 			case WM_LBUTTONDOWN, WM_LBUTTONDBLCLK:
 				return backend.takePress(window, next.lParam);
 			default:
-				return isWheel(next.message) && backend.takeWheel(window, lowHalf(next.lParam), highHalf(next.lParam), highHalf(i64(next.wParam)), next.message == WM_MOUSEHWHEEL);
+				return isWheel(next.message) && backend.takeWheel(window, next.wParam, next.lParam, next.message == WM_MOUSEHWHEEL);
 		}
 	}
 
-	/// Ends the windows that a person has closed.
+	/// Ends the windows that a person has closed. One that asked something goes after its dialog.
 	private void closeLeft() {
 		for (i64 i = self.places.length - 1; i >= 0; i -= 1) {
 			Win32Place place = self.places[i];
 			if (place.backend.window.isLeft) {
 				self.places.removeAt(i);
 				place.backend.session?.closeAtOnce();
-				place.backend.close();
+				self.leaving.push(place);
+			}
+		}
+		for (i64 i = self.leaving.length - 1; i >= 0; i -= 1) {
+			if (!self.leaving[i].backend.isAsking) {
+				self.leaving.removeAt(i).backend.close();
 			}
 		}
 	}

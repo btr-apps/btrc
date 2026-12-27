@@ -32,6 +32,28 @@ class WinUIMenus {
 		return true;
 	}
 
+	/// A menu that gets its rows when it opens. WinUI opens none without a row, so this one has a line until then.
+	MenuFlyout emptyMenu() {
+		MenuFlyout made = self.menus.make();
+		made.placement = FlyoutPlacementMode.BottomEdgeAlignedLeft;
+		made.items?.append(self.line());
+		return made;
+	}
+
+	/// Gives `shown`, which opens now, the rows of `menu`. Without any it closes again.
+	void refill(MenuFlyout shown, Win32MenuPeer? menu, @ui Function<void(IError)> onError) {
+		VectorOfMenuFlyoutItemBase? rows = shown.items;
+		if (rows == null) {
+			return;
+		}
+		rows.clear();
+		self.handlers = RuntimeHandlers();
+		if (menu == null || !self.fill(rows, menu, onError)) {
+			rows.append(self.line());
+			shown.hide();
+		}
+	}
+
 	private bool fill(VectorOfMenuFlyoutItemBase into, Win32MenuPeer menu, @ui Function<void(IError)> onError) {
 		menu.prepare();
 		for entry in menu.entries {

@@ -1,0 +1,26 @@
+//! ModelLight: the light that falls on a model.
+
+/// A lamp above the viewer's left shoulder, the sky, a weak light from the right, and a studio that shines back from smooth surfaces. All colors
+/// are amounts of light, not the numbers of sRGB. A theme has one for its light and one for its dark mode.
+public struct ModelLight {
+	/// The way to the lamp, with the length 1, and its color.
+	public f32x4 lamp;
+	public f32x4 lampColor;
+	/// What comes from below and from above. `w` of the second is how strong both are.
+	public f32x4 ground;
+	public f32x4 sky;
+	/// The way to the weak light, and in `w` how strong it is.
+	public f32x4 fill;
+	/// How bright the studio is in reflections, the light along edges, how dark the shadow on the floor is, and nothing.
+	public f32x4 room;
+
+	/// For a window with a light ground.
+	public static const ModelLight Day = ModelLight(
+		f32x4(-0.4137, 0.7146, 0.5641, 0.0), f32x4(1.02, 0.98, 0.91, 0.0), f32x4(0.62, 0.56, 0.52, 0.0), f32x4(1.02, 1.05, 1.10, 0.40),
+		f32x4(0.8701, 0.0967, 0.4834, 0.16), f32x4(1.0, 0.0, 1.0, 0.0));
+
+	/// For a window with a dark ground: the studio is darker, and an edge of light keeps dark objects apart from it.
+	public static const ModelLight Night = ModelLight(
+		f32x4(-0.4137, 0.7146, 0.5641, 0.0), f32x4(1.02, 0.98, 0.91, 0.0), f32x4(0.62, 0.56, 0.52, 0.0), f32x4(1.02, 1.05, 1.10, 0.40),
+		f32x4(0.8701, 0.0967, 0.4834, 0.16), f32x4(0.72, 1.0, 1.5, 0.0));
+}

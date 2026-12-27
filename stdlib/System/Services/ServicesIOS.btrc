@@ -1,0 +1,84 @@
+//! iOS and iPadOS system services: UIApplication URL opening and idle timer inhibition.
+
+import Library.Core.Concurrency.Atomic;
+import Library.System.Services.RawIOSServices;
+
+/// Reference count across active `AwakeGuard` instances on iOS/iPadOS.
+class IOSAwakeCount {
+	static Atomic<i64> active = Atomic<i64>(0);
+}
+
+/// Active iOS/iPadOS idle-timer inhibition token.
+class AwakeToken {
+	private bool held = true;
+
+	AwakeToken() {}
+
+	~AwakeToken() {
+		self.close();
+	}
+
+	@closes @noThrow @send void close() {
+		if (!self.held) {
+			return;
+		}
+		self.held = false;
+		i64 remaining = IOSAwakeCount.active.sub(1) - 1;
+		if (remaining <= 0) {
+			IOSAwakeCount.active.set(0);
+			try {
+				IOSServiceRef? app = UIApplication_sharedApplication();
+				if (app != null) {
+					UIApplication_setIdleTimerDisabled(app, false);
+				}
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+@send IOSServiceRef iosString(string operation, string text) {
+	IOSServiceRef? made = CFStringCreateWithCString(null, text, kCFStringEncodingUTF8());
+	if (made == null) {
+		throw PlatformError(operation, kind = ErrorKind.Other, detail = "couldn't allocate a CFString");
+	}
+	return made;
+}
+
+@blocking(io) @send void platformOpenURL(string address, bool isBackground) {
+	if (isBackground) {
+		return;
+	}
+	IOSServiceRef? app = UIApplication_sharedApplication();
+	IOSServiceRef? url = NSURL_URLWithString(iosString("System.open", address));
+	IOSServiceRef? options = NSDictionary_dictionary();
+	if (app == null || url == null || options == null) {
+		throw PlatformError("System.open", path = address, kind = ErrorKind.Unsupported, detail = "UIApplication is unavailable");
+	}
+	UIApplication_openURL_options_completionHandler(app, url, options);
+}
+
+@blocking(io) @send void platformOpenPath(string path, bool _isBackground) {
+	throw PlatformError("System.open", path = path, kind = ErrorKind.Unsupported, detail = "iOS does not open local files directly in another app");
+}
+
+@blocking(io) @send void platformShowPath(string path, bool _isBackground) {
+	throw PlatformError("System.show", path = path, kind = ErrorKind.Unsupported, detail = "iOS has no desktop file manager");
+}
+
+@blocking(io) @send void platformTrashPaths(Vector<string> _paths) {
+	throw PlatformError("System.trash", kind = ErrorKind.Unsupported, detail = "iOS has no system trash");
+}
+
+@noThrow @send AwakeToken? acquireAwakeToken(string _reason) {
+	try {
+		IOSServiceRef? app = UIApplication_sharedApplication();
+		if (app == null) {
+			return null;
+		}
+		IOSAwakeCount.active.add(1);
+		UIApplication_setIdleTimerDisabled(app, true);
+		return AwakeToken();
+	} catch (IError ignored) {
+		return null;
+	}
+}

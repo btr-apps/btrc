@@ -9,7 +9,7 @@ import Library.UI.Backends.{UIKitControls, UIKitFonts};
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Layout.TextMeasurer;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, ThemeCatalog};
 import Library.UI.Tree.ViewTree;
 import Library.UI.UIKit.RawUIKit;
 import Library.UI.View.View;
@@ -115,7 +115,7 @@ class UIKitTextMeasurer implements ITextMeasurer {
 	private HandleMap<View, SetText> texts = HandleMap<View, SetText>();
 	private HandleMap<View, LabelLook> looks = HandleMap<View, LabelLook>();
 	/// Whether the app's language is written from right to left, so that a text is at the right of its label.
-	private const bool isMirrored = UIApplication_userInterfaceLayoutDirection(UIApplication_sharedApplication()) != 0;
+	private const bool isMirrored = systemDirection() == Direction.RightToLeft;
 
 	/// How large the view of a control likes to be.
 	@ui Function<Size(ViewTree, Handle<View>)>? sizeOfView = null;

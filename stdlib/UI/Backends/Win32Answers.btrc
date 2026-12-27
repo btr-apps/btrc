@@ -5,9 +5,10 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32FieldPrint, Win32Frames, Win32Input, Win32Keys, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Scroll, Win32Text, Win32Views, Win32Window, Win32WindowMenus};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Controls, Win32FieldPrint, Win32Fields, Win32Frames, Win32Input, Win32Keys, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Scroll, Win32Text, Win32Touch, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
-import Library.UI.Input.HeldKeys;
+import Library.UI.Input.{HeldKeys, Pointer};
+import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
@@ -21,6 +22,7 @@ class Win32Answers {
 	private const Win32Frames frames;
 	private const Win32WindowMenus menus;
 	private const Win32Input input;
+	private const Win32Touch touch;
 	/// The field in which an input method composes characters now. They count when they're finished.
 	private Handle<View> composed = Handle();
 
@@ -32,6 +34,7 @@ class Win32Answers {
 		self.frames = frames;
 		self.menus = menus;
 		self.input = input;
+		self.touch = Win32Touch(views, input.scroll, input.clock);
 	}
 
 	/// Handles a message for `window`, which is the control of `node`, a list that it has opened, or a window that is drawn here.
@@ -47,11 +50,35 @@ class Win32Answers {
 		if (control.rawAddress() != window) {
 			return self.controls.answerList(session.host.tree, node, window, message, first, second, self.views.scale);
 		}
+		if (isOfTouch(message)) {
+			return self.answerTouch(session, control, peer.kind, message, first, second);
+		}
 		return self.answerControl(session, node, peer, control, message, first, second);
+	}
+
+	/// Handles a message of a finger or a pen on `window`. Null for one of which Windows makes a click or a gesture.
+	private i64? answerTouch(UISession session, HWND window, ControlKind kind, u32 message, u64 first, i64 second) {
+		if (message == WM_GESTURENOTIFY) {
+			if (!controlIsTyped(kind)) {
+				// Windows selects the text of a field itself.
+				self.touch.chooseGestures(window, kind == ControlKind.Slider);
+			}
+			return null;
+		}
+		if (message == WM_GESTURE) {
+			return self.touch.takeGesture(session, second) ? 0 : null;
+		}
+		if (message == WM_POINTERDOWN) {
+			self.picture.setByKey(false);
+		}
+		return self.touch.take(session, message, first) ? 0 : null;
 	}
 
 	/// Handles a message of a window that is drawn here.
 	i64? answerArea(UISession session, Win32Area area, u32 message, u64 first, i64 second) {
+		if (isOfTouch(message)) {
+			return self.answerTouch(session, area.window, ControlKind.Window, message, first, second);
+		}
 		switch (message) {
 			case WM_PAINT:
 				ValidateRect(area.window);
@@ -68,7 +95,7 @@ class Win32Answers {
 				return 1;
 			case WM_CONTEXTMENU:
 				return self.menus.openMenu(session, Handle(), second) ? 0 : null;
-			case WM_MOUSEACTIVATE:
+			case WM_MOUSEACTIVATE, WM_POINTERACTIVATE:
 				return area.isPopup ? MA_NOACTIVATE : null;
 			case WM_NCHITTEST:
 				// What only fades isn't there for the pointer any more.
@@ -86,32 +113,66 @@ class Win32Answers {
 				return self.colorField(session.host.tree, self.views.nodeOf(second), first);
 			case WM_CTLCOLORLISTBOX:
 				return self.controls.colorWith(first, self.colors.of(Ink.TextPrimary), self.colors.of(Ink.Elevated));
-			case WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSELEAVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
+			case WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSELEAVE, WM_LBUTTONUP, WM_CAPTURECHANGED:
 				if (message == WM_MOUSEMOVE) {
 					self.hover(session, Handle());
 					self.controls.tellLeave(area.window);
+				} else if (message == WM_MOUSELEAVE) {
+					self.takeLeave(session, area.window);
 				}
-				if (self.input.pointer(session, area, message, Point(area.rect.x + f64(lowHalf(second)) / self.views.scale, area.rect.y + f64(highHalf(second)) / self.views.scale))) {
+				if (self.input.pointer(session, area, message, first, self.placeIn(area, second), self.views.scale)) {
 					area.markAll();
 					self.frames.ask();
 				}
 				return 0;
+			case WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN:
+				// Windows makes a menu or a step back of what the session doesn't take.
+				self.picture.setByKey(false);
+				return self.input.press(session, area.window, buttonOf(message, first), self.placeIn(area, second)) ? 1 : null;
+			case WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP:
+				return self.input.release(session, buttonOf(message, first), self.placeIn(area, second)) ? 1 : null;
 			default:
 				return null;
 		}
 	}
 
+	/// The point of the window for a place in `area` as a message has it.
+	private Point placeIn(Win32Area area, i64 second) {
+		return Point(area.rect.x + f64(lowHalf(second)) / self.views.scale, area.rect.y + f64(highHalf(second)) / self.views.scale);
+	}
+
+	/// The mouse has left `window`, for another one of the app or for something else.
+	private void takeLeave(UISession session, HWND window) {
+		self.controls.takeLeave(window);
+		i64 place = i64(GetMessagePos());
+		HWND? now = WindowFromPoint(POINT(lowHalf(place), highHalf(place)));
+		if (now == null || ownerOf(now.rawAddress()) != self.views.window.handle().rawAddress()) {
+			session.dispatchEvent(UISyntheticEvent.Hover(null));
+		}
+	}
+
 	/// Handles a message of the control of `node` before Windows does. What changes how it looks goes to Windows from here.
 	private i64? answerControl(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
-		if (isWin32Field(peer.kind) && changesField(message, first)) {
+		if (controlIsTyped(peer.kind) && changesField(message, first)) {
 			// Windows draws it at once. The picture gets the same with the next one.
 			peer.fieldPrint?.renew();
 			self.views.markControl(node);
 			self.frames.ask();
 		}
+		i64? taken = peer.kind == ControlKind.TextArea ? self.answerBar(session, node, peer, control, message, first, second) : null;
+		if (taken != null) {
+			return taken;
+		}
 		switch (message) {
 			case WM_NCHITTEST:
-				return session.host.isShown(node) ? null : HTTRANSPARENT;
+				// What is behind a progress bar takes the presses on it.
+				return session.host.isShown(node) && peer.kind != ControlKind.ProgressIndicator ? null : HTTRANSPARENT;
+			case WM_TIMER:
+				if (peer.kind != ControlKind.ProgressIndicator) {
+					return null;
+				}
+				self.picture.moveOn(session.host, node, peer);
+				return 0;
 			case WM_SETFOCUS:
 				if (node != self.views.focusShown) {
 					self.views.focusShown = node;
@@ -140,10 +201,10 @@ class Win32Answers {
 				self.frames.ask();
 				return 0;
 			case WM_ERASEBKGND, WM_PRINTCLIENT:
-				return isWin32Field(peer.kind) ? null : 1;
+				return controlIsTyped(peer.kind) ? null : 1;
 			case WM_CONTEXTMENU:
 				// A field has a menu of Windows for its text, unless the app has given it one.
-				return isWin32Field(peer.kind) && self.menus.openMenu(session, node, second) ? 0 : null;
+				return controlIsTyped(peer.kind) && self.menus.openMenu(session, node, second) ? 0 : null;
 			case WM_MOUSEMOVE:
 				self.hover(session, node);
 				self.controls.tellLeave(control);
@@ -151,9 +212,11 @@ class Win32Answers {
 					self.dragSlider(session, node, peer, second, false);
 					return 0;
 				}
+				self.input.hover(session, first, self.views.pointIn(control, lowHalf(second), highHalf(second)));
 				return null;
 			case WM_MOUSELEAVE:
 				self.hover(session, Handle());
+				self.takeLeave(session, control);
 				return null;
 			case WM_RBUTTONDOWN, WM_MBUTTONDOWN:
 				session.closeBeside(node);
@@ -205,6 +268,17 @@ class Win32Answers {
 		}
 	}
 
+	/// Handles a message for the bar of a field of several lines. Null for one that the text needs.
+	private i64? answerBar(UISession session, Handle<View> node, Win32Peer peer, HWND control, u32 message, u64 first, i64 second) {
+		bool wasOver = self.controls.areas.isOver(node);
+		i64? taken = self.controls.areas.answer(session.host.tree, node, peer, control, message, first, second);
+		if (self.controls.areas.isOver(node) != wasOver) {
+			self.views.markControl(node);
+			self.frames.ask();
+		}
+		return taken;
+	}
+
 	/// Lets Windows handle a message, and then has a control drawn again that may look another way now.
 	private i64 passOn(Handle<View> node, HWND control, u32 message, u64 first, i64 second) {
 		i64 answer = passToControl(control, message, first, second);
@@ -242,11 +316,8 @@ class Win32Answers {
 			if (index >= 0) {
 				host.dispatchSelect(node, index);
 			}
-		} else if (isWin32Field(peer.kind) && what == EN_CHANGE && node != self.composed) {
-			string text = windowText(control);
-			if (text != host.tree.textOf(node)) {
-				host.dispatchSetText(node, text);
-			}
+		} else if (controlIsTyped(peer.kind) && what == EN_CHANGE && node != self.composed) {
+			takeText(host, node, control);
 		}
 	}
 
@@ -309,7 +380,7 @@ class Win32Answers {
 		self.picture.setByKey(self.picture.isByKey || key < 0x10 || key > 0x12);
 		Win32Peer? peer = self.views.peers[self.views.nodeOfWindow(window)];
 		bool isOpen = peer != null && self.views.isListOpen(peer);
-		if (self.input.key(session, peer != null && isWin32Field(peer.kind) ? peer.control : null, isOpen, key, about)) {
+		if (self.input.key(session, peer != null && controlIsTyped(peer.kind) ? peer.control : null, isOpen, key, about)) {
 			return true;
 		}
 		bool hasOwnUse = peer != null && peer.kind != ControlKind.Button && peer.kind != ControlKind.Switch && peer.kind != ControlKind.Disclosure;
@@ -332,20 +403,47 @@ class Win32Answers {
 		if (session.host.hitTest(point.x, point.y) == node) {
 			return false;
 		}
-		self.input.press(session, self.views.window.handle(), point);
+		self.input.press(session, self.views.window.handle(), MouseButton.Primary, point);
 		return true;
 	}
 
-	/// Takes a turn of the wheel at the place `x`, `y` of the desktop. False if Windows' own control needs it, such as an open list.
-	bool takeWheel(UISession session, u64 window, i32 x, i32 y, i32 turn, bool isAcross, Win32Choices choices) {
+	/// Takes a turn of the wheel at the place `at` of the desktop. False if Windows' own control needs it, such as an open list.
+	bool takeWheel(UISession session, u64 window, u64 turn, i64 at, bool isAcross, Win32Choices choices) {
 		Win32Peer? peer = self.views.peers[self.views.nodeOfWindow(window)];
 		if (peer != null && self.views.isListOpen(peer)) {
 			return false;
 		}
-		self.input.wheel(session, self.views.pointAt(x, y), turn, isAcross, choices);
+		HWND? control = peer.control;
+		bool isPlain = !isAcross && (turn & (MK_SHIFT | MK_CONTROL)) == 0 && !self.input.scroll.isMoving;
+		if (peer != null && control != null && peer.kind == ControlKind.TextArea && isPlain && self.controls.areas.wheel(session.host.tree, self.views.nodeOfWindow(window), peer, control, highHalf(i64(turn)), choices.wheelDown)) {
+			return true;
+		}
+		self.input.wheel(session, self.views.pointAt(lowHalf(at), highHalf(at)), highHalf(i64(turn)), turn & 0xFFFF, isAcross, choices);
 		if (self.input.scroll.isMoving) {
 			self.frames.ask();
 		}
 		return true;
+	}
+}
+
+/// Whether `message` is of a finger, of a pen, or of a gesture that Windows has made of them.
+@realtime bool isOfTouch(u32 message) {
+	switch (message) {
+		case WM_POINTERDOWN, WM_POINTERUPDATE, WM_POINTERUP, WM_POINTERLEAVE, WM_POINTERCAPTURECHANGED, WM_GESTURENOTIFY, WM_GESTURE:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/// The button of the mouse that `message` is of.
+@realtime MouseButton buttonOf(u32 message, u64 first) {
+	switch (message) {
+		case WM_RBUTTONDOWN, WM_RBUTTONUP:
+			return MouseButton.Secondary;
+		case WM_MBUTTONDOWN, WM_MBUTTONUP:
+			return MouseButton.Middle;
+		default:
+			return (first >> 16) == 1 ? MouseButton.Back : MouseButton.Forward;
 	}
 }

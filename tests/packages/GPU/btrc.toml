@@ -1,4 +1,18 @@
-# Tests. Most were moved from Python by move.py.
+# Tests. Some were moved from Python by move.py.
 [package]
 name = "GPUTests"
-stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.System", "Library.Testing"]
+stdlib = ["Library.Core", "Library.GPU", "Library.Geometry", "Library.Image", "Library.System", "Library.Testing"]
+
+[[platform.modules]]
+module = "GPUTests.OtherGPUs"
+os = ["linux"]
+file = "OtherGPUsLinux.btrc"
+
+[[platform.modules]]
+module = "GPUTests.OtherGPUs"
+os = ["macos", "ios", "ipados", "android", "windows", "web"]
+file = "OtherGPUsNone.btrc"
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["MetalBackendTest.btrc", "MetalFeaturesTest.btrc", "MetalSceneTest.btrc", "MetalShapesTest.btrc"]

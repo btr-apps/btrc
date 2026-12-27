@@ -3,13 +3,13 @@
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.{Win32Look, Win32ControlLook, Win32Palette, Win32Program, Win32Text, Win32TextLayout, Win32Words, WinUILook, WinUIPeers, WinUIViews};
+import Library.UI.Backends.{Win32Look, Win32ControlLook, Win32Palette, Win32Program, Win32Text, Win32TextLayout, Win32Words, WinUIFields, WinUILook, WinUIPeers, WinUIViews};
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 import Library.UI.WinUI.Classes;
 
@@ -17,16 +17,32 @@ import Library.UI.WinUI.Classes;
 const f64 SWITCH_ROOM = 10.0;
 /// How much wider than its letters a text may be. WinUI rounds its places to the pixels, and would cut off a letter.
 const f64 TEXT_ROOM = 1.0;
+/// How much room a slider leaves at both ends for the mark that it has with the keys. WinUI draws that one 7 points beyond the slider and rounds
+/// it to the pixels. In a row the usual gap is 8 points, so without this room the mark would touch what is beside it.
+const f64 SLIDER_MARK = 8.0;
 /// How many steps a slider has, and how far a key moves it.
 const f64 SLIDER_PARTS = 10000.0;
 const f64 SLIDER_KEY_PARTS = 100.0;
 const u64 RANGE_BITS = PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE;
+
+/// Where the lines of a text lie. WinUI has the start for a text of which nobody says it.
+TextAlignment alignmentOf(ViewTree tree, Handle<View> node) {
+	switch (textAlignOf(tree, node) || TextAlign.Start) {
+		case TextAlign.Center:
+			return TextAlignment.Center;
+		case TextAlign.End:
+			return TextAlignment.Right;
+		default:
+			return TextAlignment.Left;
+	}
+}
 
 class WinUIControls {
 	private const WinUIViews views;
 	private const Win32TextMeasurer texts;
 	private const SystemFonts fonts;
 	private const Win32Palette colors;
+	private const WinUIFields fields = WinUIFields();
 	/// Windows' own words for what a button does that opens a row, and closes it.
 	private const string openWord;
 	private const string closeWord;
@@ -63,6 +79,15 @@ class WinUIControls {
 				if ((changed & (PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_MOST_LINES)) != 0) {
 					self.fitLabel(tree, node, peer);
 				}
+				if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+					TextBlock? label = peer.core as TextBlock?;
+					if (label != null) {
+						label.textAlignment = alignmentOf(tree, node);
+					}
+				}
+				if ((changed & PROP_BIT_HEADING) != 0) {
+					self.views.setHeading(peer.core, isHeading(tree, node));
+				}
 			case ControlKind.Button:
 				if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT)) != 0) {
 					self.fillButton(tree, node, peer);
@@ -74,8 +99,8 @@ class WinUIControls {
 				}
 			case ControlKind.Switch:
 				self.tellSwitch(tree, node, peer);
-			case ControlKind.TextField, ControlKind.SearchField:
-				self.tellField(tree, node, peer, changed);
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+				self.fields.update(tree, node, peer, changed);
 			case ControlKind.Slider:
 				if ((changed & RANGE_BITS) != 0) {
 					self.tellSlider(tree, node, peer);
@@ -162,8 +187,19 @@ class WinUIControls {
 		string text = tree.textOf(node);
 		text = (text.isEmpty ? tree.titleOf(node) : text).replace("\0", "");
 		SetText set = self.texts.setText(node, text, tree.fontOf(node));
-		self.views.setFont(label, set.font.family, set.font.size, set.font.weight, set.font.lineHeight);
-		if (label.text != text) {
+		ShownLabel shown = peer.label || ShownLabel();
+		peer.label = shown;
+		if (shown.font !== set.font) {
+			shown.font = set.font;
+			self.views.setFont(label, set.font.family, set.font.size, set.font.weight, set.font.lineHeight);
+			bool hasEqualDigits = tree.fontOf(node).hasEqualDigits;
+			if (shown.hasEqualDigits != hasEqualDigits) {
+				shown.hasEqualDigits = hasEqualDigits;
+				self.views.setEqualDigits(label, hasEqualDigits);
+			}
+		}
+		if (shown.text != text) {
+			shown.text = text;
 			label.text = text;
 		}
 		if (peer.rect.width <= 0.0) {
@@ -173,10 +209,22 @@ class WinUIControls {
 		i64 own = set.linesIn(f64(ENDLESS));
 		i64 room = Math.max(1, i64(Math.floor((peer.rect.height + 0.5) / set.font.lineHeight)));
 		i64 most = tree.mostLinesOf(node);
-		i64 shown = most > 0 ? Math.min(most, room) : room;
-		label.textWrapping = lines > own && shown > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap;
-		label.textTrimming = lines > shown ? TextTrimming.CharacterEllipsis : TextTrimming.None;
-		label.maxLines = lines > shown ? i32(shown) : 0;
+		i64 seen = most > 0 ? Math.min(most, room) : room;
+		TextWrapping wrapping = lines > own && seen > 1 ? TextWrapping.Wrap : TextWrapping.NoWrap;
+		TextTrimming trimming = lines > seen ? TextTrimming.CharacterEllipsis : TextTrimming.None;
+		i32 mostLines = lines > seen ? i32(seen) : 0;
+		if (shown.wrapping != wrapping) {
+			shown.wrapping = wrapping;
+			label.textWrapping = wrapping;
+		}
+		if (shown.trimming != trimming) {
+			shown.trimming = trimming;
+			label.textTrimming = trimming;
+		}
+		if (shown.mostLines != mostLines) {
+			shown.mostLines = mostLines;
+			label.maxLines = mostLines;
+		}
 	}
 
 	private void fillButton(ViewTree tree, Handle<View> node, WinUIPeer peer) {
@@ -219,21 +267,6 @@ class WinUIControls {
 		ToggleSwitch? toggle = peer.core as ToggleSwitch?;
 		if (toggle != null && toggle.isOn != tree.isChecked(node)) {
 			toggle.isOn = tree.isChecked(node);
-		}
-	}
-
-	private void tellField(ViewTree tree, Handle<View> node, WinUIPeer peer, u64 changed) {
-		TextBox? field = peer.core as TextBox?;
-		if (field == null) {
-			return;
-		}
-		string text = tree.textOf(node).replace("\0", "");
-		// What a person has typed is there already, and setting it again would move the cursor.
-		if ((changed & PROP_BIT_TEXT) != 0 && field.text != text) {
-			field.text = text;
-		}
-		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
-			field.placeholderText = tree.placeholderOf(node);
 		}
 	}
 
@@ -330,6 +363,10 @@ class WinUIControls {
 		if (level == null) {
 			return;
 		}
+		bool isGoingOn = isEndless(tree, node);
+		if (level.isIndeterminate != isGoingOn) {
+			level.isIndeterminate = isGoingOn;
+		}
 		f64 part = Math.clamp(tree.progressOf(node), 0.0, 1.0);
 		if (peer.kind == ControlKind.LevelIndicator) {
 			f64 low = tree.minValueOf(node);
@@ -350,6 +387,9 @@ class WinUIControls {
 		if (kind == ControlKind.Switch) {
 			f64 above = Math.max(0.0, (rect.height - SWITCH_HEIGHT) * 0.5) - SWITCH_ROOM;
 			return Rect(rect.x, rect.y + above, SWITCH_WIDTH, SWITCH_HEIGHT + 2.0 * SWITCH_ROOM);
+		}
+		if (kind == ControlKind.Slider) {
+			return Rect(rect.x + SLIDER_MARK, rect.y, Math.max(0.0, rect.width - 2.0 * SLIDER_MARK), rect.height);
 		}
 		return kind == ControlKind.Label ? Rect(rect.x, rect.y, rect.width + TEXT_ROOM, rect.height) : rect;
 	}
@@ -372,7 +412,7 @@ class WinUIControls {
 		if (field != null && sign == null) {
 			sign = self.views.icon(symbolOf(IconKind.Search), self.fonts.symbolsOf(SEARCH_SIGN).family, SEARCH_SIGN);
 			sign.foreground = self.views.brushOf(packedColor(self.colors.of(Ink.TextSecondary)));
-			self.views.setPadding(field, SEARCH_ROOM, 5.0, 6.0, 6.0);
+			self.views.setPadding(field, SEARCH_ROOM, TEXT_TOP, TEXT_RIGHT, TEXT_BOTTOM);
 			peer.sign = sign;
 		}
 		if (sign != null) {

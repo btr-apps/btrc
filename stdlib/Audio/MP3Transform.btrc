@@ -1,0 +1,491 @@
+//! MP3Transform: turns the frequencies of a granule into samples (ISO/IEC 11172-3, 2.4.3.4.9 and 2.4.3.2), and samples into them.
+//!
+//! All loops go over whole rows, so a computer takes several bands or moments at a time.
+//!
+//! The cosine transforms halve themselves: a sum of `x[k] * cos((2k + 1) * a)` is one of `(x[k] + x[k - 1]) * cos(2k * a)`, divided by
+//! `2 * cos(a)`.
+
+import Library.Audio.{MP3Header, MP3Tables};
+
+/// A granule has 18 samples of each of 32 bands.
+const i64 MP3_BANDS = 32;
+const i64 MP3_SLOTS = 18;
+
+/// Rows that go over the 18 moments have two more places, so that they are whole for registers of 4.
+const i64 MP3_SLOT_ROW = 20;
+
+/// The last filter sums over 16 moments, with 64 numbers for each.
+const i64 MP3_WINDOW_SLOTS = 16;
+const i64 MP3_HISTORY_ROW = 64;
+
+/// What becomes of the 18 frequencies of a band: one long block, one that begins or ends as a short one does, or three short ones.
+enum MP3Block : u8 { Long = 0, Start = 1, Short = 2, Stop = 3 }
+
+/// The numbers that all channels transform with.
+class MP3Factors {
+	/// 36 numbers for each kind of block, already with the signs that the transform has there.
+	const MemoryRange<f32> windows;
+	/// 1 / (2 * cos((2n + 1) * pi / 4N)) for the halves of the transforms of 18, 9, 6 and 3.
+	const MemoryRange<f32> eighteen;
+	const MemoryRange<f32> nine;
+	const MemoryRange<f32> six;
+	const MemoryRange<f32> three;
+	/// The same for each step of the transform of 32: N / 2 numbers from place N / 2 on.
+	const MemoryRange<f32> halves;
+	/// The window of the last filter.
+	const MemoryRange<f32> last;
+
+	MP3Factors() {
+		self.eighteen = MP3Factors.secants(18, 72.0);
+		self.nine = MP3Factors.secants(9, 36.0);
+		self.six = MP3Factors.secants(6, 24.0);
+		self.three = MP3Factors.secants(3, 12.0);
+		MemoryRange<f32> halves = MemoryRange.allocate<f32>(MP3_BANDS);
+		for (i64 half = MP3_BANDS / 2; half > 0; half /= 2) {
+			halves.copyRange(half, MP3Factors.secants(half, f64(4 * half)), 0, half);
+		}
+		self.halves = halves;
+		MemoryRange<f32> last = MemoryRange.allocate<f32>(512);
+		for (i64 i = 0; i < 512; i += 1) {
+			i32 value = i <= 256 ? MP3_WINDOW[i] : (i & 63) == 0 ? MP3_WINDOW[512 - i] : -MP3_WINDOW[512 - i];
+			last[i] = f32(value) / 65536.0;
+		}
+		self.last = last;
+		MemoryRange<f32> windows = MemoryRange.allocate<f32>(4 * 36);
+		for (i64 i = 0; i < 36; i += 1) {
+			f64 long = Math.sin(Math.pi() / 36.0 * (f64(i) + 0.5));
+			f64 rise = i < 6 ? 0.0 : i < 12 ? Math.sin(Math.pi() / 12.0 * (f64(i - 6) + 0.5)) : 1.0;
+			f64 fall = i < 24 ? 1.0 : i < 30 ? Math.sin(Math.pi() / 12.0 * (f64(i - 18) + 0.5)) : 0.0;
+			f64 sign = i < 9 ? 1.0 : -1.0;
+			windows[i] = f32(sign * long);
+			windows[36 + i] = f32(sign * (i < 18 ? long : fall));
+			windows[108 + i] = f32(sign * (i < 18 ? rise : long));
+			if (i < 12) {
+				windows[72 + i] = f32((i < 3 ? 1.0 : -1.0) * Math.sin(Math.pi() / 12.0 * (f64(i) + 0.5)));
+			}
+		}
+		self.windows = windows;
+	}
+
+	private static MemoryRange<f32> secants(i64 count, f64 parts) {
+		MemoryRange<f32> out = MemoryRange.allocate<f32>(count);
+		for (i64 n = 0; n < count; n += 1) {
+			out[n] = f32(0.5 / Math.cos(f64(2 * n + 1) * Math.pi() / parts));
+		}
+		return out;
+	}
+}
+
+/// Turns the granules of one channel into samples, one after the other.
+class MP3Transform {
+	private const MP3Factors factors;
+	/// A row for each frequency in a band, with one number for each band.
+	private MemoryRange<f32> rows = MemoryRange.allocate<f32>(MP3_GRANULE);
+	private MemoryRange<f32> turned = MemoryRange.allocate<f32>(MP3_GRANULE);
+	private MemoryRange<f32> shorts = MemoryRange.allocate<f32>(2 * MP3_GRANULE);
+	/// The second half of what the last granule became, which the next one starts with.
+	private MemoryRange<f32> overlap = MemoryRange.allocate<f32>(MP3_GRANULE);
+	/// A row for each band, with one number for each moment.
+	private MemoryRange<f32> moments = MemoryRange.allocate<f32>(MP3_BANDS * MP3_SLOT_ROW);
+	private MemoryRange<f32> others = MemoryRange.allocate<f32>(MP3_BANDS * MP3_SLOT_ROW);
+	/// What the last filter sums over: 15 moments of the granule before, and the 18 of this one.
+	private MemoryRange<f32> history = MemoryRange.allocate<f32>((MP3_WINDOW_SLOTS - 1 + MP3_SLOTS) * MP3_HISTORY_ROW);
+
+	MP3Transform(MP3Factors factors) {
+		self.factors = factors;
+	}
+
+	/// Forgets the sound before.
+	void clear() {
+		self.overlap.fill(0.0);
+		self.history.fill(0.0);
+	}
+
+	/// Turns 576 frequencies into samples at `offset` of `out`. Those of short blocks are in the order of the bands: three neighbours are
+	/// the same frequency of the three blocks. The first `longBands` bands are long blocks whatever `block` says.
+	void toSamples(const MemoryRange<f32> frequencies, MP3Block block, i64 longBands, MemoryRange<f32> out, i64 offset) {
+		turnRows(frequencies, self.rows, MP3_BANDS, MP3_SLOTS, MP3_SLOTS, MP3_BANDS);
+		bool isShort = block == MP3Block.Short;
+		MP3Transform.smooth(self.rows, isShort ? longBands - 1 : MP3_BANDS - 1);
+		if (longBands > 0) {
+			self.transformLong(0, longBands, 0);
+		}
+		if (isShort) {
+			self.transformShort(longBands);
+		} else {
+			self.transformLong(longBands, MP3_BANDS, i64(u8(block)) * 36);
+		}
+		self.turnMoments();
+		cosinesOf32(self.moments, self.others, self.factors.halves);
+		self.keepMoments();
+		self.sum(out, offset);
+	}
+
+	/// Takes back what the filters of neighbouring bands have of each other, over the first `edges` edges between two bands.
+	private static void smooth(MemoryRange<f32> rows, i64 edges) {
+		if (rows.length < MP3_GRANULE || edges > MP3_BANDS - 1) {
+			throw IndexError(MP3_GRANULE - 1, rows.length);
+		}
+		for (i64 i = 0; i < 8; i += 1) {
+			f32 cosine = MP3_ALIAS_COSINES[i];
+			f32 sine = MP3_ALIAS_SINES[i];
+			i64 below = (17 - i) * MP3_BANDS;
+			i64 above = i * MP3_BANDS + 1;
+			for (i64 band = 0; band < edges; band += 1) {
+				f32 low = rows[below + band];
+				f32 high = rows[above + band];
+				rows[below + band] = low * cosine + high * sine;
+				rows[above + band] = high * cosine - low * sine;
+			}
+		}
+	}
+
+	/// Transforms the bands from `from` to `to`, with the window that starts at `window`.
+	private void transformLong(i64 from, i64 to, i64 window) {
+		MemoryRange<f32> rows = self.rows;
+		MemoryRange<f32> turned = self.turned;
+		const MemoryRange<f32> eighteen = self.factors.eighteen;
+		const MemoryRange<f32> nine = self.factors.nine;
+		if (rows.length < MP3_GRANULE || turned.length < MP3_GRANULE || eighteen.length < 18 || nine.length < 9 || from < 0 || to > MP3_BANDS) {
+			throw IndexError(MP3_GRANULE - 1, rows.length);
+		}
+		for (i64 b = from; b < to; b += 1) {
+			f32 x0 = rows[b];
+			f32 x1 = rows[32 + b];
+			f32 x2 = rows[64 + b];
+			f32 x3 = rows[96 + b];
+			f32 x4 = rows[128 + b];
+			f32 x5 = rows[160 + b];
+			f32 x6 = rows[192 + b];
+			f32 x7 = rows[224 + b];
+			f32 x8 = rows[256 + b];
+			f32 x9 = rows[288 + b];
+			f32 x10 = rows[320 + b];
+			f32 x11 = rows[352 + b];
+			f32 x12 = rows[384 + b];
+			f32 x13 = rows[416 + b];
+			f32 x14 = rows[448 + b];
+			f32 x15 = rows[480 + b];
+			f32 x16 = rows[512 + b];
+			f32 x17 = rows[544 + b];
+
+			// The sums of two neighbours: the even ones are one transform of 9, and the sums of two neighbours of the odd ones another.
+			f32 y1 = x1 + x0;
+			f32 y3 = x3 + x2;
+			f32 y5 = x5 + x4;
+			f32 y7 = x7 + x6;
+			f32 y9 = x9 + x8;
+			f32 y11 = x11 + x10;
+			f32 y13 = x13 + x12;
+			f32 y15 = x15 + x14;
+			f32 y17 = x17 + x16;
+
+			f32 p0 = x0;
+			f32 p1 = x2 + x1;
+			f32 p2 = x4 + x3;
+			f32 p3 = x6 + x5;
+			f32 p4 = x8 + x7;
+			f32 p5 = x10 + x9;
+			f32 p6 = x12 + x11;
+			f32 p7 = x14 + x13;
+			f32 p8 = x16 + x15;
+			f32 pHalf = p0 + p6 * 0.5;
+			f32 pLess = p0 - p6;
+			f32 pThree = p2 - p4 - p8;
+			f32 pEven0 = pHalf + (p2 + p4) * MP3_COS_40 + (p2 + p8) * MP3_COS_80;
+			f32 pEven1 = pLess + pThree * 0.5;
+			f32 pEven2 = pHalf + (p8 - p4) * MP3_COS_40 - (p2 + p4) * MP3_COS_80;
+			f32 pEven3 = pHalf - (p2 + p8) * MP3_COS_40 + (p4 - p8) * MP3_COS_80;
+			f32 pEven4 = pLess - pThree;
+			f32 pMiddle = p3 * MP3_COS_30;
+			f32 pOdd0 = pMiddle + (p1 + p5) * MP3_COS_50 + (p1 + p7) * MP3_COS_70;
+			f32 pOdd1 = (p1 - p5 - p7) * MP3_COS_30;
+			f32 pOdd2 = (p1 + p7) * MP3_COS_50 + (p7 - p5) * MP3_COS_70 - pMiddle;
+			f32 pOdd3 = (p5 - p7) * MP3_COS_50 + (p1 + p5) * MP3_COS_70 - pMiddle;
+
+			f32 q0 = y1;
+			f32 q1 = y3 + y1;
+			f32 q2 = y5 + y3;
+			f32 q3 = y7 + y5;
+			f32 q4 = y9 + y7;
+			f32 q5 = y11 + y9;
+			f32 q6 = y13 + y11;
+			f32 q7 = y15 + y13;
+			f32 q8 = y17 + y15;
+			f32 qHalf = q0 + q6 * 0.5;
+			f32 qLess = q0 - q6;
+			f32 qThree = q2 - q4 - q8;
+			f32 qEven0 = qHalf + (q2 + q4) * MP3_COS_40 + (q2 + q8) * MP3_COS_80;
+			f32 qEven1 = qLess + qThree * 0.5;
+			f32 qEven2 = qHalf + (q8 - q4) * MP3_COS_40 - (q2 + q4) * MP3_COS_80;
+			f32 qEven3 = qHalf - (q2 + q8) * MP3_COS_40 + (q4 - q8) * MP3_COS_80;
+			f32 qEven4 = qLess - qThree;
+			f32 qMiddle = q3 * MP3_COS_30;
+			f32 qOdd0 = qMiddle + (q1 + q5) * MP3_COS_50 + (q1 + q7) * MP3_COS_70;
+			f32 qOdd1 = (q1 - q5 - q7) * MP3_COS_30;
+			f32 qOdd2 = (q1 + q7) * MP3_COS_50 + (q7 - q5) * MP3_COS_70 - qMiddle;
+			f32 qOdd3 = (q5 - q7) * MP3_COS_50 + (q1 + q5) * MP3_COS_70 - qMiddle;
+
+			f32 e0 = pEven0 + pOdd0;
+			f32 e1 = pEven1 + pOdd1;
+			f32 e2 = pEven2 + pOdd2;
+			f32 e3 = pEven3 + pOdd3;
+			f32 e5 = pEven3 - pOdd3;
+			f32 e6 = pEven2 - pOdd2;
+			f32 e7 = pEven1 - pOdd1;
+			f32 e8 = pEven0 - pOdd0;
+			f32 o0 = (qEven0 + qOdd0) * nine[0];
+			f32 o1 = (qEven1 + qOdd1) * nine[1];
+			f32 o2 = (qEven2 + qOdd2) * nine[2];
+			f32 o3 = (qEven3 + qOdd3) * nine[3];
+			f32 o4 = qEven4 * nine[4];
+			f32 o5 = (qEven3 - qOdd3) * nine[5];
+			f32 o6 = (qEven2 - qOdd2) * nine[6];
+			f32 o7 = (qEven1 - qOdd1) * nine[7];
+			f32 o8 = (qEven0 - qOdd0) * nine[8];
+
+			turned[b] = (e0 + o0) * eighteen[0];
+			turned[32 + b] = (e1 + o1) * eighteen[1];
+			turned[64 + b] = (e2 + o2) * eighteen[2];
+			turned[96 + b] = (e3 + o3) * eighteen[3];
+			turned[128 + b] = (pEven4 + o4) * eighteen[4];
+			turned[160 + b] = (e5 + o5) * eighteen[5];
+			turned[192 + b] = (e6 + o6) * eighteen[6];
+			turned[224 + b] = (e7 + o7) * eighteen[7];
+			turned[256 + b] = (e8 + o8) * eighteen[8];
+			turned[288 + b] = (e8 - o8) * eighteen[9];
+			turned[320 + b] = (e7 - o7) * eighteen[10];
+			turned[352 + b] = (e6 - o6) * eighteen[11];
+			turned[384 + b] = (e5 - o5) * eighteen[12];
+			turned[416 + b] = (pEven4 - o4) * eighteen[13];
+			turned[448 + b] = (e3 - o3) * eighteen[14];
+			turned[480 + b] = (e2 - o2) * eighteen[15];
+			turned[512 + b] = (e1 - o1) * eighteen[16];
+			turned[544 + b] = (e0 - o0) * eighteen[17];
+		}
+		self.join(from, to, window);
+	}
+
+	/// The 18 numbers of the transform become 36 by its symmetry. The first half joins the end of the last granule.
+	private void join(i64 from, i64 to, i64 window) {
+		MemoryRange<f32> rows = self.rows;
+		MemoryRange<f32> turned = self.turned;
+		MemoryRange<f32> overlap = self.overlap;
+		const MemoryRange<f32> windows = self.factors.windows;
+		if (rows.length < MP3_GRANULE || turned.length < MP3_GRANULE || overlap.length < MP3_GRANULE || window < 0 || window + 36 > windows.length || from < 0 || to > MP3_BANDS) {
+			throw IndexError(window + 35, windows.length);
+		}
+		for (i64 i = 0; i < MP3_SLOTS; i += 1) {
+			i64 first = (i < 9 ? 9 + i : 26 - i) * MP3_BANDS;
+			f32 weight = windows[window + i];
+			for (i64 b = from; b < to; b += 1) {
+				rows[i * MP3_BANDS + b] = turned[first + b] * weight + overlap[i * MP3_BANDS + b];
+			}
+		}
+		for (i64 i = 0; i < MP3_SLOTS; i += 1) {
+			i64 second = (i < 9 ? 8 - i : i - 9) * MP3_BANDS;
+			f32 weight = windows[window + MP3_SLOTS + i];
+			for (i64 b = from; b < to; b += 1) {
+				overlap[i * MP3_BANDS + b] = turned[second + b] * weight;
+			}
+		}
+	}
+
+	/// Transforms the bands from `from` on as three blocks each, which begin 6 samples after each other.
+	private void transformShort(i64 from) {
+		MemoryRange<f32> rows = self.rows;
+		MemoryRange<f32> shorts = self.shorts;
+		MemoryRange<f32> overlap = self.overlap;
+		const MemoryRange<f32> six = self.factors.six;
+		const MemoryRange<f32> three = self.factors.three;
+		const MemoryRange<f32> windows = self.factors.windows;
+		if (rows.length < MP3_GRANULE || shorts.length < 2 * MP3_GRANULE || overlap.length < MP3_GRANULE || six.length < 6 || three.length < 3 || windows.length < 84 || from < 0) {
+			throw IndexError(MP3_GRANULE - 1, rows.length);
+		}
+		shorts.fill(0.0);
+		for (i64 block = 0; block < 3; block += 1) {
+			i64 source = block * MP3_BANDS;
+			i64 target = (6 + 6 * block) * MP3_BANDS;
+			for (i64 b = from; b < MP3_BANDS; b += 1) {
+				f32 x0 = rows[source + b];
+				f32 x1 = rows[source + 96 + b];
+				f32 x2 = rows[source + 192 + b];
+				f32 x3 = rows[source + 288 + b];
+				f32 x4 = rows[source + 384 + b];
+				f32 x5 = rows[source + 480 + b];
+				f32 y1 = x1 + x0;
+				f32 y3 = x3 + x2;
+				f32 y5 = x5 + x4;
+				f32 p1 = (x2 + x1) * MP3_COS_30;
+				f32 p2 = x4 + x3;
+				f32 q1 = (y3 + y1) * MP3_COS_30;
+				f32 q2 = y5 + y3;
+				f32 e0 = x0 + p2 * 0.5 + p1;
+				f32 e1 = x0 - p2;
+				f32 e2 = x0 + p2 * 0.5 - p1;
+				f32 o0 = (y1 + q2 * 0.5 + q1) * three[0];
+				f32 o1 = (y1 - q2) * three[1];
+				f32 o2 = (y1 + q2 * 0.5 - q1) * three[2];
+				f32 c0 = (e0 + o0) * six[0];
+				f32 c1 = (e1 + o1) * six[1];
+				f32 c2 = (e2 + o2) * six[2];
+				f32 c3 = (e2 - o2) * six[3];
+				f32 c4 = (e1 - o1) * six[4];
+				f32 c5 = (e0 - o0) * six[5];
+				shorts[target + b] += c3 * windows[72];
+				shorts[target + 32 + b] += c4 * windows[73];
+				shorts[target + 64 + b] += c5 * windows[74];
+				shorts[target + 96 + b] += c5 * windows[75];
+				shorts[target + 128 + b] += c4 * windows[76];
+				shorts[target + 160 + b] += c3 * windows[77];
+				shorts[target + 192 + b] += c2 * windows[78];
+				shorts[target + 224 + b] += c1 * windows[79];
+				shorts[target + 256 + b] += c0 * windows[80];
+				shorts[target + 288 + b] += c0 * windows[81];
+				shorts[target + 320 + b] += c1 * windows[82];
+				shorts[target + 352 + b] += c2 * windows[83];
+			}
+		}
+		for (i64 i = 0; i < MP3_SLOTS; i += 1) {
+			for (i64 b = from; b < MP3_BANDS; b += 1) {
+				rows[i * MP3_BANDS + b] = shorts[i * MP3_BANDS + b] + overlap[i * MP3_BANDS + b];
+				overlap[i * MP3_BANDS + b] = shorts[(MP3_SLOTS + i) * MP3_BANDS + b];
+			}
+		}
+	}
+
+	/// Makes a row for each band. Every second band has its frequencies the other way round, which every second sample turns back.
+	private void turnMoments() {
+		MemoryRange<f32> rows = self.rows;
+		MemoryRange<f32> moments = self.moments;
+		if (rows.length < MP3_GRANULE || moments.length < MP3_BANDS * MP3_SLOT_ROW) {
+			throw IndexError(MP3_GRANULE - 1, rows.length);
+		}
+		for (i64 i = 0; i < MP3_SLOTS; i += 2) {
+			for (i64 b = 0; b < MP3_BANDS; b += 2) {
+				moments[b * MP3_SLOT_ROW + i] = rows[i * MP3_BANDS + b];
+				moments[(b + 1) * MP3_SLOT_ROW + i] = rows[i * MP3_BANDS + b + 1];
+				moments[b * MP3_SLOT_ROW + i + 1] = rows[(i + 1) * MP3_BANDS + b];
+				moments[(b + 1) * MP3_SLOT_ROW + i + 1] = -rows[(i + 1) * MP3_BANDS + b + 1];
+			}
+		}
+	}
+
+	/// Puts the 18 new moments behind the last 15. Each has 64 numbers, of which the transform's symmetry gives half.
+	private void keepMoments() {
+		MemoryRange<f32> moments = self.moments;
+		MemoryRange<f32> history = self.history;
+		i64 kept = (MP3_WINDOW_SLOTS - 1) * MP3_HISTORY_ROW;
+		if (moments.length < MP3_BANDS * MP3_SLOT_ROW || history.length < kept + MP3_SLOTS * MP3_HISTORY_ROW) {
+			throw IndexError(kept, history.length);
+		}
+		history.copyRange(0, history, MP3_SLOTS * MP3_HISTORY_ROW, kept);
+		for (i64 i = 0; i < MP3_SLOTS; i += 1) {
+			i64 row = kept + i * MP3_HISTORY_ROW;
+			history[row + 16] = 0.0;
+			history[row + 48] = -moments[i];
+			for (i64 j = 0; j < 16; j += 1) {
+				history[row + j] = moments[(16 + j) * MP3_SLOT_ROW + i];
+			}
+			for (i64 j = 1; j < 16; j += 1) {
+				f32 value = -moments[j * MP3_SLOT_ROW + i];
+				history[row + 48 - j] = value;
+				history[row + 48 + j] = value;
+			}
+			for (i64 j = 17; j < 33; j += 1) {
+				history[row + j] = -moments[(48 - j) * MP3_SLOT_ROW + i];
+			}
+		}
+	}
+
+	/// The sums over the last 16 moments under the window: 32 samples for each new moment.
+	private void sum(MemoryRange<f32> out, i64 offset) {
+		const MemoryRange<f32> history = self.history;
+		const MemoryRange<f32> window = self.factors.last;
+		if (history.length < (MP3_WINDOW_SLOTS - 1 + MP3_SLOTS) * MP3_HISTORY_ROW || window.length < 512 || offset < 0 || offset > out.length - MP3_GRANULE) {
+			throw IndexError(offset + MP3_GRANULE - 1, out.length);
+		}
+		for (i64 i = 0; i < MP3_SLOTS; i += 1) {
+			i64 to = offset + i * MP3_BANDS;
+			i64 newest = (MP3_WINDOW_SLOTS - 1 + i) * MP3_HISTORY_ROW;
+			for (i64 j = 0; j < MP3_BANDS; j += 1) {
+				out[to + j] = 0.0;
+			}
+			for (i64 pair = 0; pair < MP3_WINDOW_SLOTS / 2; pair += 1) {
+				i64 even = newest - 2 * pair * MP3_HISTORY_ROW;
+				i64 odd = even - MP3_HISTORY_ROW + MP3_BANDS;
+				i64 weights = pair * 64;
+				for (i64 j = 0; j < MP3_BANDS; j += 1) {
+					out[to + j] += history[even + j] * window[weights + j] + history[odd + j] * window[weights + MP3_BANDS + j];
+				}
+			}
+		}
+	}
+}
+
+/// The transform of 32 rows: row `m` becomes the sum over `k` of row `k` times `cos((2k + 1) * m * pi / 64)`. `other` is room to work in.
+void cosinesOf32(MemoryRange<f32> rows, MemoryRange<f32> other, const MemoryRange<f32> halves) {
+	i64 size = MP3_BANDS * MP3_SLOT_ROW;
+	if (rows.length < size || other.length < size || halves.length < MP3_BANDS) {
+		throw IndexError(size - 1, rows.length);
+	}
+	MemoryRange<f32> from = rows;
+	MemoryRange<f32> to = other;
+	for (i64 half = MP3_BANDS / 2; half > 0; half /= 2) {
+		for (i64 start = 0; start < MP3_BANDS; start += 2 * half) {
+			for (i64 k = 0; k < half; k += 1) {
+				i64 low = (start + k) * MP3_SLOT_ROW;
+				i64 high = (start + 2 * half - 1 - k) * MP3_SLOT_ROW;
+				i64 second = low + half * MP3_SLOT_ROW;
+				f32 factor = halves[half + k];
+				for (i64 i = 0; i < MP3_SLOT_ROW; i += 1) {
+					f32 a = from[low + i];
+					f32 b = from[high + i];
+					to[low + i] = a + b;
+					to[second + i] = (a - b) * factor;
+				}
+			}
+		}
+		MemoryRange<f32> last = from;
+		from = to;
+		to = last;
+	}
+	for (i64 half = 1; half < MP3_BANDS; half *= 2) {
+		for (i64 start = 0; start < MP3_BANDS; start += 2 * half) {
+			for (i64 k = 0; k < half; k += 1) {
+				i64 even = (start + k) * MP3_SLOT_ROW;
+				i64 odd = even + half * MP3_SLOT_ROW;
+				i64 next = k + 1 < half ? odd + MP3_SLOT_ROW : -1;
+				i64 target = (start + 2 * k) * MP3_SLOT_ROW;
+				for (i64 i = 0; i < MP3_SLOT_ROW; i += 1) {
+					to[target + i] = from[even + i];
+				}
+				if (next < 0) {
+					for (i64 i = 0; i < MP3_SLOT_ROW; i += 1) {
+						to[target + MP3_SLOT_ROW + i] = from[odd + i];
+					}
+				} else {
+					for (i64 i = 0; i < MP3_SLOT_ROW; i += 1) {
+						to[target + MP3_SLOT_ROW + i] = from[odd + i] + from[next + i];
+					}
+				}
+			}
+		}
+		MemoryRange<f32> last = from;
+		from = to;
+		to = last;
+	}
+}
+
+/// Makes the rows of `from` the columns of `to`. There are `count` rows, which start `stride` apart, and `length` of each are taken. Those
+/// of `to` start `width` apart.
+void turnRows(const MemoryRange<f32> from, MemoryRange<f32> to, i64 count, i64 length, i64 stride, i64 width) {
+	if (count < 0 || count > 64 || length < 0 || length > 64 || stride < length || stride > 64 || width < count || width > 64 || from.length < count * stride || to.length < length * width) {
+		throw IndexError(count * stride - 1, from.length);
+	}
+	for (i64 x = 0; x < length; x += 1) {
+		for (i64 y = 0; y < count; y += 1) {
+			to[x * width + y] = from[y * stride + x];
+		}
+	}
+}

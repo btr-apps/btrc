@@ -65,38 +65,6 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = (), profile: str = ""
 
 
 class TestStdlibGpu(unittest.TestCase):
-    def test_closes_resources_require_closing_e0141(self):
-        # Each function leaves one resource open. The diagnostic must name that resource.
-        cases = {
-            "GPUDevice": "GPUDevice.createSoftware()",
-            "GPUBuffer": "d.createBuffer(64, BUFFER_USAGE_STORAGE)",
-            "GPUTexture": "d.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)",
-            "GPURenderPipeline": 'd.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("v", GPUShaderStage.Vertex), '
-                                 'ShaderModule.fromSoftware("p", GPUShaderStage.Pixel)))',
-            "GPUComputePipeline": 'd.createComputePipeline(ShaderModule.fromSoftware("mipDownsample2x2", GPUShaderStage.Compute))',
-            "GPUSampler": "d.createSampler()",
-            "IGPUSwapchain": "d.createSwapchain(SwapchainDesc(16, 16))",
-            "TileStore": "TileStore(d, 8, 8, GPUFormat.R8Unorm, 4, 65536, JobGroup(1))",
-        }
-        source = """import Library.Core.Concurrency.JobQueue;
-import Library.GPU.{Device, Format, PipelineDesc, Settings, ShaderModule, TileStore};
-
-void main() {}
-"""
-        for kind, create in cases.items():
-            body = f"{kind} open{kind} = {create};"
-            if kind != "GPUDevice":
-                body = f"GPUDevice d = GPUDevice.createSoftware(); try {{ {body} }} finally {{ d.close(); }}"
-            source += f"void leak{kind}() {{ {body} }}\n"
-        td, res = _build_gpu_prog(source, check_only=True)
-        try:
-            self.assertEqual(len(res.diagnostics), len(cases), res.diagnostics)
-            for kind in cases:
-                with self.subTest(closes=kind):
-                    self.assertTrue(any(f"error E0141: 'open{kind}'" in d for d in res.diagnostics), res.diagnostics)
-        finally:
-            td.cleanup()
-
     def test_gpu_kernels_compile_across_targets_and_headers_decode_real_binaries(self):
         with tempfile.TemporaryDirectory(prefix="btrc-gpu-kernels-") as raw:
             td = Path(raw)

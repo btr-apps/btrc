@@ -1,7 +1,7 @@
 # Classes that every Windows has. tests/test_windows_runtime.py puts Windows' own metadata of them beside this file.
 [package]
 name = "RuntimeChecks"
-stdlib = ["Library.Core", "Library.Interop.WindowsRuntime"]
+stdlib = ["Library.Core", "Library.Interop.WindowsRuntime", "Library.Testing"]
 
 [dependencies]
 "RuntimeChecks.Classes" = { path = "Classes" }
@@ -30,6 +30,10 @@ symbols = [
 	"Windows.Foundation.Collections.PropertySet.Insert",
 	"Windows.Foundation.Collections.PropertySet.Lookup",
 	"Windows.Foundation.Collections.PropertySet.Size",
+	"Windows.Foundation.Collections.StringMap",
+	"Windows.Foundation.Collections.StringMap.MapChanged()",
+	"Windows.Foundation.Collections.StringMap.Insert",
+	"Windows.Foundation.Collections.StringMap.Lookup",
 	"Windows.Foundation.Collections.IMapChangedEventArgs<String>.Key",
 	"Windows.Foundation.Collections.IMapChangedEventArgs<String>.CollectionChange",
 	"Windows.Foundation.PropertyValue.CreateString",

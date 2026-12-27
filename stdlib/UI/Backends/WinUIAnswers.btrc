@@ -2,7 +2,7 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{WinUIBackend, WinUIControls, WinUIPeers, WinUISliders};
+import Library.UI.Backends.{WinUIBackend, WinUIControls, WinUIFields, WinUIPeers, WinUISliders};
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.{Session, ValueText, ViewTree};
 import Library.UI.View.View;
@@ -39,7 +39,8 @@ class WinUIAnswers {
 		peer.core.onLostFocus(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.takeFocus(node, false);
 		});
-		Button? button = peer.core as Button?;
+		// WinUI opens the menu of a button that has one, and then nothing else was pressed.
+		Button? button = (peer.core as DropDownButton?) == null ? peer.core as Button? : null;
 		bool isOpener = peer.kind == ControlKind.Disclosure;
 		button?.onClick(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
 			@weak(self)?.answer((session) => {
@@ -83,6 +84,10 @@ class WinUIAnswers {
 			});
 		});
 		self.watchField(node, peer.core as TextBox?, peer.handlers);
+		PasswordBox? hidden = peer.core as PasswordBox?;
+		hidden?.onPasswordChanged(peer.handlers, (RuntimeObject? _sender, RoutedEventArgs? _event) => {
+			@weak(self)?.takeText(node);
+		});
 	}
 
 	private void watchField(Handle<View> node, TextBox? field, RuntimeHandlers handlers) {
@@ -99,9 +104,8 @@ class WinUIAnswers {
 
 	private void takeTextOf(Handle<View> node, bool isBegin, bool isEnd) {
 		self.composing = isBegin ? node : (isEnd ? Handle() : self.composing);
-		TextBox? field = self.peers[node].core as TextBox?;
-		if (field != null && self.composing != node) {
-			self.takeText(node, field);
+		if (self.composing != node) {
+			self.takeText(node);
 		}
 	}
 
@@ -156,11 +160,11 @@ class WinUIAnswers {
 		});
 	}
 
-	private void takeText(Handle<View> node, TextBox field) {
+	private void takeText(Handle<View> node) {
 		self.answer((session) => {
-			ViewTree tree = session.host.tree;
-			if (tree.isValid(node) && field.text != tree.textOf(node).replace("\0", "")) {
-				session.host.dispatchSetText(node, field.text);
+			WinUIPeer? peer = self.peers[node];
+			if (peer != null && session.host.tree.isValid(node)) {
+				takeTyped(session.host, node, peer);
 			}
 		});
 	}

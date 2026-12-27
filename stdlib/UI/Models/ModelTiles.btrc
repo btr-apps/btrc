@@ -1,0 +1,385 @@
+//! ModelTiles: the pictures of the models on a screen, which the GPU draws again only while something in them moves.
+//!
+//! ```btrc ignore
+//! ModelTiles tiles = ModelTiles(device, pictures.width, [0, 1, 2, 3]);
+//! Handle<ModelTile>? album = tiles.open(turntable, 36.0, 2.0, ModelLight.Day);
+//! tiles.change(album, isChosen = true, isNear = false);
+//! // In each frame, before the pass that shows the pictures:
+//! if (tiles.advance(seconds)) { tiles.draw(encoder, pictures); }
+//! ```
+
+import Library.Core.Collections.Handle;
+import Library.Core.MemoryRange;
+import Library.GPU.{CommandEncoder, Device, Format, RenderPassDesc, Settings, ShaderCalls};
+import Library.Geometry.Rect;
+import Library.UI.Models.{Finish, Mesh, Model, ModelLight, ModelMotion, Shading};
+
+const u32 DRAWN_AND_READ = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_SAMPLED;
+const i32 SAMPLES = 4;
+/// How many pipelines a picture needs: what the lights see, the model, its shadow on the floor, and the small picture of the large one.
+const i64 PIPELINES = 4;
+
+/// Bytes of a model in the memory of the GPU, for as long as this object lives.
+class ModelBytes {
+	@closes const GPUBuffer buffer;
+
+	ModelBytes(GPUDevice device, MemoryRange<u8> bytes, string label) {
+		self.buffer = device.createBuffer(bytes.length, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, label = label);
+		try {
+			self.buffer.writeBytes(0, bytes);
+		} catch (IError e) {
+			self.buffer.close();
+			throw e;
+		}
+	}
+
+	~ModelBytes() {
+		self.buffer.close();
+	}
+}
+
+/// A texture that all tiles draw into on their way, for as long as this object lives.
+class ModelTarget {
+	@closes const GPUTexture texture;
+
+	ModelTarget(GPUDevice device, GPUTextureDesc desc) {
+		self.texture = device.createTextureWithDesc(desc);
+	}
+
+	~ModelTarget() {
+		self.texture.close();
+	}
+}
+
+/// The triangles and parts of one model. All tiles that show the model share them.
+class LoadedModel {
+	const Model model;
+	const ModelBytes corners;
+	const ModelBytes points;
+	const ModelBytes parts;
+	const i32 cornerCount;
+
+	LoadedModel(GPUDevice device, Model model) {
+		if (model.mesh.corners.length == 0) {
+			throw InvalidArgumentError("a model needs a solid before it can be shown");
+		}
+		Vector<PartData> parts = Vector<PartData>(model.parts.length);
+		for part in model.parts {
+			parts.push(partData(part));
+		}
+		self.model = model;
+		self.cornerCount = i32(model.mesh.corners.length);
+		self.corners = ModelBytes(device, model.mesh.corners.memoryRange().asBytes(), "model corners");
+		self.points = ModelBytes(device, model.mesh.points.memoryRange().asBytes(), "model points");
+		self.parts = ModelBytes(device, parts.memoryRange().asBytes(), "model parts");
+	}
+}
+
+PartData partData(ModelPart part) {
+	Finish finish = part.finish;
+	return PartData(
+		wide(finish.color, finish.roughness), wide(finish.second, finish.metalness), wide(finish.axis, f32(u8(finish.grain))), wide(part.center, finish.glow),
+		f32x4(f32(part.joint), f32(finish.drive), finish.from, finish.to));
+}
+
+f32x4 wide(f32x3 v, f32 w) {
+	return f32x4(v.x, v.y, v.z, w);
+}
+
+/// One picture of a model: a layer of the texture, from its top left corner on.
+public class ModelTile {
+	/// The layer of the texture that it's in, and how large it is in pixels. They stay the same while the model moves.
+	public const i32 layer;
+	@realtime public i32 width { get; private set; } = 0;
+	@realtime public i32 height { get; private set; } = 0;
+	/// What draws into the texture of now. Null before there is one, and while it doesn't have this layer.
+	RenderPassDesc? pass = null;
+	LoadedModel? shown = null;
+	ModelMotion? motion = null;
+	ModelLight light = ModelLight.Day;
+	/// Whether the picture isn't what the model looks like now.
+	bool isOld = false;
+	/// How often it was drawn. Whoever keeps a copy knows by it when to make a new one.
+	@realtime public i64 drawings { get; private set; } = 0;
+
+	ModelTile(i32 layer) {
+		self.layer = layer;
+	}
+
+	void drawInto(GPUTexture texture) {
+		self.pass = self.layer < texture.arrayLayers ? RenderPassDesc([ColorAttachmentDesc(texture.id, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), arrayLayer = self.layer)]) : null;
+	}
+
+	void show(LoadedModel shown, i32 width, i32 height, ModelLight light) {
+		self.shown = shown;
+		self.motion = ModelMotion(shown.model);
+		self.width = width;
+		self.height = height;
+		self.light = light;
+		self.isOld = true;
+	}
+
+	void wasDrawn() {
+		self.isOld = false;
+		self.drawings += 1;
+	}
+
+	void clear() {
+		self.shown = null;
+		self.motion = null;
+		self.isOld = false;
+	}
+}
+
+/// Draws models into layers of a texture, one for each picture. The texture belongs to whoever shows it, and can be another one in each frame.
+///
+/// Its size is fixed: as many pictures as there are layers, and each at most as large as one. From the second frame on it allocates nothing,
+/// and it draws nothing while all models stand still. A pixel has its colors multiplied by its alpha, as numbers of sRGB, and the shadow of a
+/// model is in its picture.
+public class ModelTiles {
+	const GPUDevice device;
+	const ShaderCalls shaders;
+	const i32 side;
+	const Vector<ModelTile> tiles;
+	const HandleAllocator<ModelTile> handles = HandleAllocator<ModelTile>();
+	const Vector<LoadedModel> loaded = Vector<LoadedModel>();
+	// What the lamp and the sky see, the picture in twice its size with four samples for each pixel, and the same with one.
+	const ModelTarget lit;
+	const ModelTarget litDepth;
+	const ModelTarget samples;
+	const ModelTarget depths;
+	const ModelTarget large;
+	const RenderPassDesc litPass;
+	const RenderPassDesc largePass;
+	private i64 prepared = 0;
+	/// The texture that the pictures were drawn into last.
+	private Handle<GPUTexture> target = Handle<GPUTexture>();
+
+	/// Pictures in `layers` of the texture that `draw` gets, whose layers are at least `side` pixels wide and high.
+	public ModelTiles(GPUDevice device, i32 side, Vector<i32> layers) {
+		if (side < 1) {
+			throw InvalidArgumentError("pictures of models need layers of at least one pixel");
+		}
+		self.device = device;
+		self.shaders = ShaderCalls(device);
+		self.side = side;
+		Vector<ModelTile> tiles = Vector<ModelTile>(layers.length);
+		for layer in layers {
+			if (layer < 0) {
+				throw InvalidArgumentError(f"no texture has a layer with the number {layer}");
+			}
+			tiles.push(ModelTile(layer));
+		}
+		self.tiles = tiles;
+		i32 twice = side * 2;
+		ModelTarget lit = ModelTarget(device, GPUTextureDesc(LIT_SIDE * 2, LIT_SIDE, GPUFormat.R32Float, DRAWN_AND_READ, label = "model light", clearColor = f64x4(1.0, 1.0, 1.0, 1.0)));
+		ModelTarget litDepth = ModelTarget(device, GPUTextureDesc(LIT_SIDE * 2, LIT_SIDE, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, label = "model light depth"));
+		ModelTarget samples = ModelTarget(device, GPUTextureDesc(twice, twice, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = SAMPLES, label = "model samples", clearColor = f64x4(0.0, 0.0, 0.0, 0.0)));
+		ModelTarget depths = ModelTarget(device, GPUTextureDesc(twice, twice, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET, sampleCount = SAMPLES, label = "model depth"));
+		ModelTarget large = ModelTarget(device, GPUTextureDesc(twice, twice, GPUFormat.RGBA8Unorm, DRAWN_AND_READ, label = "model picture"));
+		self.litPass = RenderPassDesc([ColorAttachmentDesc(lit.texture.id, clearColor = f64x4(1.0, 1.0, 1.0, 1.0))], DepthStencilAttachmentDesc(litDepth.texture.id, depthStoreOp = GPUStoreOp.DontCare));
+		self.largePass = RenderPassDesc(
+			[ColorAttachmentDesc(samples.texture.id, storeOp = GPUStoreOp.DontCare, clearColor = f64x4(0.0, 0.0, 0.0, 0.0), resolveTargetId = large.texture.id)],
+			DepthStencilAttachmentDesc(depths.texture.id, depthStoreOp = GPUStoreOp.DontCare));
+		self.lit = lit;
+		self.litDepth = litDepth;
+		self.samples = samples;
+		self.depths = depths;
+		self.large = large;
+		self.handles.reserve(layers.length);
+	}
+
+	~ModelTiles() {
+		self.shaders.clear();
+	}
+
+	/// Shows `model` as an icon whose square is `size` points wide, on a display with `pixels` pixels for each point. Null when every layer is
+	/// in use. A picture that is larger than a layer is an error.
+	public Handle<ModelTile>? open(Model model, f64 size, f64 pixels, ModelLight light) {
+		i32 width = i32(Math.round(model.width * size * pixels));
+		i32 height = i32(Math.round(model.height * size * pixels));
+		if (width < 1 || height < 1 || width > self.side || height > self.side) {
+			throw InvalidArgumentError(f"a picture of {width} x {height} pixels doesn't fit into a layer of {self.side} x {self.side}");
+		}
+		if (self.handles.length >= self.tiles.length) {
+			return null;
+		}
+		LoadedModel shown = self.loadedOf(model);
+		Handle<ModelTile> handle = self.handles.allocate();
+		self.tiles[handle.slot].show(shown, width, height, light);
+		return handle;
+	}
+
+	/// Whether a layer has room for the picture that `open` would make.
+	public bool isLargeEnoughFor(Model model, f64 size, f64 pixels) {
+		return Math.max(model.width, model.height) * size * pixels <= f64(self.side);
+	}
+
+	/// Puts `model` into the memory of the GPU, unless it's there. `open` does it too, and this does it earlier.
+	public void load(Model model) {
+		self.loadedOf(model);
+	}
+
+	/// Whether `draw` has all the pipelines that it needs. Before that it makes them itself, and that can take longer than a frame.
+	public bool isReady { get => self.prepared == PIPELINES; }
+
+	/// Makes the next pipeline, and returns whether another one is missing. It needs a model that is loaded, and does nothing before that.
+	public bool prepareNext() {
+		if (self.loaded.isEmpty || self.isReady) {
+			return false;
+		}
+		LoadedModel any = self.loaded[0];
+		ModelScene scene = sceneOf(ModelMotion(any.model), ModelLight.Day, 1, 1);
+		switch (self.prepared) {
+			case 0:
+				self.shaders.prepareDraw(GPU.call(depthPlace, any.corners.buffer.argument(), any.points.buffer.argument(), any.parts.buffer.argument(), scene, u32(0)), GPU.call(depthColor), [GPUFormat.R32Float], GPUFormat.D32Float);
+			case 1:
+				self.shaders.prepareDraw(GPU.call(modelPlace, any.corners.buffer.argument(), any.points.buffer.argument(), any.parts.buffer.argument(), scene), GPU.call(modelColor, any.parts.buffer.argument(), self.lit.texture.argument(), scene), [GPUFormat.RGBA8Unorm], GPUFormat.D32Float, SAMPLES);
+			case 2:
+				self.shaders.prepareDraw(GPU.call(floorPlace, scene), GPU.call(floorColor, self.lit.texture.argument(), scene), [GPUFormat.RGBA8Unorm], GPUFormat.D32Float, SAMPLES);
+			default:
+				self.shaders.prepareDraw(GPU.call(tilePlace), GPU.call(tileColor, self.large.texture.argument()), [GPUFormat.RGBA8Unorm]);
+		}
+		self.prepared += 1;
+		return !self.isReady;
+	}
+
+	private LoadedModel loadedOf(Model model) {
+		for each in self.loaded {
+			if (each.model === model) {
+				return each;
+			}
+		}
+		LoadedModel made = LoadedModel(self.device, model);
+		self.loaded.push(made);
+		return made;
+	}
+
+	/// Gives the layer back.
+	public void close(Handle<ModelTile> handle) {
+		if (self.handles.isValid(handle)) {
+			self.tiles[handle.slot].clear();
+			self.handles.release(handle);
+		}
+	}
+
+	/// The picture of `handle`: its layer and its size in pixels.
+	public ModelTile tile(Handle<ModelTile> handle) {
+		return self.tiles[self.handles.requireSlot(handle, "the picture of a model")];
+	}
+
+	/// Every picture, also of those layers that show nothing now, in the order in which the layers were given.
+	public i64 count { get => self.tiles.length; }
+
+	public ModelTile tileAt(i64 number) {
+		return self.tiles[number];
+	}
+
+	/// Says whether a model is chosen and whether the pointer is over it. Becoming chosen starts its one move. With `isStill` it's at its end at
+	/// once, for a person who wants less motion.
+	public void change(Handle<ModelTile> handle, bool isChosen, bool isNear, bool isStill = false) {
+		ModelTile tile = self.tile(handle);
+		ModelMotion? motion = tile.motion;
+		if (motion != null && (isChosen != motion.isChosen || isNear != motion.isNear)) {
+			motion.change(isChosen, isNear, isStill);
+			tile.isOld = true;
+		}
+	}
+
+	/// Another light, as when the person changes to the dark mode.
+	public void setLight(Handle<ModelTile> handle, ModelLight light) {
+		ModelTile tile = self.tile(handle);
+		tile.light = light;
+		tile.isOld = true;
+	}
+
+	/// Lets `seconds` pass. Returns whether a picture has to be drawn again.
+	public bool advance(f64 seconds) {
+		bool isOld = false;
+		for tile in self.tiles {
+			ModelMotion? motion = tile.motion;
+			if (motion != null) {
+				tile.isOld = motion.advance(seconds) || tile.isOld;
+				isOld = isOld || tile.isOld;
+			}
+		}
+		return isOld;
+	}
+
+	/// Records the drawing of every picture that is old, outside of any pass. It records nothing when there is none.
+	///
+	/// `texture` is an array in the format RGBA8Unorm that can be drawn into. When it isn't the one of the last call, whoever made it has copied
+	/// the pictures into it, and only that frame allocates. A picture whose layer it doesn't have yet stays old until it does.
+	public void draw(GPUCommandEncoder encoder, GPUTexture texture) {
+		if (self.target != texture.id) {
+			self.drawInto(texture);
+		}
+		for tile in self.tiles {
+			LoadedModel? shown = tile.shown;
+			ModelMotion? motion = tile.motion;
+			RenderPassDesc? pass = tile.pass;
+			if (tile.isOld && shown != null && motion != null && pass != null) {
+				self.drawTile(encoder, tile, pass, shown, sceneOf(motion, tile.light, tile.width, tile.height));
+				tile.wasDrawn();
+			}
+		}
+	}
+
+	private void drawInto(GPUTexture texture) {
+		if (texture.format != GPUFormat.RGBA8Unorm || Math.min(texture.width, texture.height) < self.side) {
+			throw InvalidArgumentError(f"pictures of models need a texture in the format RGBA8Unorm with layers of {self.side} x {self.side} pixels");
+		}
+		for tile in self.tiles {
+			tile.drawInto(texture);
+		}
+		self.target = texture.id;
+	}
+
+	private void drawTile(GPUCommandEncoder encoder, ModelTile tile, RenderPassDesc pass, LoadedModel shown, ModelScene scene) {
+		GPUCall depth = GPU.call(depthColor);
+		encoder.beginRenderPassWithDesc(self.litPass);
+		for (u32 isSky = 0; isSky < 2; isSky += 1) {
+			encoder.setViewport(Rect(f64(isSky) * f64(LIT_SIDE), 0.0, f64(LIT_SIDE), f64(LIT_SIDE)));
+			self.shaders.draw(encoder, GPU.call(depthPlace, shown.corners.buffer.argument(), shown.points.buffer.argument(), shown.parts.buffer.argument(), scene, isSky), depth, shown.cornerCount);
+		}
+		encoder.endRenderPass();
+
+		encoder.beginRenderPassWithDesc(self.largePass);
+		encoder.setViewport(Rect(0.0, 0.0, f64(tile.width * 2), f64(tile.height * 2)));
+		self.shaders.draw(encoder, GPU.call(modelPlace, shown.corners.buffer.argument(), shown.points.buffer.argument(), shown.parts.buffer.argument(), scene), GPU.call(modelColor, shown.parts.buffer.argument(), self.lit.texture.argument(), scene), shown.cornerCount);
+		self.shaders.draw(encoder, GPU.call(floorPlace, scene), GPU.call(floorColor, self.lit.texture.argument(), scene), 6);
+		encoder.endRenderPass();
+
+		encoder.beginRenderPassWithDesc(pass);
+		encoder.setViewport(Rect(0.0, 0.0, f64(tile.width), f64(tile.height)));
+		self.shaders.draw(encoder, GPU.call(tilePlace), GPU.call(tileColor, self.large.texture.argument()), 3);
+		encoder.endRenderPass();
+	}
+}
+
+/// What the GPU has to know to draw a model as `motion` has it, `width` by `height` pixels large.
+ModelScene sceneOf(ModelMotion motion, ModelLight light, i32 width, i32 height) {
+	ModelCamera camera = motion.model.camera;
+	JointRows[8] joints = [motion.jointAt(0), motion.jointAt(1), motion.jointAt(2), motion.jointAt(3), motion.jointAt(4), motion.jointAt(5), motion.jointAt(6), motion.jointAt(7)];
+	f32x4[2] drives = [
+		f32x4(motion.driveAt(0), motion.driveAt(1), motion.driveAt(2), motion.driveAt(3)),
+		f32x4(motion.driveAt(4), motion.driveAt(5), motion.driveAt(6), motion.driveAt(7))
+	];
+	f32 sp = f32(Math.sin(f64(camera.pitch)));
+	f32 cp = f32(Math.cos(f64(camera.pitch)));
+	f32 sy = f32(Math.sin(f64(camera.yaw)));
+	f32 cy = f32(Math.cos(f64(camera.yaw)));
+	f32x4[3] seen = [f32x4(cy, 0.0, sy, 0.0), f32x4(sp * sy, cp, -sp * cy, -cp * camera.lift), f32x4(-cp * sy, sp, cp * cy, -sp * camera.lift)];
+	f32 across = camera.distance / camera.half;
+	f32x4 lens = f32x4(across, across * f32(width) / f32(height), camera.distance, f32(width) / camera.half);
+	f32x4 eye = f32x4(-cp * sy * camera.distance, sp * camera.distance + camera.lift, cp * cy * camera.distance, 0.0);
+	return ModelScene(joints, drives, seen, lightView(light.lamp.xyz), lightView(f32x3(0.0, 1.0, 0.0)), lens, eye, light);
+}
+
+/// Three rows from the model to what a light sees that is far away in the direction `way`: across, down and away, each from 0 to 1.
+f32x4[3] lightView(f32x3 way) {
+	f32 part = 0.5 / LIT_HALF;
+	f32x3 across = normalize(cross(Math.abs(way.y) < 0.99 ? f32x3(0.0, 1.0, 0.0) : f32x3(0.0, 0.0, -1.0), way));
+	f32x3 up = cross(way, across);
+	return [wide(across * part, 0.5), wide(up * -part, 0.5), wide(way * -part, 0.5)];
+}

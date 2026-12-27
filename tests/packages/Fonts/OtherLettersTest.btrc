@@ -1,0 +1,117 @@
+//! Letters that the font of a text lacks come from elsewhere, whole words where letters join, and stand in the order in which they are read.
+
+import Library.Core.Text.Unicode;
+import Library.Fonts.{FontFace, GlyphOutline, JoinedLetters};
+import Library.Fonts.System.{DrawnText, SystemText};
+import Library.Testing.{Expect, Test};
+import FontsTests.FontReaderTest;
+
+/// Has every letter and every word that it's asked for. All are as wide as the text is high.
+class AllLetters implements IGlyphShapes, ILetterSource {
+	public u32 number { get => self.id; }
+	private const u32 id = ShapeNumbers.next();
+
+	AllLetters() {}
+
+	public OtherLetter? letterFor(string _text, i64 start, i64 _end, f64 _size) {
+		return OtherLetter(self, start, 1.0);
+	}
+
+	public void outlineOf(i64 _glyph, GlyphSpace _space) {}
+}
+
+/// The letters and words of `text` from left to right, with a space between them.
+string seen(string text) {
+	FontFace face = faceOf("Inter/Inter.ttf", "400", "0");
+	const Vector<PlacedGlyph> line = [];
+	f64 length = face.setLine(text, 0, text.length, LineSetting(10.0, others = AllLetters()), line);
+	Expect.equal(length, face.setLine(text, 0, text.length, LineSetting(10.0, others = AllLetters())), text);
+	const Vector<string> parts = [];
+	const Vector<bool> isTaken = line.map<bool>((_glyph) => false);
+	for (i64 i = 0; i < line.length; i += 1) {
+		i64 next = -1;
+		for (i64 at = 0; at < line.length; at += 1) {
+			next = !isTaken[at] && (next < 0 || line[at].x < line[next].x) ? at : next;
+		}
+		isTaken[next] = true;
+		i64 start = i64(line[next].at);
+		Expect.isTrue(line[next].x > -0.01 && f64(line[next].x) < length, text);
+		parts.push(text.slice(start, line[next].shapes == null ? Unicode.graphemeEnd(text, start) : wholeEnd(text, start)));
+	}
+	return string.join(parts, " ");
+}
+
+@test void aWordWhoseLettersJoinIsOnePiece() {
+	string text = "ab مرحبا بك 音乐";
+	Expect.equal(wholeEnd(text, 0), 1);
+	Expect.equal(text.slice(3, wholeEnd(text, 3)), "مرحبا");
+	i64 chinese = text.indexOf("音");
+	Expect.equal(text.slice(chinese, wholeEnd(text, chinese)), "音");
+	Expect.equal(seen("ab 音乐"), "a b 音 乐");
+}
+
+@test void wordsFromTheRightStandInTheirOrder() {
+	Expect.equal(seen("אב גד"), "גד אב");
+	Expect.equal(seen("ab אב גד cd"), "a b גד אב c d");
+	Expect.equal(seen("אב ab cd גד"), "גד a b c d אב");
+	Expect.equal(seen("אב 12 גד"), "גד 1 2 אב");
+	Expect.equal(seen("אב 12 34 גד."), ". גד 3 4 1 2 אב");
+	Expect.equal(seen("ab אב."), "a b אב .");
+}
+
+@test void aBracketFacesTheWords() {
+	FontFace face = faceOf("Inter/Inter.ttf", "400", "0");
+	const Vector<PlacedGlyph> line = [];
+	string text = "אב (12)";
+	face.setLine(text, 0, text.length, LineSetting(10.0, others = AllLetters()), line);
+	Expect.equal(seen(text), ") 1 2 ( אב");
+	Expect.equal(i64(line[1].glyph), face.glyphOf(')'));
+	Expect.equal(i64(line[4].glyph), face.glyphOf('('));
+}
+
+@test void aRedHeartIsAPicture() {
+	FontFace face = faceOf("Inter/Inter.ttf", "400", "0");
+	const Vector<PlacedGlyph> line = [];
+	string text = "1 1\u{FE0F}\u{20E3} 2";
+	face.setLine(text, 0, text.length, LineSetting(10.0, others = AllLetters()), line);
+	Expect.equal(line.length, 3);
+	Expect.isTrue(line[0].shapes == null && line[1].shapes != null && line[2].shapes == null);
+}
+
+/// Where the system draws letters: how wide a Chinese one is, that a word of Arabic isn't as wide as its letters by themselves, and which
+/// ones have colors. Apple sets Chinese closer from 20 points on, and that counts by the points of a text and not by its pixels.
+@test void theSystemDrawsWhatTheFontLacks() {
+	SystemPen pen = SystemPen(false);
+	DrawnText? chinese = pen.draw("音", 14.0, 2.0);
+	if (chinese == null) {
+		return; // a Linux without GTK
+	}
+	Expect.isTrue(Math.abs(chinese.advance - 28.0) < 0.5, f"{chinese.advance}");
+	Expect.isTrue(chinese.top < 0 && chinese.top + chinese.height > 0 && chinese.width > 17 && chinese.height > 17, f"{chinese.width} by {chinese.height}");
+	Expect.isTrue(!hasColor(chinese));
+	Expect.isTrue(hasColor(Expect.notNull(pen.draw("🎧", 14.0, 2.0), "🎧")));
+	string word = "تشغيل";
+	f64 apart = 0.0;
+	for letter in Unicode.graphemes(word) {
+		apart += Expect.notNull(pen.draw(letter, 14.0, 2.0), letter).advance;
+	}
+	DrawnText joined = Expect.notNull(pen.draw(word, 14.0, 2.0), word);
+	Expect.isTrue(joined.advance < apart * 0.9, "the letters join");
+	Expect.isTrue(chinese.stops == null, "a letter has no stop in it");
+	f64 before = 0.0;
+	const Vector<f64> stops = Expect.notNull(joined.stops, "the places of its letters");
+	Expect.equal(stops.length, 4);
+	for stop in stops {
+		Expect.isTrue(stop > before + 0.02 && stop < 0.98, f"{stop} after {before}");
+		before = stop;
+	}
+}
+
+bool hasColor(DrawnText drawn) {
+	for (i64 at = 0; at < drawn.pixels.length; at += 4) {
+		if (drawn.pixels[at] != drawn.pixels[at + 1] || drawn.pixels[at] != 0) {
+			return true;
+		}
+	}
+	return false;
+}

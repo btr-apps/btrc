@@ -10,10 +10,10 @@ module = "Library.UI.Qt"
 os = ["linux"]
 conventions = "qt"
 sdk-header = [
-	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QGraphicsOpacityEffect",
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QDial", "QFileDialog", "QFontDatabase", "QGraphicsOpacityEffect",
 	"QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
-	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
-	"QStyle", "QStyleHints", "QToolButton", "QTranslator", "QWindow",
+	"QMenuBar", "QMessageBox", "QMouseEvent", "QPainter", "QPaintEvent", "QPlainTextEdit", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
+	"QStyle", "QStyleHints", "QTextDocument", "QToolButton", "QTranslator", "QWindow",
 ]
 declarations = ["made/btrc.toml"]
 symbols = [
@@ -42,13 +42,18 @@ symbols = [
 	"QLabel.QLabel(QWidget *, Qt::WindowFlags)", "QLabel.setText", "QLabel.setTextFormat", "QLabel.setAlignment", "QLabel.setWordWrap",
 	"QAbstractButton.setText", "QAbstractButton.setIcon", "QAbstractButton.setCheckable", "QAbstractButton.setChecked",
 	"QAbstractButton.isChecked", "QAbstractButton.setAutoExclusive", "QAbstractButton.clicked", "QAbstractButton.toggled",
-	"QPushButton.QPushButton(QWidget *)", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
+	"QPushButton.QPushButton(QWidget *)", "QPushButton.setMenu", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
 	"QToolButton.setArrowType",
-	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll",
-	"QLineEdit.textChanged",
+	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll", "QLineEdit.setAlignment",
+	"QLineEdit.textChanged", "QLineEdit.setEchoMode", "QLineEdit.insert", "QLineEdit.cut", "QLineEdit.copy", "QLineEdit.paste", "QLineEdit.undo", "QLineEdit.redo",
+	"QLineEdit.isUndoAvailable", "QLineEdit.isRedoAvailable", "QWidget.setInputMethodHints", "Qt::InputMethodHint",
+	"QPlainTextEdit.QPlainTextEdit(QWidget *)", "QTextDocument.toPlainText", "QPlainTextEdit.insertPlainText", "QPlainTextEdit.setPlainText", "QPlainTextEdit.setPlaceholderText",
+	"QPlainTextEdit.textChanged", "QPlainTextEdit.cut", "QPlainTextEdit.copy", "QPlainTextEdit.paste", "QPlainTextEdit.undo", "QPlainTextEdit.redo",
+	"QPlainTextEdit.selectAll", "QPlainTextEdit.setTabChangesFocus", "QPlainTextEdit.document", "QTextDocument.isUndoAvailable",
+	"QTextDocument.isRedoAvailable", "QTextDocument.setDocumentMargin",
 	"QAbstractSlider.setRange", "QAbstractSlider.setValue", "QAbstractSlider.value", "QAbstractSlider.setSingleStep",
 	"QAbstractSlider.setPageStep", "QAbstractSlider.isSliderDown", "QAbstractSlider.valueChanged", "QAbstractSlider.sliderReleased",
-	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QScrollBar",
+	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QDial.QDial(QWidget *)", "QScrollBar",
 	"QComboBox.QComboBox", "QComboBox.clear", "QComboBox.insertItem(int, QIcon, QString, QVariant)", "QComboBox.setCurrentIndex",
 	"QComboBox.count", "QComboBox.activated", "QComboBox.setSizeAdjustPolicy",
 	"QProgressBar.QProgressBar", "QProgressBar.setTextVisible", "QProgressBar.setRange", "QProgressBar.setValue",
@@ -62,6 +67,8 @@ symbols = [
 	"QFileDialog.QFileDialog(QWidget *, QString, QString, QString)", "QFileDialog.setAcceptMode", "QFileDialog.setFileMode",
 	"QFileDialog.setNameFilter", "QFileDialog.setDefaultSuffix", "QFileDialog.selectFile", "QFileDialog.filesSelected",
 	"QDialog.open", "QDialog.rejected",
+	"QMessageBox.QMessageBox(QWidget *)", "QMessageBox.setText", "QMessageBox.setInformativeText", "QMessageBox.addButton(QString, ButtonRole)",
+	"QMessageBox.setDefaultButton(QPushButton *)", "QMessageBox.setEscapeButton(QAbstractButton *)",
 	"QPainter.QPainter(QPaintDevice *)", "QPainter.save", "QPainter.restore", "QPainter.translate(QPointF)", "QPainter.rotate",
 	"QPainter.setRenderHint", "QPainter.setClipRect(QRectF, Qt::ClipOperation)", "QPainter.setFont", "QPainter.setPen(QPen)",
 	"QPainter.setPen(Qt::PenStyle) as setPenStyle", "QPainter.setBrush(QBrush)", "QPainter.setBrush(Qt::BrushStyle) as setBrushStyle",
@@ -73,9 +80,10 @@ symbols = [
 	"QColor.QColor(QRgb)", "QColor.setRgba", "QBrush.QBrush(QColor, Qt::BrushStyle)",
 	"QPen.QPen(QBrush, qreal, Qt::PenStyle, Qt::PenCapStyle, Qt::PenJoinStyle)",
 	"QFont.setFamily", "QFont.setPointSizeF", "QFont.pointSizeF", "QFont.setPixelSize", "QFont.pixelSize", "QFont.setWeight",
+	"QFontDatabase.hasFamily", "QFontDatabase.addApplicationFont",
 	"QFontMetrics.QFontMetrics(QFont)", "QFontMetrics.height", "QFontMetrics.leading", "QFontMetrics.fontDpi",
 	"QFontMetrics.horizontalAdvance(QString, int)", "QFontMetrics.boundingRect(QRect, int, QString, int, int *)",
 	"QFontMetrics.elidedText", "QFontMetricsF.QFontMetricsF(QFont)", "QFontMetricsF.horizontalAdvance(QString, int)",
-	"QIcon.QIcon()", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
+	"QIcon.QIcon()", "QIcon.QIcon(QPixmap) as makeQIconWithPixmap", "QPixmap.fromImage(QImage, Qt::ImageConversionFlags)", "QIcon.isNull", "QIcon.fromTheme(QString)", "QIcon.paint(QPainter *, QRect, Qt::Alignment, Mode, State)",
 	"QVariant.QVariant(QString)", "QRect", "QRectF", "QSize", "QPoint", "QPointF",
 ]

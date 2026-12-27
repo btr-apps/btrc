@@ -1,0 +1,100 @@
+//! Layers: four windows beside each other: the menu of a picker, the menu of a row, a question, and a list that has scrolled.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{Selection, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.{FrameBuffer, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Input.Pointer;
+import Library.UI.Themes.{DrawnTheme, TextSetter};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+import ThemeLook.Film;
+
+const f64 TILE_WIDTH = 440.0;
+const f64 TILE_HEIGHT = 320.0;
+const f64 TILE_SCALE = 2.0;
+
+Window layered(Commands commands) {
+	Command next = commands.action("next", "Play next", () => {}, shortcut = "Primary+N");
+	Command rename = commands.action("rename", "Rename", () => {}, shortcut = "F2");
+	Command copy = commands.action("copy", "Duplicate", () => {}, shortcut = "Primary+D");
+	Command move = commands.action("move", "Move to playlist", () => {}, isEnabled = () => false);
+	Command remove = Command("remove", "Delete song", "It's gone from all playlists too.", section = "end", destructive = true, needsConfirmation = true);
+	commands.register(remove, (_arguments) => JSONValue.Null);
+	Choice order = Choice(commands, "order", "Order", ["Title", "Artist", "Year"]);
+	return UI.window("Layers", TILE_WIDTH, TILE_HEIGHT).body(UI.column([
+		UI.row([UI.label("Late Night").font(Font.Headline).menu([next, rename, copy, move, remove]), UI.spacer(), UI.picker(order).labeled("Order")]),
+		UI.label("Five scales, one after another.").color(Ink.TextSecondary),
+		UI.row([UI.button(remove), UI.button(copy)], gap = 8.0),
+	], gap = 16.0).pad(24.0));
+}
+
+Window listed(Commands _commands) {
+	StateList<string> songs = StateList<string>(["Late Night", "Paper Boats", "Harbor", "Slow Train", "Blue Kitchen", "North Window", "Small Hours", "Tin Roof", "Long Way Home", "Salt", "Evening Bus", "Porch Light"]);
+	return UI.window("List", TILE_WIDTH, TILE_HEIGHT).body(UI.items<string>(songs, (song) => UI.label(song.value), selection = Selection()).labeled("Songs").grow());
+}
+
+/// Draws the window after `open` has opened something in it, into the tile `at` of `into`, with `scale` pixels for a point.
+void tile(Image into, i64 at, DrawnTheme theme, ThemeMode mode, @ui Function<Window(Commands)> window, @ui Function<void(DrawnBackend, UISession)> open, f64 scale = TILE_SCALE) {
+	Commands commands = Commands();
+	TextSetter letters = TextSetter();
+	DrawnBackend backend = DrawnBackend(theme, TILE_WIDTH, TILE_HEIGHT, scale, mode, letters = letters);
+	UISession session = UISession.withBackend(backend, TILE_WIDTH, TILE_HEIGHT, 120.0, backend, mode, scale, isApple = true, commands = commands);
+	try {
+		backend.attachSession(session);
+		window(commands).mount(session.host);
+		session.sync();
+		waitForLetters(session, backend, letters);
+		open(backend, session);
+		// Until all that moves has come to rest, and before the thumb of a list goes.
+		for (i64 i = 0; i < 45; i += 1) {
+			session.frame(1.0 / 60.0, () => { backend.advance(1.0 / 60.0); });
+		}
+		waitForLetters(session, backend, letters);
+		FrameBuffer frame = FrameBuffer();
+		backend.captureFrame(frame);
+		for (i64 y = 0; y < frame.height; y += 1) {
+			into.bytes.copyRange((y * into.width + at * frame.width) * 4, frame.pixels(), y * frame.width * 4, frame.width * 4);
+		}
+	} finally {
+		session.close();
+	}
+}
+
+Point middleOf(UISession session, string name) {
+	Rect place = placeOf(session, name);
+	return Point(place.x + place.width / 2.0, place.y + place.height / 2.0);
+}
+
+/// Writes the four of `theme` into `folder` as `name`.png.
+void layers(string folder, string name, DrawnTheme theme, ThemeMode mode) {
+	Image image = Image.allocate(4 * i64(TILE_WIDTH * TILE_SCALE), i64(TILE_HEIGHT * TILE_SCALE));
+	tile(image, 0, theme, mode, layered, (backend, session) => {
+		Point at = middleOf(session, "Order");
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
+		backend.keyDown("Down", 2000000);
+	});
+	tile(image, 1, theme, mode, layered, (backend, _session) => {
+		backend.menuAsked(Point(60.0, 40.0));
+		backend.keyDown("Down", 2000000);
+	});
+	tile(image, 2, theme, mode, layered, (backend, session) => {
+		Point at = middleOf(session, "Delete song");
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
+	});
+	tile(image, 3, theme, mode, listed, (backend, _session) => {
+		Point at = Point(TILE_WIDTH / 3.0, 60.0);
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
+		backend.scroll(at, 0.0, 30.0);
+		backend.pointerMove(Pointer(Point(at.x, 150.0), 2000000));
+	});
+	File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(image));
+	Console.print(f"{name}: {image.width} by {image.height}");
+}

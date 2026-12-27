@@ -1,0 +1,678 @@
+//! MountainView: colors from one seed, shapes that change with use, and springs that swing.
+
+import Library.Core.Math.Curve;
+import Library.Fonts.GoogleSansFlex.GoogleSansFlexFamily;
+import Library.Fonts.RobotoMono.RobotoMonoFamily;
+import Library.Image.Color;
+import Library.UI.Symbols.Material.MaterialSymbols;
+import Library.UI.{IconCatalog, ThemeCatalog};
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.{DrawnTheme, Glyph, Look, Move, Paint, Part, Scheme, Shape, TextStyle};
+
+/// The corners of the standard.
+const f64 EXTRA_SMALL = 4.0;
+const f64 SMALL = 8.0;
+const f64 MEDIUM = 12.0;
+const f64 LARGE = 16.0;
+const f64 EXTRA_LARGE = 28.0;
+/// Larger than half of anything, for round ends that stay round while something grows.
+const f64 ROUND = 1000.0;
+
+/// How strong the color of the content lies over its ground, and how strong it is at least where that would make a text too weak.
+const f64 HOVERED = 0.08;
+const f64 PRESSED = 0.10;
+const f64 DRAGGED = 0.16;
+const f64 LEAST_LAYER = 0.02;
+/// What is left of a disabled control: its content and its ground, both in the color of texts.
+const f64 DISABLED_CONTENT = 0.38;
+const f64 DISABLED_GROUND = 0.10;
+const f64 SHADE = 0.32;
+
+/// How much wider a pressed button in a group gets, as a part of its width.
+const f64 PRESSED_WIDER = 0.15;
+/// How long the sign for waiting keeps a shape, in seconds, and how far it turns on with each new one. All the time it goes around once in
+/// 4.666 seconds besides.
+const f64 WAITING_BEAT = 0.65;
+const f64 WAITING_TURN = 90.0;
+const f64 WAITING_SPIN = 360.0 / 4.666;
+/// How small a menu, a dialog and a message begin.
+const f64 COMING = 0.8;
+
+/// The theme of the valley's great search company, after Material 3 Expressive: flat layers of tone in place of lines and shadows, all colors
+/// from one seed, and a shape that is a state. What is round at rest gets tight corners under the finger and is squarer when it's on, and in a
+/// group the neighbors give way.
+///
+/// Places, sizes and corners go on springs that swing a little, and colors on springs that never do.
+///
+/// ```btrc ignore
+/// UI.run(open, theme = MountainView(Color.hex(0xE0603CFF)));
+/// ```
+///
+/// A part of a window has other colors when its palette is another `Scheme`, such as one from the cover of what is playing.
+public class MountainView extends DrawnTheme {
+	/// The colors of a window.
+	public const Scheme scheme;
+
+	/// The springs of the expressive scheme, whose damping and stiffness the standard gives: 0.6 and 800, and 0.8 and 380. A stiffness k is a
+	/// spring of 2 pi / sqrt(k) seconds, and the bounce is what is missing to a damping of 1.
+	private const Move fastForm = Move.on(Spring(0.22214, 0.4));
+	private const Move largeForm = Move.on(Spring(0.32232, 0.2));
+	/// And those for colors and opacity, which are 3800 and 1600 stiff.
+	private const Move fastColor = Move.on(Spring(0.10193, 0.0));
+	private const Move largeColor = Move.on(Spring(0.15708, 0.0));
+	/// How the layer of a pressed part spreads from the pointer.
+	private const Move ripple = Move.along(0.45, Curve.bezier(0.2, 0.0, 0.0, 1.0));
+
+	/// Two shadows for each level, one of a light that comes from somewhere and one of the light all around.
+	private const Vector<Shadow> level1 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(1.0, 3.0, Color(0, 0, 0, 38), spread = 1.0)];
+	private const Vector<Shadow> level2 = [Shadow(1.0, 2.0, Color(0, 0, 0, 77)), Shadow(2.0, 6.0, Color(0, 0, 0, 38), spread = 2.0)];
+	private const Vector<Shadow> level3 = [Shadow(1.0, 3.0, Color(0, 0, 0, 77)), Shadow(4.0, 8.0, Color(0, 0, 0, 38), spread = 3.0)];
+
+	/// What the sign for waiting goes through, and the spring that it does it on: 0.6 and 200.
+	private const Vector<Shape> waiting = [
+		Shape.of([ShapePoint(0.193, 0.277, 0.053), ShapePoint(0.176, 0.055, 0.053)], 10),
+		Shape.star(9, 0.8, 0.5),
+		Shape.of([ShapePoint(0.5, -0.009, 0.172), ShapePoint(1.03, 0.365, 0.164), ShapePoint(0.828, 0.97, 0.169)], 1, true),
+		Shape.of([ShapePoint(0.961, 0.039, 0.426), ShapePoint(1.001, 0.428), ShapePoint(1.0, 0.609, 1.0)], 2, true),
+		Shape.star(8, 0.8, 0.15).turned(90.0),
+		Shape.of([ShapePoint(1.237, 1.236, 0.258), ShapePoint(0.5, 0.918, 0.233)], 4),
+		slantedOval(),
+	];
+	private const Move waitingForm = Move.on(Spring(0.44429, 0.4));
+
+	private const Typeface flex = Typeface(googleSansFlex());
+	private const Typeface mono = Typeface(robotoMono());
+
+	/// The theme with the colors for `seed`, or with those of the standard.
+	public MountainView(Color? seed = null) {
+		super();
+		self.symbols = MaterialSymbols();
+		self.hasTabs = true;
+		self.progressBeat = WAITING_BEAT;
+		// 24 points above the answers of a question, with the 8 that are always there.
+		self.answersAtEnd = true;
+		self.answersRoom = 16.0;
+		self.scheme = Scheme(seed);
+		for (i64 i = 0; i <= i64(Ink.Selection); i += 1) {
+			Ink ink = Ink(u8(i));
+			ColorRole? role = Scheme.roleOf(ink);
+			if (role != null) {
+				self.color(ink, self.scheme.of(role, ThemeMode.Light), self.scheme.of(role, ThemeMode.Dark), self.scheme.of(role, ThemeMode.HighContrast));
+			}
+		}
+		// The standard has none for these two. They are the tones 40 and 80 of its yellow and its green.
+		self.color(Ink.Warning, Color.hex(0x8F4E06FF), Color.hex(0xFCBD00FF));
+		self.color(Ink.Success, Color.hex(0x006C35FF), Color.hex(0x80DA88FF));
+		self.corner(Corner.Small, SMALL);
+		self.corner(Corner.Medium, MEDIUM);
+		self.corner(Corner.Large, LARGE);
+	}
+
+	/// Android mixes colors by how they look, so nothing gets gray on the way.
+	public override ColorMixing mixing() {
+		return ColorMixing.Oklab;
+	}
+
+	/// The color of `role` where `part` is.
+	public Color role(Part part, ColorRole role) {
+		Scheme? own = part.palette as Scheme?;
+		return own != null ? own.of(role, part.mode) : self.scheme.of(role, part.mode);
+	}
+
+	public override Room room(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Button:
+				return self.buttonRoom(part);
+			case Piece.Field, Piece.SearchField:
+				return Room(56.0, 16.0, gap = 16.0, across = 8.0);
+			case Piece.Picker:
+				return Room(part.isTouched ? 56.0 : 40.0, 16.0);
+			case Piece.Checkbox:
+				return Room(18.0, 0.0, width = 18.0);
+			case Piece.Radio:
+				return Room(20.0, 0.0, width = 20.0);
+			case Piece.SwitchTrack:
+				return Room(32.0, 4.0, width = 52.0);
+			case Piece.SwitchThumb:
+				return Room(24.0, 0.0, width = 24.0);
+			case Piece.SliderTrack, Piece.SliderFill:
+				return Room(bySize(part.scale, 4.0, 16.0, 40.0, 56.0), 0.0, between = 6.0);
+			case Piece.SliderThumb:
+				return Room(bySize(part.scale, 22.0, 44.0, 52.0, 68.0), 0.0, width = 4.0);
+			case Piece.ProgressTrack, Piece.ProgressFill:
+				return part.isBusy ? Room(38.0, 0.0, width = 38.0) : Room(4.0, 0.0, between = 4.0);
+			case Piece.TrackEnd:
+				return Room(part.isMeter || !part.isProgress && part.scale == Scale.Small ? 0.0 : 4.0, 0.0);
+			case Piece.SegmentTrack:
+				return Room(40.0, 0.0, gap = 2.0);
+			case Piece.Segment:
+				return self.buttonRoom(part);
+			case Piece.Tab:
+				return Room(48.0, 16.0);
+			case Piece.TabMark:
+				return Room(3.0, 16.0);
+			case Piece.ScrollThumb:
+				return Room(24.0, 2.0, width = part.isHovered || part.isPressed ? 8.0 : 4.0);
+			case Piece.Menu:
+				return Room(0.0, 4.0, gap = 0.0, across = 4.0, width = 112.0, between = 2.0);
+			case Piece.MenuItem:
+				return Room(part.isTouched ? 48.0 : 44.0, 12.0, between = 4.0);
+			case Piece.Row:
+				return Room(part.isTouched || part.place == Place.Sidebar ? 56.0 : 48.0, 16.0, gap = part.place == Place.Sidebar ? 8.0 : 12.0, across = 8.0, between = part.place == Place.Sidebar ? 0.0 : 2.0);
+			case Piece.Header:
+				return Room(40.0, 16.0);
+			case Piece.Divider:
+				return Room(1.0, 0.0);
+			case Piece.Bar:
+				return Room(64.0, 8.0, gap = 4.0);
+			case Piece.Sidebar:
+				return Room(0.0, 12.0, gap = 4.0, across = 12.0, width = 220.0);
+			case Piece.Card, Piece.Popover:
+				return Room(0.0, 16.0, across = 16.0);
+			case Piece.Dialog:
+				return Room(0.0, 24.0, gap = 16.0, across = 24.0, width = 280.0);
+			case Piece.Tooltip:
+				return Room(24.0, 8.0, gap = 4.0, width = 40.0);
+			case Piece.Message:
+				return Room(48.0, 16.0, width = 344.0);
+			case Piece.Badge:
+				return Room(16.0, 4.0, width = 16.0);
+			case Piece.Selection, Piece.Caret:
+				return super.room(piece, part);
+			case Piece.Window, Piece.Shade, Piece.Focus, Piece.SegmentThumb:
+				return Room(0.0, 0.0);
+		}
+	}
+
+	/// 40 points high with a mouse and with a finger, for which the standard leaves room around the button. A pressed one in a group gets wider,
+	/// and what stands beside it gives that room. The tools of a bar and the answers of a dialog are no such group.
+	private Room buttonRoom(Part part) {
+		f64 height = bySize(part.scale, 32.0, 40.0, 56.0, 96.0);
+		f64 padding = bySize(part.scale, 12.0, 16.0, 24.0, 48.0);
+		f64 gap = bySize(part.scale, 4.0, 8.0, 8.0, 12.0);
+		bool isGroup = part.place == Place.Window || part.place == Place.Card || part.place == Place.Picture;
+		return Room(height, padding, gap, between = bySize(part.scale, 18.0, 12.0, 8.0, 8.0), pressedWider = isGroup ? PRESSED_WIDER : 0.0);
+	}
+
+	public override Look window(Part part) {
+		return self.on(part, ColorRole.Surface, ColorRole.OnSurface, 0.0);
+	}
+
+	/// Filled is the main one, tonal the plain one, and only words the quiet one. One that is on is squarer and has the colors of what is on.
+	public override Look button(Part part) {
+		Look look = Look();
+		switch (part.role) {
+			case Role.Main, Role.Send:
+				look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0);
+			case Role.Danger:
+				look = self.on(part, ColorRole.Error, ColorRole.OnError, 0.0);
+			case Role.Plain:
+				if (MountainView.isFloating(part)) {
+					return self.withTouch(self.on(part, ColorRole.PrimaryContainer, ColorRole.OnPrimaryContainer, LARGE), part);
+				}
+				look = part.isOn ? self.on(part, ColorRole.Secondary, ColorRole.OnSecondary, 0.0) : self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0);
+			case Role.Quiet:
+				bool isTool = part.place == Place.Bar || part.place == Place.Field || part.place == Place.List;
+				// On a picture nobody knows what is behind it, so it has a ground there.
+				look = part.isOn || part.isOpen || part.place == Place.Picture ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, isTool ? ColorRole.OnSurfaceVariant : ColorRole.Primary));
+		}
+		return self.withTouch(look.round(Corners.all(self.buttonCorner(part))), part);
+	}
+
+	/// Whether a button is the one for what a person does most in a sidebar, such as something new. That one is a square with round corners.
+	private static bool isFloating(Part part) {
+		return part.place == Place.Sidebar && part.scale == Scale.Large && part.role == Role.Plain;
+	}
+
+	/// Round at rest, tight under the finger, and between the two when it's on.
+	private f64 buttonCorner(Part part) {
+		if (part.isPressed) {
+			return bySize(part.scale, SMALL, SMALL, MEDIUM, LARGE);
+		}
+		return part.isOn || part.isOpen ? bySize(part.scale, MEDIUM, MEDIUM, LARGE, EXTRA_LARGE) : self.half(part);
+	}
+
+	/// The newer field: filled, with the same corners all around and no line below. Only the caret says that it has the keys.
+	public override Look field(Part part) {
+		Look look = part.isWrong ? self.on(part, ColorRole.ErrorContainer, ColorRole.OnErrorContainer, MEDIUM) : self.on(part, MountainView.groundOn(part), ColorRole.OnSurface, MEDIUM);
+		return self.usable(part.isHovered && !part.isFocused ? self.layered(look, part, HOVERED) : look, part);
+	}
+
+	public override Look searchField(Part part) {
+		Look look = self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, self.half(part));
+		look.icon = self.paint(part, ColorRole.OnSurfaceVariant);
+		return self.usable(part.isHovered && !part.isFocused ? self.layered(look, part, HOVERED) : look, part);
+	}
+
+	/// A button that opens a menu.
+	public override Look picker(Part part) {
+		Part button = part;
+		button.role = Role.Plain;
+		return self.button(button);
+	}
+
+	public override Look checkbox(Part part) {
+		bool isFilled = part.isOn || part.isMixed;
+		ColorRole ground = part.isWrong ? ColorRole.Error : ColorRole.Primary;
+		Look look = isFilled ? self.on(part, ground, part.isWrong ? ColorRole.OnError : ColorRole.OnPrimary, 2.0) : Look.bare(self.paint(part, ColorRole.OnPrimary)).round(Corners.all(2.0));
+		Look edged = isFilled ? look : look.bordered(Edge(self.paint(part, part.isWrong ? ColorRole.Error : ColorRole.OnSurfaceVariant), 2.0));
+		return self.usable(self.halo(edged, part, isFilled ? ground : ColorRole.OnSurface, 11.0), part);
+	}
+
+	/// The dot in the ring has the color of the text.
+	public override Look radio(Part part) {
+		ColorRole color = part.isOn ? ColorRole.Primary : ColorRole.OnSurfaceVariant;
+		Look look = Look.bare(self.paint(part, color)).round(Corners.all(self.half(part))).bordered(Edge(self.paint(part, color), 2.0));
+		return self.usable(self.halo(look, part, part.isOn ? ColorRole.Primary : ColorRole.OnSurface, 10.0), part);
+	}
+
+	public override Look switchTrack(Part part) {
+		if (part.isOn) {
+			return self.usable(self.on(part, ColorRole.Primary, ColorRole.OnPrimary, self.half(part)), part);
+		}
+		return self.usable(self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.Outline, self.half(part)).bordered(Edge(self.paint(part, ColorRole.Outline), 2.0)), part);
+	}
+
+	/// 16 points large when it's off, 24 when it's on, and 28 under the finger. What lies on it is the check.
+	public override Look switchThumb(Part part) {
+		f64 size = part.isPressed ? 28.0 : part.isOn ? 24.0 : 16.0;
+		bool isActive = part.isHovered || part.isPressed;
+		ColorRole ground = part.isOn ? (isActive ? ColorRole.PrimaryContainer : ColorRole.OnPrimary) : isActive ? ColorRole.OnSurfaceVariant : ColorRole.Outline;
+		Look look = self.on(part, ground, part.isOn ? ColorRole.OnPrimaryContainer : ColorRole.SurfaceContainerHighest, ROUND).grown(size - part.width, size - part.height);
+		look.movesContent = false;
+		return self.usable(self.halo(look, part, part.isOn ? ColorRole.Primary : ColorRole.OnSurface, (40.0 - size) / 2.0), part);
+	}
+
+	/// The rest of the way. The thumb has a gap on both sides, where the ends are nearly square. A small slider is a thin line, for the time of
+	/// what is playing.
+	public override Look sliderTrack(Part part) {
+		f64 outer = bySize(part.scale, 2.0, SMALL, MEDIUM, LARGE);
+		ColorRole ground = part.scale == Scale.Small ? ColorRole.OutlineVariant : ColorRole.SecondaryContainer;
+		return self.usable(self.on(part, ground, ColorRole.OnSecondaryContainer, 0.0).round(Corners(2.0, outer, outer, 2.0)), part);
+	}
+
+	/// The dot says where the way ends. The thin line of a player and a level have none.
+	public override Look trackEnd(Part part) {
+		return self.usable(self.on(part, part.isProgress ? ColorRole.Primary : ColorRole.OnSecondaryContainer, ColorRole.OnPrimary, ROUND), part);
+	}
+
+	/// While something is playing, a small slider is on, and what is past swings as a wave. It gets flat under the finger.
+	public override Look sliderFill(Part part) {
+		f64 outer = bySize(part.scale, 2.0, SMALL, MEDIUM, LARGE);
+		Look look = self.on(part, MountainView.sliderRole(part), ColorRole.OnPrimary, 0.0).round(Corners(outer, 2.0, 2.0, outer));
+		if (part.scale == Scale.Small) {
+			look.wave = Wave(40.0, part.isOn && !part.isPressed ? 3.0 : 0.0, 1.0);
+		}
+		return self.usable(look, part);
+	}
+
+	private static ColorRole sliderRole(Part part) {
+		return part.scale == Scale.Small ? ColorRole.OnSurfaceVariant : ColorRole.Primary;
+	}
+
+	/// An upright handle, which gets thinner under the finger. That of a thin line gets higher too.
+	public override Look sliderThumb(Part part) {
+		Look look = self.on(part, MountainView.sliderRole(part), ColorRole.OnPrimary, ROUND);
+		return self.usable(part.isPressed || part.isFocused ? look.grown(-2.0, part.isPressed && part.scale == Scale.Small ? 10.0 : 0.0) : look, part);
+	}
+
+	public override Look progressTrack(Part part) {
+		if (part.isBusy) {
+			return Look.bare(self.paint(part, ColorRole.Primary));
+		}
+		return self.on(part, ColorRole.SecondaryContainer, ColorRole.Primary, ROUND);
+	}
+
+	/// What is done is a wave that gets flat at both ends of the way, and a level is flat.
+	public override Look progressFill(Part part) {
+		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND);
+		look.wave = Wave(40.0, !part.isMeter && part.value > 0.1 && part.value < 0.95 ? 3.0 : 0.0, 1.0);
+		return look;
+	}
+
+	/// While nobody knows how long it takes it's a small shape that turns, and becomes the next one with every beat.
+	public override Look busyProgress(Part part) {
+		Look look = self.on(part, ColorRole.Primary, ColorRole.OnPrimary, ROUND).shaped(self.waiting[part.beat % self.waiting.length]);
+		look.turn = f64(part.beat) * WAITING_TURN;
+		look.spin = WAITING_SPIN;
+		return look;
+	}
+
+	/// There's no box around the choices: they are a group of buttons that are nearly joined.
+	public override Look segmentTrack(Part part) {
+		return Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
+	}
+
+	/// The chosen one is round, and the others have small corners where they meet.
+	public override Look segment(Part part) {
+		Look look = part.isOn ? self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0) : self.on(part, MountainView.groundOn(part), ColorRole.OnSurfaceVariant, 0.0);
+		f64 round = self.half(part);
+		f64 inner = part.isPressed ? EXTRA_SMALL : part.isOn ? round : bySize(part.scale, EXTRA_SMALL, SMALL, SMALL, LARGE);
+		return self.withTouch(look.round(self.inRow(part, round, inner)), part);
+	}
+
+	public override Look tab(Part part) {
+		return self.withTouch(Look.bare(self.paint(part, part.isOn ? ColorRole.Primary : ColorRole.OnSurfaceVariant)), part);
+	}
+
+	/// A line as wide as the words of its tab, and round above.
+	public override Look tabMark(Part part) {
+		return self.usable(self.on(part, ColorRole.Primary, ColorRole.OnPrimary, 0.0).round(Corners(3.0, 3.0, 0.0, 0.0)), part);
+	}
+
+	public override Look scrollThumb(Part part) {
+		return self.on(part, ColorRole.Outline, ColorRole.OnSurface, ROUND);
+	}
+
+	/// Each section is a surface of its own. The corners where two of them meet are smaller.
+	public override Look menu(Part part) {
+		return self.on(part, ColorRole.SurfaceContainerLow, ColorRole.OnSurface, 0.0).round(self.inColumn(part, LARGE, SMALL)).shadowed(self.level2);
+	}
+
+	public override Look popover(Part part) {
+		return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, MEDIUM).shadowed(self.level2);
+	}
+
+	/// The outer ones follow the corners of the menu, and a chosen one has the third hue.
+	public override Look menuItem(Part part) {
+		Look look = part.isOn ? self.on(part, ColorRole.TertiaryContainer, ColorRole.OnTertiaryContainer, 0.0) : Look.bare(self.paint(part, part.role == Role.Danger ? ColorRole.Error : ColorRole.OnSurface)).withQuiet(self.paint(part, ColorRole.OnSurfaceVariant));
+		return self.withTouch(look.round(self.inColumn(part, MEDIUM, part.isOn ? MEDIUM : EXTRA_SMALL)), part);
+	}
+
+	/// Rows are tiles with small gaps. Their corners grow under the pointer, and more when they are pressed or chosen. Those of a form are a little
+	/// darker than the window that they stand on.
+	public override Look row(Part part) {
+		if (part.place == Place.Sidebar) {
+			Look item = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
+			return self.withTouch(item.round(Corners.all(self.half(part))), part);
+		}
+		Look look = part.isOn ? self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, 0.0) : self.on(part, part.place == Place.Card ? ColorRole.SurfaceContainer : ColorRole.SurfaceBright, ColorRole.OnSurface, 0.0);
+		bool isTight = !(part.isOn || part.isPressed || part.isFocused || part.isTarget);
+		return self.withTouch(look.round(self.inColumn(part, LARGE, isTight ? (part.isHovered ? MEDIUM : EXTRA_SMALL) : LARGE)), part);
+	}
+
+	public override Look header(Part part) {
+		return Look.bare(self.paint(part, ColorRole.OnSurfaceVariant));
+	}
+
+	public override Look divider(Part part) {
+		return self.on(part, ColorRole.OutlineVariant, ColorRole.OnSurface, 0.0);
+	}
+
+	/// At the edge of a window it's a part of that window, and gets darker when the content below it scrolls. On a card or a picture it floats.
+	public override Look bar(Part part) {
+		if (part.place == Place.Card || part.place == Place.Picture) {
+			return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, self.half(part)).shadowed(self.level3);
+		}
+		return self.on(part, part.isScrolled ? ColorRole.SurfaceContainer : ColorRole.Surface, ColorRole.OnSurfaceVariant, 0.0);
+	}
+
+	public override Look sidebar(Part part) {
+		return self.on(part, ColorRole.SurfaceContainer, ColorRole.OnSurfaceVariant, 0.0);
+	}
+
+	/// A large card is one that a page is made of, such as a player.
+	public override Look card(Part part) {
+		return self.on(part, ColorRole.SurfaceContainerHighest, ColorRole.OnSurface, part.scale == Scale.Large ? EXTRA_LARGE : MEDIUM);
+	}
+
+	public override Look dialog(Part part) {
+		return self.on(part, ColorRole.SurfaceContainerHigh, ColorRole.OnSurface, EXTRA_LARGE);
+	}
+
+	public override Look shade(Part part) {
+		return Look.on(Paint.flat(faded(self.role(part, ColorRole.Scrim), SHADE)), self.paint(part, ColorRole.OnSurface), 0.0);
+	}
+
+	public override Look tooltip(Part part) {
+		return self.on(part, ColorRole.InverseSurface, ColorRole.InverseOnSurface, EXTRA_SMALL);
+	}
+
+	/// The one thing that has stayed square.
+	public override Look message(Part part) {
+		return self.on(part, ColorRole.InverseSurface, ColorRole.InverseOnSurface, EXTRA_SMALL).shadowed(self.level3);
+	}
+
+	/// The standard has only the red one, which counts what is new. The others are for a word about a state.
+	public override Look badge(Part part) {
+		switch (part.meaning) {
+			case Meaning.None, Meaning.Failed:
+				return self.on(part, ColorRole.Error, ColorRole.OnError, ROUND);
+			case Meaning.Info:
+				return self.on(part, ColorRole.SecondaryContainer, ColorRole.OnSecondaryContainer, ROUND);
+			case Meaning.Done, Meaning.Warning:
+				Color ground = part.ink(part.meaning == Meaning.Done ? Ink.Success : Ink.Warning);
+				return Look.on(Paint.flat(ground), Paint.flat(mostReadableOn(ground)), ROUND);
+		}
+	}
+
+	/// What comes grows out of a smaller one.
+	public override Look arriving(Piece piece, Part part) {
+		switch (piece) {
+			case Piece.Menu, Piece.Popover, Piece.Dialog, Piece.Message, Piece.Tooltip:
+				return self.look(piece, part).faded(0.0, COMING);
+			default:
+				return super.arriving(piece, part);
+		}
+	}
+
+	private static bool isPartOfWindow(Piece piece) {
+		switch (piece) {
+			case Piece.Dialog, Piece.Shade, Piece.Message, Piece.Tab, Piece.TabMark, Piece.Bar, Piece.Sidebar:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// What a person touches is fast, and what is as large as a part of the window takes a little longer.
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		if (part.isBusy && piece == Piece.ProgressFill && change == Change.Form) {
+			return self.waitingForm;
+		}
+		bool isLarge = MountainView.isPartOfWindow(piece);
+		switch (change) {
+			case Change.Place:
+				// What a person drags stays under the finger.
+				return part.isPressed && (piece == Piece.SliderThumb || piece == Piece.SliderFill) ? Move.none() : isLarge ? self.largeForm : self.fastForm;
+			case Change.Form, Change.Room, Change.Arrive, Change.Leave:
+				return isLarge ? self.largeForm : self.fastForm;
+			case Change.Color, Change.Text, Change.Depth, Change.Focus, Change.FadeIn, Change.FadeOut:
+				return isLarge ? self.largeColor : self.fastColor;
+		}
+	}
+
+	/// The sizes, lines and weights of the standard, with the tracking that the maker's own pictures show. Letters are never drawn for a size
+	/// below 18, which is why the small ones are so close to each other.
+	public override TextStyle text(Piece piece, Font role, TextUse use, Part part) {
+		if (use == TextUse.Code) {
+			return TextStyle(self.mono, 14.0, 20.0, 400.0, hasEqualDigits = true);
+		}
+		if (piece == Piece.Badge) {
+			return TextStyle(self.flex, 11.0, 16.0, 500.0, 0.0091, cut = 18.0);
+		}
+		if (piece == Piece.Tooltip) {
+			return TextStyle(self.flex, 12.0, 16.0, 400.0, 0.0058, cut = 18.0);
+		}
+		if (part.scale == Scale.Huge && MountainView.isControl(piece)) {
+			return TextStyle(self.flex, 24.0, 32.0, 500.0);
+		}
+		if (role == Font.Body && MountainView.isControl(piece)) {
+			return part.scale == Scale.Large ? TextStyle(self.flex, 16.0, 24.0, 500.0, 0.0044, cut = 18.0) : TextStyle(self.flex, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
+		}
+		switch (role) {
+			case Font.Caption:
+				return TextStyle(self.flex, 12.0, 16.0, 500.0, 0.0083, cut = 18.0);
+			case Font.Body:
+				bool isLarge = use == TextUse.Reading || piece == Piece.Field || piece == Piece.SearchField || piece == Piece.Row && part.place != Place.Sidebar;
+				return isLarge ? TextStyle(self.flex, 16.0, 24.0, 400.0, 0.005, cut = 18.0) : TextStyle(self.flex, 14.0, 20.0, 400.0, 0.005, cut = 18.0);
+			case Font.Subheadline:
+				return TextStyle(self.flex, 14.0, 20.0, 500.0, 0.0071, cut = 18.0);
+			case Font.Headline:
+				return TextStyle(self.flex, 16.0, 24.0, 500.0, 0.0044, cut = 18.0);
+			case Font.Title:
+				return TextStyle(self.flex, 24.0, 32.0, 400.0);
+			case Font.LargeTitle:
+				return TextStyle(self.flex, 32.0, 40.0, 500.0);
+		}
+	}
+
+	/// Whether the words of `piece` are the name of something to act on, which are a little stronger.
+	private static bool isControl(Piece piece) {
+		switch (piece) {
+			case Piece.Button, Piece.Picker, Piece.Segment, Piece.Tab, Piece.MenuItem, Piece.Header:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// Outlined at rest, and filled when what it's on is on.
+	public override Glyph glyph(Piece piece, IconKind icon, Part part) {
+		bool isFilled = part.isOn || icon == IconKind.Play || icon == IconKind.Pause || icon == IconKind.Stop;
+		bool isSmall = piece == Piece.MenuItem || piece == Piece.Picker || part.scale == Scale.Small || piece == Piece.Button && part.place != Place.Bar && part.scale == Scale.Regular;
+		f64 size = piece == Piece.SwitchThumb ? 16.0 : part.scale == Scale.Huge ? 32.0 : isSmall ? 20.0 : 24.0;
+		return Glyph(icon, size, isFilled ? GlyphForm.Filled : GlyphForm.Outline, 2.0);
+	}
+
+	/// Half of the shorter side, which makes round ends. It's a number and not `ROUND`, so that a corner that gets tighter does so at once.
+	private f64 half(Part part) {
+		return Math.min(part.height, part.width > 0.0 ? part.width : part.height) / 2.0;
+	}
+
+	/// `outer` where a row of parts begins and ends, and `inner` where two of them meet.
+	private Corners inRow(Part part, f64 outer, f64 inner) {
+		f64 start = part.isFirst ? outer : inner;
+		f64 end = part.isLast ? outer : inner;
+		return Corners(start, end, end, start);
+	}
+
+	private Corners inColumn(Part part, f64 outer, f64 inner) {
+		f64 top = part.isFirst ? outer : inner;
+		f64 bottom = part.isLast ? outer : inner;
+		return Corners(top, top, bottom, bottom);
+	}
+
+	/// The ground of something quiet, which has to differ from what it stands on.
+	private static ColorRole groundOn(Part part) {
+		bool isRaised = part.place == Place.Bar || part.place == Place.Sidebar || part.place == Place.Dialog || part.place == Place.Popover;
+		return isRaised ? ColorRole.SurfaceContainerHighest : ColorRole.SurfaceContainer;
+	}
+
+	private Paint paint(Part part, ColorRole role) {
+		return Paint.flat(self.role(part, role));
+	}
+
+	private Look on(Part part, ColorRole ground, ColorRole text, f64 corner) {
+		Look look = Look.on(self.paint(part, ground), self.paint(part, text), corner);
+		// On a color of its own all words have the same one.
+		return text == ColorRole.OnSurface ? look.withQuiet(self.paint(part, ColorRole.OnSurfaceVariant)) : look;
+	}
+
+	/// `look` with what the pointer, the finger and the keys add: a layer in the color of what is on it, and a ring.
+	private Look withTouch(Look look, Part part) {
+		f64 strength = part.isTarget ? DRAGGED : part.isPressed ? PRESSED : part.isHovered ? HOVERED : 0.0;
+		return self.usable(self.ringed(strength > 0.0 ? self.layered(look, part, strength) : look, part), part);
+	}
+
+	/// `look` under a layer of its text's color. The standard has the same strength everywhere, with which some of its own texts have less than
+	/// the contrast that it asks for. There the layer is as strong as they allow. That of a pressed part begins where the pointer is.
+	private Look layered(Look look, Part part, f64 strength) {
+		Color layer = look.text.from;
+		Color quiet = look.quiet.from || layer;
+		Color ground = look.ground.from || self.role(part, MountainView.behind(part));
+		f64 least = part.isHighContrast ? 7.0 : 4.5;
+		// The layer brings the ground closer to the texts, so the weaker of the two decides, and only the ground is new in each step.
+		f64 light = layer.luminance;
+		f64 quietLight = quiet == layer ? light : quiet.luminance;
+		f64 left = strength;
+		while (left > LEAST_LAYER) {
+			f64 behind = faded(layer, left).over(ground).luminance;
+			if (contrastOf(light, behind) >= least && contrastOf(quietLight, behind) >= least) {
+				break;
+			}
+			left -= 0.01;
+		}
+		if (!part.isPressed || part.isTarget) {
+			return look.tint(layer, left);
+		}
+		return look.spreading(faded(layer, left), faded(layer, part.isHovered ? Math.min(left, HOVERED) : 0.0), Math.sqrt(part.width * part.width + part.height * part.height), self.ripple);
+	}
+
+	/// What a part without a ground stands on.
+	private static ColorRole behind(Part part) {
+		switch (part.place) {
+			case Place.Window, Place.List, Place.Picture:
+				return ColorRole.Surface;
+			case Place.Bar, Place.Sidebar, Place.Popover:
+				return ColorRole.SurfaceContainer;
+			case Place.Dialog:
+				return ColorRole.SurfaceContainerHigh;
+			case Place.Card, Place.Field:
+				return ColorRole.SurfaceContainerHighest;
+		}
+	}
+
+	/// The round layer around something small, which is `wider` than it on each side. Nobody has to read anything on it.
+	private Look halo(Look look, Part part, ColorRole color, f64 wider) {
+		f64 strength = part.isPressed ? PRESSED : part.isHovered ? HOVERED : 0.0;
+		Look next = strength > 0.0 ? look.lined(Edge(Paint.flat(faded(self.role(part, color), strength)), wider, EdgeSide.Outside)) : look;
+		return self.ringed(next, part);
+	}
+
+	private Look ringed(Look look, Part part) {
+		return part.isFocused ? look.focused(Edge(self.paint(part, ColorRole.Secondary), 3.0, EdgeSide.Outside, 2.0)) : look;
+	}
+
+	/// A disabled control is a shade of the text's color, whatever it was.
+	private Look usable(Look look, Part part) {
+		if (part.isEnabled || part.isHighContrast) {
+			return look;
+		}
+		Color text = self.role(part, ColorRole.OnSurface);
+		Look next = look;
+		next.over = null;
+		next.depth = null;
+		next.text = Paint.flat(faded(text, DISABLED_CONTENT));
+		next.icon = null;
+		next.quiet = null;
+		if (look.ground != null) {
+			next.ground = Paint.flat(faded(text, DISABLED_GROUND));
+		}
+		Edge? edge = look.edge;
+		if (edge != null) {
+			next.edge = Edge(next.text, edge.width, edge.side, edge.gap, edge.span, edge.inset);
+		}
+		return next;
+	}
+}
+
+/// The contrast between two colors of these luminances, as `Color.contrast` has it.
+@inline @noThrow f64 contrastOf(f64 one, f64 other) {
+	return (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
+}
+
+/// One of four numbers for the size of a control.
+f64 bySize(Scale scale, f64 small, f64 regular, f64 large, f64 huge) {
+	switch (scale) {
+		case Scale.Small:
+			return small;
+		case Scale.Regular:
+			return regular;
+		case Scale.Large:
+			return large;
+		case Scale.Huge:
+			return huge;
+	}
+}
+
+/// An ellipse that is 0.64 of its length wide, and that rises to the right.
+Shape slantedOval() {
+	Vector<f64> distances = Vector<f64>(360);
+	f64 widest = Math.sqrt((1.0 + 0.64 * 0.64) / 2.0);
+	for (i64 i = 0; i < 360; i += 1) {
+		f64 angle = f64(i + 45) * Math.pi() / 180.0;
+		distances.push(0.64 / (widest * Math.hypot(0.64 * Math.cos(angle), Math.sin(angle))));
+	}
+	return Shape(distances);
+}

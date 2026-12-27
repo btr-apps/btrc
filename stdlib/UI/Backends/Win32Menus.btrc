@@ -29,6 +29,7 @@ const u32 MIIM_ALL = 0x0001 | 0x0002 | 0x0004 | 0x0020 | 0x0040 | 0x0100;
 const u32 MIM_BACKGROUND = 0x0002;
 const u32 MIM_APPLYTOSUBMENUS = 0x80000000;
 const u32 MF_BYPOSITION = 0x0400;
+const u32 TPM_VERTICAL = 0x0040;
 const u32 TPM_RIGHTBUTTON = 0x0002;
 const u32 TPM_RETURNCMD = 0x0100;
 /// The sizes of a menu of Windows 11 for a mouse, in points.
@@ -156,21 +157,24 @@ class Win32Menus {
 		self.canvas = canvas;
 	}
 
-	/// Opens `menu` with its corner at a pixel of the screen, and runs what the person chooses. It returns when the menu is closed. Until
-	/// then Windows handles the messages of the app, so its pictures go on.
-	void open(Win32MenuPeer menu, HWND window, i32 x, i32 y, Win32Palette colors, f64 scale) {
+	/// Opens `menu` below `beside`, a place in pixels of the screen that it doesn't cover, and runs what the person chooses. It returns when the
+	/// menu is closed. Until then Windows handles the messages of the app, so its pictures go on. False if nothing is in the menu.
+	bool open(Win32MenuPeer menu, HWND window, RECT beside, Win32Palette colors, f64 scale) {
 		Win32OpenMenu shown = self.add(CreatePopupMenu(), colors, scale);
 		i64 number = 0;
 		try {
 			shown.fill(shown.native, menu, false);
 			if (shown.rows.isEmpty) {
-				return;
+				return false;
 			}
-			number = i64(TrackPopupMenuEx(shown.native, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, window));
+			TPMPARAMS around = TPMPARAMS();
+			around.rcExclude = beside;
+			number = i64(TrackPopupMenuEx(shown.native, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_VERTICAL, beside.left, beside.bottom, window, around));
 		} finally {
 			self.close(shown);
 		}
 		shown.choose(number);
+		return true;
 	}
 
 	/// Makes `menu` the bar of `window`.

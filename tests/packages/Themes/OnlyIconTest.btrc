@@ -1,0 +1,29 @@
+//! A button with only an icon needs less contrast than one with words, and no text gets that lower limit.
+
+import Library.Image.Color;
+import Library.Testing.{Expect, Test};
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{DrawnTheme, Legibility, Look, Paint, Part};
+
+/// White on a clay to which it has a contrast of 4.0.
+class Clay extends DrawnTheme {
+	public Clay() {
+		super();
+	}
+
+	public override Look button(Part part) {
+		return Look.on(Paint.flat(Color.hex(0xC6613FFF)), Paint.flat(Color.white), 8.0);
+	}
+}
+
+@test void whiteOnClayIsEnoughForAnIconAndNotForWords() {
+	i64 withWords = 0;
+	for fault in Legibility(Clay()).faults {
+		if (fault.piece == Piece.Button) {
+			Expect.isTrue(!fault.part.hasOnlyIcon, fault.toString());
+			Expect.equal(fault.least, 4.5);
+			withWords += 1;
+		}
+	}
+	Expect.isTrue(withWords > 0, "words in white on this clay weren't found");
+}

@@ -1,0 +1,79 @@
+//! DrawnScreens: how a theme that draws its controls gets into the windows of an app, and what these windows share.
+
+import Library.GPU.{Device, NativeDevice};
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.Drawn.{DrawnBackend, DrawnScreen};
+import Library.UI.Painter.DrawList;
+import Library.UI.Themes.{DrawnTheme, TextSetter};
+
+/// The GPU, the fonts and the screens of all windows. The app's `UIDrawers` have it, and a window knows its screen only with `@weak`: a window can
+/// close in a handler, which may not wait for the GPU.
+class DrawnScreens implements IUIDrawer {
+	private const GPUDevice device = openNativeDevice();
+	const TextSetter letters = TextSetter();
+	private const Vector<DrawnScreen> all = [];
+	/// Whether there are screens whose window has closed.
+	private bool hasEnded = false;
+
+	DrawnScreens() {}
+
+	/// The screens of an app, which has made them for its first window.
+	static DrawnScreens of(UIDrawers drawers) {
+		IUIDrawer? found = drawers.find((each) => (each as DrawnScreens?) != null);
+		DrawnScreens? known = found != null ? found as DrawnScreens? : null;
+		if (known != null) {
+			return known;
+		}
+		DrawnScreens made = DrawnScreens();
+		drawers.add(made);
+		return made;
+	}
+
+	/// Shows the list of `window` in `view`, which is `width` by `height` pixels large, until `end`.
+	DrawnScreen open(DrawnBackend window, IUIDrawnView view, DrawList list, i32 width, i32 height) {
+		self.letEndedGo();
+		DrawnScreen screen = DrawnScreen.open(view, self.device, list, width, height);
+		screen.window = window;
+		self.all.push(screen);
+		return screen;
+	}
+
+	/// Hears that the window of `screen` has closed. What it has on the GPU goes in the next frame of another window, or when one opens.
+	void end(DrawnScreen screen) {
+		screen.isEnded = true;
+		self.hasEnded = true;
+		for each in self.all {
+			if (!each.isEnded) {
+				each.window?.askForFrame();
+				return;
+			}
+		}
+	}
+
+	/// Lets go of the screens whose windows have closed. No handler calls it.
+	void letEndedGo() {
+		if (!self.hasEnded) {
+			return;
+		}
+		self.hasEnded = false;
+		for (i64 i = self.all.length - 1; i >= 0; i -= 1) {
+			if (self.all[i].isEnded) {
+				self.all.removeAt(i);
+			}
+		}
+	}
+}
+
+/// `opened` with the controls of `theme` in place of the system's.
+public OpenedWindow drawnWindowIn(OpenedWindow opened, DrawnTheme theme, UIDrawers drawers) {
+	IUIDrawnWindow? window = opened.drawn;
+	if (window == null) {
+		throw StateError("this system can't show a theme that draws its own controls yet: leave the theme out here, or give UI.run a Theme, which keeps the system's controls");
+	}
+	DrawnScreens screens = DrawnScreens.of(drawers);
+	// The fonts are read while the window is made.
+	screens.letters.prepare(theme, opened.theme);
+	DrawnBackend backend = DrawnBackend(theme, opened.size.width, opened.size.height, opened.scale, opened.theme, opened.backend.person, screens.letters, opened.backend);
+	backend.useWindow(window, screens);
+	return OpenedWindow(backend, opened.size, opened.refreshHz, opened.scale, opened.theme, backend);
+}
