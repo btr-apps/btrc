@@ -245,7 +245,8 @@ void withScene(GPUDevice device, Function<void(Scene)> body) {
 
 @test void theGPUDrawsTheSame() {
 	// Only until Metal's code for a vertex function without a `ReadBuffer` has `btrc_qlast`. Then it needs a GPU alone.
-	Test.needs(TestNeed.GPU, TestNeed.Linux);
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
 	onBoth((gpu, cpu) => {
 		withScene(gpu, (own) => {
 			withScene(cpu, (right) => {
