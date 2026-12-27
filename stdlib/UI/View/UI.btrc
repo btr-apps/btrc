@@ -508,7 +508,7 @@ public class UI {
 		Computed<StateList<Command>> found = Computed(() => {
 			string wanted = typed.value.toLowerASCII();
 			// A command is found by what it's called now and by the label that it always has.
-			return StateList<Command>(isOpen.value ? commands.all().filter((command) => [commands.labelOf(command.name), command.label, command.name, command.description].any((text) => text.toLowerASCII().contains(wanted))) : []);
+			return StateList<Command>(isOpen.value ? commands.all().filter((command) => f"{commands.labelOf(command.name)}\n{command.label}\n{command.name}\n{command.description}".toLowerASCII().contains(wanted)) : []);
 		});
 		View field = UI.searchField(typed, "Type a command").with((host, node) => {
 			host.bind(node, (live) => {
