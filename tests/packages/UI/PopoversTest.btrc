@@ -1,6 +1,6 @@
 //! What a press beside a popover does: it closes the popover, keeps what was changed in it, and does what it does otherwise.
 
-import Library.Commands.{Command, Commands};
+import Library.Commands.{Command, Commands, Field};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Geometry.{Point, Rect};
@@ -37,29 +37,33 @@ Point beside() {
 
 /// A page with an opener, another button and a switch, and a popover with a field and a second one that opens from it.
 class Page {
-	public const UISession session = UISession.headless(800, 600, 120.0);
+	public const UISession session;
 	public const State<bool> isOpen = State(false);
 	public const State<bool> isSecond = State(false);
 	public const State<bool> isAsking = State(false);
 	public const State<bool> isLoud = State(false);
-	public const State<string> name = State("song");
+	public const Text name;
 	public i64 others = 0;
 
 	public Page() {
-		Commands commands = self.session.commands;
+		UISession session = UISession.headless(800, 600, 120.0);
+		Commands commands = session.commands;
+		self.session = session;
+		self.name = commands.text("name", "Name", "song");
+		State<bool> isOpen = self.isOpen;
+		State<bool> isSecond = self.isSecond;
 		Command other = commands.action("other", "Other", () => {
 			@weak(self)?.count();
 		});
 		Command more = commands.action("more", "More", () => {
-			self.isSecond.value = true;
+			isSecond.value = true;
 		});
 		Command details = commands.action("details", "Details", () => {
-			self.isOpen.value = !self.isOpen.value;
+			isOpen.value = !isOpen.value;
 		});
-		State<bool> isOpen = self.isOpen;
 		View page = UI.column([UI.button(details).id("opener"), UI.button(other).id("other"), UI.toggle(isOpen).id("switch"), UI.toggle(self.isLoud).id("loud")]).align(LayoutAlign.Start);
 		View first = UI.popover(UI.column([UI.textField(self.name).id("name"), UI.button(more).id("more")]), isOpen).size(300.0, 200.0).align(LayoutAlign.Center);
-		View second = UI.popover(UI.label("Second").id("second"), self.isSecond).size(100.0, 50.0).align(LayoutAlign.End);
+		View second = UI.popover(UI.label("Second").id("second"), isSecond).size(100.0, 50.0).align(LayoutAlign.End);
 		View question = UI.dialog(UI.label("Sure?"), self.isAsking);
 		UI.window("Song", 800, 600).body(UI.layers([page, first, second, question])).mount(self.session.host);
 		self.session.sync();
@@ -188,7 +192,7 @@ class Page {
 		page.isAsking.value = true;
 		session.sync();
 		drag(session, beside(), beside());
-		page.name.value = f"{page.name.value} {page.isAsking.value}";
+		page.name.set(f"{page.name.value} {page.isAsking.value}");
 		page.say("beside a dialog");
 	} finally {
 		session.close();

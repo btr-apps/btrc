@@ -1,0 +1,98 @@
+# Mistakes in a manifest, which the compiler compares with spec/manifest.toml. A comment beside each one has its error.
+[package]
+name = "ManifestErrors"
+stdlib = ["Library.Core"]
+
+[needs] # 1: error E0144: 'needs' isn't one of its tables, which are package, app, web, dependencies, platform, native
+zlib = "1"
+
+[[native.pkg-config]] # 1: error E0144: 'native.pkg-config' isn't one of its tables, which are libraries, bindings
+zlib = "1"
+
+[[native.sources]] # 1: error E0144: 'native.sources' isn't one of its tables, which are libraries, bindings
+zlib = "1"
+
+[native.binding] # 1: error E0144: 'native.binding' isn't one of its tables, which are libraries, bindings
+zlib = "1"
+
+[native.library] # 1: error E0144: 'native.library' isn't one of its tables, which are libraries, bindings
+zlib = "1"
+
+[dependencies]
+zlib = "1" # 1: error E0144: 'dependencies.zlib' has to be a table
+
+[[platform.modules]]
+module = "../../Out" # 1: error E0144: '../../Out' in 'platform.modules.module' isn't the name of a module
+os = ["linux"]
+
+[[native.bindings]]
+module = "ManifestErrors.NoList"
+symbols = "everywhere" # 1: error E0144: 'native.bindings.symbols' has to be a list
+
+[[native.bindings]]
+module = "ManifestErrors.NumberForText"
+symbols = [3] # 1: error E0144: 'native.bindings.symbols' has to be a text
+
+[[native.bindings]]
+module = "ManifestErrors.UnknownSystem"
+os = ["beos"] # 1: error E0144: 'beos' in 'native.bindings.os' isn't one of macos, linux, windows, ios, ipados, android, web
+symbols = []
+
+[[native.bindings]]
+module = "ManifestErrors.NoName"
+symbols = []
+[[native.bindings.callbacks]] # 1: error E0144: 'native.bindings.callbacks' has no 'name'
+mode = "c"
+
+[[native.bindings]]
+module = "ManifestErrors.NameOfTwoWords"
+symbols = []
+[[native.bindings.callbacks]]
+name = "a point" # 1: error E0144: 'a point' in 'native.bindings.callbacks.name' isn't a name
+
+[[native.bindings]]
+module = "ManifestErrors.NumberForTrue"
+symbols = []
+[[native.bindings.callbacks]]
+realtime = 1 # 1: error E0144: 'native.bindings.callbacks.realtime' has to be true or false
+name = "Point"
+
+[[native.bindings]]
+module = "ManifestErrors.UnknownStatus"
+symbols = []
+[native.bindings.overrides.everywhere]
+status = "maybe" # 1: error E0144: 'maybe' in 'native.bindings.overrides.everywhere.status' isn't one of none, errno, nonZero, negative, winBool, nullErrno, jniException, wsa, nullWin, invalidWin, invalidErrno, endErrno
+
+# `on` can only have a system that the entry is for, and nothing that has to be the same on all of them.
+[[native.bindings]]
+module = "ManifestErrors.OnAnotherSystem"
+os = ["macos"]
+symbols = []
+[native.bindings.on.windows] # 1: error E0144: 'native.bindings.on.windows' isn't one of its keys, which are macos
+symbols = ["everywhere"]
+
+[[native.bindings]]
+module = "ManifestErrors.OnUnknownSystem"
+symbols = []
+[native.bindings.on.beos] # 1: error E0144: 'native.bindings.on.beos' isn't one of its keys, which are macos, linux, windows, ios, ipados, android, web
+symbols = ["everywhere"]
+
+[[native.bindings]]
+module = "ManifestErrors.OtherModuleOnOneSystem"
+symbols = ["everywhere"]
+[native.bindings.on.linux]
+module = "ManifestErrors.Other" # 1: error E0144: 'native.bindings.on.linux.module' isn't one of its keys, which are thread, conventions, conventions-file, sdk-header, header, declarations, include-dirs, jar, sdk-jar, idl, symbols, infallible, error-text, errors, resources, overrides, fields, handle-arrays, callbacks, delegates, com-sinks, tables
+
+[[native.bindings]]
+module = "ManifestErrors.UnknownKeyOnOneSystem"
+symbols = []
+[native.bindings.on.linux]
+symbol = [] # 1: error E0144: 'native.bindings.on.linux.symbol' isn't one of its keys, which are thread, conventions, conventions-file, sdk-header, header, declarations, include-dirs, jar, sdk-jar, idl, symbols, infallible, error-text, errors, resources, overrides, fields, handle-arrays, callbacks, delegates, com-sinks, tables
+
+[[native.bindings]]
+module = "ManifestErrors.Resources"
+symbols = []
+[native.bindings.resources]
+Closes = { close = "lib_close" } # 1: error E0144: 'native.bindings.resources.Closes.close' isn't one of its keys, which are module, types, prefixes, ownership, retain, release, closes, nullable, send, memory, methods
+TextForList = { types = "lib_db" } # 1: error E0144: 'native.bindings.resources.TextForList.types' has to be a list
+Shared = { types = ["lib_db"], ownership = "shared" } # 1: error E0144: 'shared' in 'native.bindings.resources.Shared.ownership' isn't one of unique, counted, borrowed

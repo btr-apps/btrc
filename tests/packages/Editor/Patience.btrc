@@ -1,0 +1,62 @@
+//! Patience: how long a test waits for a server.
+
+import EngineClient.EngineClient;
+import Library.Core.Time.Clock;
+import Library.System.{Directory, Env, File, Path};
+import Library.Testing.Expect;
+
+const i64 PATIENCE_SECONDS = 300;
+
+/// The folder of the store that the engine of these tests uses: its command names it, or it's the usual one.
+string storeFolder() {
+	Vector<string> words = builderCommand([]);
+	i64 at = words.indexOf("--store");
+	for word in words {
+		if (word.startsWith("--store=")) {
+			return word.sliceFrom("--store=".length);
+		}
+	}
+	return at >= 0 && at + 1 < words.length ? words[at + 1] : Path.join(Env.getOr("HOME", ""), ".cache/btrc/store");
+}
+
+/// A limit for what a test waits for. It counts only the time in which nothing is built: where much else runs, a build that takes a
+/// minute can take an hour.
+public class Patience {
+	private const Vector<string> folders;
+	private i64 end;
+
+	/// `folders` are those that a build writes into beside the store.
+	public Patience(Vector<string> folders = []) {
+		Vector<string> all = [storeFolder()];
+		all.extend(folders);
+		self.folders = all;
+		self.end = Clock.unixSeconds() + PATIENCE_SECONDS;
+	}
+
+	/// When the last file came into one of the folders, in seconds since 1970.
+	private i64 lastFile() {
+		i64 last = 0;
+		for folder in self.folders {
+			if (!File.exists(folder)) {
+				continue;
+			}
+			for each in Directory.walk(folder, skipUnreadable = true) {
+				try {
+					last = Math.max(last, File.info(each.path).modifiedSec);
+				} catch (PlatformError gone) {} // a build has taken it away
+			}
+		}
+		return last;
+	}
+
+	/// Fails when nothing has been built for some minutes. `waitsFor` says what the test waits for.
+	public void check(string waitsFor) {
+		if (Clock.unixSeconds() < self.end) {
+			return;
+		}
+		self.end = self.lastFile() + PATIENCE_SECONDS;
+		if (Clock.unixSeconds() >= self.end) {
+			Expect.fail(f"nothing was built for {PATIENCE_SECONDS} seconds, and the test still waits for {waitsFor}");
+		}
+	}
+}

@@ -15,7 +15,8 @@ from pathlib import Path
 from unittest import mock
 
 import real_headers
-from btrc import conventions, loader, templates
+import linux_programs
+from btrc import cli, conventions, loader, templates
 from btrc.build import build
 from manifests import manifest, tables
 
@@ -132,6 +133,36 @@ class Libraries(unittest.TestCase):
             self.prints(result, printed)
             self.assertEqual([Path(path).name for path in result.outputs], outputs)
             self.assertEqual((Path(result.executable).parent / SHARED).exists(), bool(outputs))
+
+    def test_a_packed_app_has_it_and_runs_in_any_folder(self):
+        shutil.copy(self.library(SHARED, NAMED), self.package / "native")
+        tables(self.package, f'[app]\nname = "My Shapes"\nidentifier = "org.example.shapes"\n\n{BINDING}file = "native/{SHARED}"\n')
+        out, moved = self.root / "out", self.root / "moved"
+        self.assertEqual(cli.main(["bundle", str(self.package), "--out", str(out), "--jobs", "1", "--store", str(self.root / "store")]), 0)
+        moved.mkdir()
+        if MAC:
+            shutil.move(out / "My Shapes.app", moved)
+            program = moved / "My Shapes.app/Contents/MacOS/Shapes"
+            start = [program]
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(program.with_name(SHARED))], check=True)
+        else:
+            subprocess.run(["tar", "-xzf", str(out / "My Shapes.tar.gz"), "-C", str(moved), "--strip-components=1"], check=True)
+            program = moved / "bin/Shapes"
+            # Another app's library with that name. The folder is the same for the programs of all apps.
+            (moved / "bin" / SHARED).write_bytes(b"of another app")
+            [built] = (self.package / "build/bin").rglob("Shapes")
+            built, packed = (linux_programs.read(each.read_bytes()) for each in (built, program))
+            self.assertRegex(packed.loader, "^/lib")
+            self.assertEqual(Path(packed.loader).name, Path(built.loader).name)
+            self.assertEqual({each.partition("/")[0] for each in packed.folders}, {"$ORIGIN"})
+            for file in (program, moved / "lib/Shapes" / SHARED):
+                self.assertNotIn("/nix/store", str(linux_programs.read(file.read_bytes())))
+            # NixOS has no loader where every other system has it, so this computer's own starts the program.
+            start = [built.loader, "--library-path", str(Path(built.loader).parent), str(program)]
+        shutil.rmtree(self.package)
+        shutil.rmtree(out)
+        done = subprocess.run(start, capture_output=True, text=True, timeout=30, cwd="/")
+        self.assertEqual((done.returncode, done.stderr, done.stdout), (0, "", "9 16 2\n"))
 
     @unittest.skipUnless(ZIG, "needs zig, as a C compiler for other systems")
     def test_zig_links_it_for_other_systems(self):
@@ -284,18 +315,20 @@ class Stdlib(unittest.TestCase):
     else when it runs, if it's there."""
 
     HAS = {"pthread", "dl", "m", "log", "objc"}
+    ANDROID = {"aaudio"}
     WINDOWS = set(("m kernel32 ws2_32 winhttp bcrypt crypt32 ole32 shell32 user32 gdi32 dwmapi d3d12 dxgi iphlpapi "
-                   "psapi hid setupapi winusb avrt uuid").split())
+                   "psapi hid setupapi winusb avrt uuid winmm uxtheme d2d1 dwrite advapi32 uiautomationcore oleaut32 "
+                   "shlwapi shcore api-ms-win-core-winrt-l1-1-0 api-ms-win-core-winrt-string-l1-1-0").split())
 
     def holds(self, target: str, flags: list[str], source: Path | None = None) -> None:
         for before, flag in zip(["", *flags], flags):
             with self.subTest(target=target, source=source, flag=flag):
                 if before == "-framework":
-                    self.assertTrue(not MAC or Path("/System/Library/Frameworks", f"{flag}.framework").exists())
+                    self.assertTrue(not MAC or target in ("ios", "ipados") or Path("/System/Library/Frameworks", f"{flag}.framework").exists())
                 elif flag.startswith("-l"):
-                    self.assertIn(flag[2:], self.WINDOWS if target == "windows" else self.HAS)
+                    self.assertIn(flag[2:], self.WINDOWS if target == "windows" else self.HAS | self.ANDROID if target == "android" else self.HAS)
                 else:
-                    self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|s|Wl,.*)$")
+                    self.assertRegex(flag, "^-(framework|shared|rdynamic|municode|s|Wl,.*|m(macosx|iphoneos)-version-min=.*)$")
 
     def test_it_links_only_what_the_system_has(self):
         language = loader.load(ROOT / "spec")
@@ -313,11 +346,10 @@ class Stdlib(unittest.TestCase):
             for library in data.get("native", {}).get("libraries", ()):
                 with self.subTest(str(path)):
                     for target, entry in [(None, library), *library.get("on", {}).items()]:
-                        self.assertLessEqual(entry.keys(), {"modules", "os", "on", "load", "system"})
-                        if "system" in entry:
-                            systems = [target] if target else library.get("os", [])
-                            self.assertEqual(systems, ["android"])
-                            self.assertEqual(entry["system"], "aaudio")
+                        self.assertLessEqual(entry.keys(), {"modules", "os", "on", "load", "system", "framework"})
+                        for system in [target] if target else library.get("os", []):
+                            named = [f"-l{entry['system']}"] if "system" in entry else ["-framework", entry["framework"]] if "framework" in entry else []
+                            self.holds(system, named, path)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,9 @@ class LiveRun {
 		self.package = package;
 		BlockingQueue<bool> saves = self.saves;
 		saves.push(true);
-		spawn(() => { LiveRun.follow(number, package, saves, arrivals); }).detach();
+		spawn(() => {
+			LiveRun.follow(number, package, saves, arrivals);
+		}).detach();
 	}
 
 	/// Looks at the files again, because one was saved.
@@ -67,7 +69,9 @@ class LiveRun {
 	private static i32? run(i64 number, string package, BlockingQueue<bool> saves, BlockingQueue<Arrival> arrivals) {
 		EngineClient engine = EngineClient(package);
 		try {
-			LiveSession session = LiveSession(engine, package, (event, facts) => { LiveRun.tell(number, arrivals, event, facts); }, pipes = true);
+			LiveSession session = LiveSession(engine, package, (event, facts) => {
+				LiveRun.tell(number, arrivals, event, facts);
+			}, pipes = true);
 			try {
 				i64 followed = 0;
 				while (!saves.isClosed) {
@@ -76,9 +80,12 @@ class LiveRun {
 						ChildPipe? output = session.output;
 						if (output != null && session.processId != followed) {
 							followed = session.processId;
-							spawn(() => { LiveRun.pass((room) => output.read(room), number, arrivals); }).detach();
+							spawn(() => {
+								LiveRun.pass((room) => output.read(room), number, arrivals);
+							}).detach();
 						}
 					}
+					session.look();
 					i32? code = session.exitCode();
 					if (code != null) {
 						return code;

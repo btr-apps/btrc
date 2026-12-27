@@ -1,0 +1,4 @@
+# A window without a screen for live reload: it says what it shows.
+[package]
+name = "LiveWindow"
+stdlib = ["Library.Core", "Library.UI"]

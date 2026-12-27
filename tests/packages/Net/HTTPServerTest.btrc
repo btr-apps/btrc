@@ -1,0 +1,480 @@
+//! What `HTTPServer` answers over HTTP/1.1, what it refuses, and how it ends.
+
+import Library.Core.Bytes.{Base64, Hex};
+import Library.Core.Concurrency.Task;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Crypto.{Legacy, SHA256};
+import Library.Net.{HTTPServer, SocketAddr, TCP};
+import Library.System.{Directory, File, Path};
+import Library.Testing.{Expect, Test};
+import NetTests.{MessagesInMemory, ServerOfTests, Wire};
+
+@test void everyRouteAnswersWithItsOwnFunction() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	string long = "x".repeat(5000);
+	for asked in [("/health", i64(200), "fine"), ("/hello/J%C3%BCrgen%20x", 200, "Hello, Jürgen x!"), ("/hello/a?b", 200, "Hello, a!"), ("/hello/", 404, ""), ("/hello/a/b", 404, ""), ("/rest/a/b%20c", 200, "a/b c"), ("/rest/a/b%2Fc", 404, ""), ("/query?q=a+b%26c", 200, "a b&c"), ("/query", 200, "none"), ("/nothing", 404, ""), ("/broken", 500, "Internal Server Error"), ("/teapot", 418, "short and stout"), (f"/hello/{long}", 200, f"Hello, {long}!"), ("/forgotten", 500, ""), ("/later/x", 200, "x"), ("http://localhost/health", 200, "fine"), ("/inner/name", 401, "who?")] {
+		var (target, status, text) = asked;
+		WireAnswer got = server.one(request(target));
+		Expect.equal(got.status, status, target);
+		if (!text.isEmpty) {
+			Expect.equal(got.text, text, target);
+		}
+	}
+	Expect.equal(server.one(request("/inner/name", headers = [("X-User", "ann")])).text, "ann");
+	server.stops(["error at /broken: a secret", "error at /forgotten: the app let go of an HTTPAnswer without an answer"]);
+}
+
+@test void aServerSaysWhichMethodsAPathHas() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	WireAnswer got = server.one(request("/health", "DELETE", body = "".toBytes()));
+	Expect.equal(got.status, 405);
+	Expect.equal(got.header("allow"), "GET, HEAD, OPTIONS");
+	Expect.equal(server.one(request("/files/x", "OPTIONS")).header("allow"), "GET, HEAD, PUT, OPTIONS");
+	Vector<WireAnswer> both = server.ask([request("/health", "HEAD"), request("/health")]);
+	Expect.equal(both[0].header("content-length"), "4");
+	Expect.equal(both[0].text, "");
+	Expect.equal(both[1].text, "fine");
+	server.stops([]);
+}
+
+@test(timeoutMs = 30000) void requestsThatMakeNoSenseAreRefused() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	string pieces = requestHead("/echo", "POST", [("Transfer-Encoding", "chunked")]);
+	Vector<(string, string)> many = [];
+	for (i64 i = 0; i < 200; i += 1) {
+		many.push((f"X{i}", "1"));
+	}
+	for sent in [("GET /health HTTP/1.1\r\n\r\n", i64(400)), ("GET /health HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\n\r\n", 400), ("GET /health HTTP/1.1\r\nHost: evil.example\r\n\r\n", 421), ("GET /health HTTP/1.1\r\nHost: example.org:80\r\n\r\n", 200), ("GET /health HTTP/1.1\r\nHost: EXAMPLE.org.\r\n\r\n", 200), ("GET /health HTTP/1.1\r\nHost: [::1]:5\r\n\r\n", 200), ("GET /health HTTP/1.0\r\n\r\n", 200), ("GET /health HTTP/2.0\r\nHost: localhost\r\n\r\n", 505), ("GET /health\r\n\r\n", 400), ("GET  /health HTTP/1.1\r\nHost: localhost\r\n\r\n", 400), ("GET /health#x HTTP/1.1\r\nHost: localhost\r\n\r\n", 400), ("GET health HTTP/1.1\r\nHost: localhost\r\n\r\n", 400), ("BREW /health HTTP/1.1\r\nHost: localhost\r\n\r\n", 501), ("CONNECT a:1 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501), (requestHead("/health", headers = [("X", "x".repeat(20000))]), 431), (requestHead("/health", headers = many), 431), ("GET /health HTTP/1.1\r\nHost: localhost\r\nX : 1\r\n\r\n", 400), ("GET /health HTTP/1.1\r\nHost: localhost\r\nX: 1\r\n 2\r\n\r\n", 400), ("GET /health HTTP/1.1\r\nHost: localhost\r\nX: 1\n2\r\n\r\n", 400), ("GET /health HTTP/1.1\r\nHost: localhost\r\nX: a\0b\r\n\r\n", 400), (requestHead("/echo", "POST", [("Transfer-Encoding", "chunked"), ("Content-Length", "5")]), 400), (requestHead("/echo", "POST", [("Content-Length", "3"), ("Content-Length", "3")]) + "abc", 400), (requestHead("/echo", "POST", [("Content-Length", "-1")]), 400), (requestHead("/echo", "POST", [("Content-Length", "+3")]), 400), (requestHead("/echo", "POST", [("Transfer-Encoding", "gzip")]), 501), (pieces + "3 \r\nabc\r\n0\r\n\r\n", 400), (pieces + "3\r\nabcd\r\n0\r\n\r\n", 400), (pieces + "ffffffffffffffff\r\n", 400), (requestHead("/echo", "POST", [("Content-Length", "99999999")]), 413), (requestHead("/health", headers = [("Expect", "cake")]), 200)] {
+		var (text, status) = sent;
+		refuses(server, text.toBytes(), status);
+	}
+	// The start of a TLS handshake, sent to a server without TLS.
+	refuses(server, Hex.decode("160301020001 0001fc0303 0d0a0d0a".replace(" ", "")), 400);
+	server.stops([]);
+}
+
+/// Sends something, expects this status, and after a mistake that leaves open where the next request begins also the end of the connection.
+void refuses(ServerOfTests server, MemoryRange<u8> sent, i64 status) {
+	string what = UTF8.decodeLossy(sent.sliceTo(Math.min(sent.length, 90)));
+	Wire wire = server.wire();
+	wire.send(sent);
+	Expect.equal(wire.answer().status, status, what);
+	Vector<i64> ending = [400, 431, 501, 505];
+	if (ending.contains(status)) {
+		Expect.isTrue(wire.ends(), f"the connection ends after {what}");
+	}
+}
+
+@test(timeoutMs = 60000) void aBodyArrivesWholeInOnePieceAndInMany() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	Vector<(string, string)> chunked = [("Transfer-Encoding", "chunked")];
+	for size in [i64(0), 1, 1500, 33000, 700000] {
+		MemoryRange<u8> body = anyBytes(size, u64(size) + 1);
+		for got in server.ask([request("/echo", "POST", body = body), joined([request("/echo", "POST", chunked), inPieces(body, 777)]), joined([request("/echo", "POST", chunked), inPieces(body, 100000)]), request("/echo", "POST", body = body)]) {
+			Expect.isTrue(got.body == body, f"{size} bytes come back");
+		}
+		string digest = Hex.encode(SHA256.hash(body));
+		for got in server.ask([request("/digest", "POST", body = body), joined([request("/digest", "POST", chunked), inPieces(body, 5000)])]) {
+			Expect.equal(got.text, digest, f"the digest of {size} bytes");
+		}
+	}
+	Wire wire = server.wire();
+	wire.send(request("/echo", "POST", [("Content-Length", "3"), ("Expect", "100-continue")]));
+	Expect.equal(string.fromBytes(wire.until("\r\n\r\n")), "HTTP/1.1 100 Continue");
+	wire.sendText("abc");
+	Expect.equal(wire.answer().text, "abc");
+	wire.close();
+	server.stops([]);
+}
+
+@test(timeoutMs = 30000) void requestsInARowAreAnsweredInTheirOrder() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	Vector<string> targets = ["/later/one", "/health", "/later/two"];
+	Vector<string> wanted = ["one", "fine", "two"];
+	for (i64 i = 0; i < 500; i += 1) {
+		targets.push("/hello/x");
+		wanted.push("Hello, x!");
+	}
+	targets.push("/health");
+	wanted.push("fine");
+	Expect.equalItems(server.ask(targets.map<const MemoryRange<u8>>((target) => request(target))).map((got) => got.text), wanted);
+	Wire slow = server.wire();
+	MemoryRange<u8> slowly = request("/hello/slow");
+	for (i64 at = 0; at < slowly.length; at += 1) {
+		slow.send(slowly.subrange(at, 1));
+	}
+	Expect.equal(slow.answer().text, "Hello, slow!");
+	slow.send(joined([request("/health", headers = [("Connection", "close")]), request("/health")]));
+	Expect.equal(slow.answer().header("connection"), "close");
+	Expect.isTrue(slow.ends(), "nothing comes after the answer that closes");
+	Wire old = server.wire();
+	old.sendText("GET /health HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /health HTTP/1.0\r\n\r\n");
+	Expect.equal(old.answer().header("connection"), "keep-alive");
+	Expect.equal(old.answer().header("connection"), "close");
+	Expect.isTrue(old.ends(), "HTTP/1.0 ends after one answer unless the client asks for more");
+	slow.close();
+	old.close();
+	server.stops([]);
+}
+
+/// Each thread counts its own allocations, so the server has to say how many it has made on the one that serves this connection.
+i64 allocationsFor(Wire wire) {
+	return numberIn(askedOften(wire, "/allocations", 1));
+}
+
+/// The answer that comes last if `target` is asked for so often, each time after the answer before.
+string askedOften(Wire wire, string target, i64 times) {
+	string text = "";
+	for (i64 i = 0; i < times; i += 1) {
+		wire.send(request(target));
+		text = wire.answer().text;
+	}
+	return text;
+}
+
+@test(timeoutMs = 30000) void aFixedAnswerAllocatesNothing() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	Wire wire = server.wire();
+	askedOften(wire, "/health", 10);
+	i64 before = allocationsFor(wire);
+	Expect.equal(askedOften(wire, "/health", 1000), "fine");
+	// The function that tells the number needs some itself.
+	Expect.lessThan(allocationsFor(wire) - before, 100);
+	wire.close();
+	server.stops([]);
+}
+
+/// How many kilobytes of memory this program has asked the system for.
+i64 memoryKB() {
+	for line in File.readText("/proc/self/status").split("\n") {
+		if (line.startsWith("VmData:")) {
+			return numberIn(line.slice("VmData:".length, line.length - " kB".length).trim());
+		}
+	}
+	throw StateError("the system doesn't say how much memory this program has");
+}
+
+/// Clients say that a megabyte comes, and send one byte of it.
+@test(timeoutMs = 30000) void anAnnouncedLengthTakesNoMemory() {
+	Test.needs(TestNeed.Linux);
+	ServerOfTests server = ServerOfTests();
+	MemoryRange<u8> upgrade = request("/chat", headers = [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Key", Base64.encode("kkkkkkkkkkkkkkkk".toBytes()))]);
+	for announced in [("web socket", upgrade, Hex.decode("82ff00000000001000006d61736b78")), ("body", request("/health"), "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\nx".toBytes()), ("chunk", request("/health"), "POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n100000\r\nx".toBytes())] {
+		var (what, first, second) = announced;
+		Vector<Wire> wires = [];
+		for (i64 i = 0; i < 15; i += 1) {
+			Wire wire = server.wire();
+			wire.send(first);
+			wire.answer();
+			wires.push(wire);
+		}
+		i64 before = memoryKB();
+		for wire in wires {
+			wire.send(second);
+		}
+		Expect.equal(server.one(request("/health")).text, "fine");
+		Clock.sleepMillis(500);
+		Expect.lessThan(memoryKB() - before, 15 * 256, f"KB for 15 clients that announce 1024 KB each as a {what}");
+	}
+	server.ends();
+}
+
+@test(timeoutMs = 30000) void aFolderGivesItsFilesAndNothingElse() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	WireAnswer got = server.one(request("/files/a.txt"));
+	Expect.equal(got.status, 200);
+	Expect.equal(got.text, "hello file\n");
+	Expect.equal(got.header("content-type"), "text/plain; charset=utf-8");
+	Expect.equal(server.one(request("/files/a.txt", headers = [("If-None-Match", got.header("etag"))])).status, 304);
+	Expect.equal(server.one(request("/files/sub/b.html")).header("content-type"), "text/html; charset=utf-8");
+	for part in [("bytes=0-4", i64(206), "hello"), ("bytes=6-", 206, "file\n"), ("bytes=-5", 206, "file\n"), ("bytes=0-99", 206, "hello file\n"), ("bytes=11-", 416, ""), ("bytes=4-2", 200, "hello file\n"), ("lines=1-2", 200, "hello file\n")] {
+		var (range, status, text) = part;
+		WireAnswer some = server.one(request("/files/a.txt", headers = [("Range", range)]));
+		Expect.equal(some.status, status, range);
+		Expect.equal(some.text, text, range);
+	}
+	Expect.equal(server.one(request("/files/a.txt", "HEAD")).status, 200);
+	for target in ["/files/.hidden", "/files/out", "/files/../a.txt", "/files/%2e%2e/a.txt", "/files/sub%2f..%2fa.txt", "/files//a.txt", "/files/", "/files/sub/", "/files/a.txt/", "/files/a.txt%00", "/listed/.hidden", "/listed/%2e%2e/"] {
+		i64 status = server.one(request(target)).status;
+		Expect.isTrue(status == 404 || status == 400, f"{target} gives {status}");
+	}
+	string listed = server.one(request("/listed/")).text;
+	Expect.contains(listed, "a.txt");
+	Expect.isFalse(listed.contains("hidden"), listed);
+	MemoryRange<u8> large = anyBytes(5000000);
+	File.writeBytes(Path.join(server.folder, "large"), large);
+	for part in server.ask([request("/files/large"), request("/files/large"), request("/files/large")]) {
+		Expect.isTrue(part.body == large, "a large file comes whole");
+	}
+	server.stops([]);
+}
+
+@test(timeoutMs = 60000) void anUploadIsAWholeFileOrNone() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	string folder = server.folder;
+	MemoryRange<u8> large = anyBytes(2500000);
+	Expect.equal(server.one(request("/files/new", "PUT", body = large)).status, 201);
+	Expect.isTrue(File.readBytes(Path.join(folder, "new")) == large);
+	for named in [("%2e%2e%2fx", i64(404)), ("%2e%2e", 404), (".hidden", 400), ("out", 201)] {
+		var (name, status) = named;
+		Expect.equal(server.one(request(f"/files/{name}", "PUT", body = "x".toBytes())).status, status, name);
+	}
+	// The client sends far more than it may, and has to see the answer all the same.
+	Wire huge = server.wire();
+	huge.send(request("/files/huge", "PUT", [("Transfer-Encoding", "chunked")]));
+	huge.trySend(inPieces(MemoryRange.allocate<u8>(9000000), 60000));
+	Expect.equal(huge.answer().status, 413);
+	huge.close();
+	Wire half = server.wire();
+	half.send(joined([request("/files/half", "PUT", [("Content-Length", "1000")]), "x".repeat(500).toBytes()]));
+	half.close();
+	server.stops([]);
+	Vector<string> names = Directory.list(folder).map((entry) => entry.name);
+	names.sort();
+	Expect.equalItems(names, [".hidden", "a.txt", "new", "out", "sub"]);
+	Expect.isFalse(File.isSymlink(Path.join(folder, "out")), "the upload replaces a link, and leaves what it led to");
+	Expect.equal(File.readText(Path.join(folder, "../outside.txt")), "outside");
+	Expect.equal(File.readText(Path.join(folder, ".hidden")), "secret");
+}
+
+@test(timeoutMs = 30000) void eventsGoToEveryClientThatIsStillThere() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	Wire one = server.wire();
+	Wire two = server.wire();
+	for wire in [one, two] {
+		wire.send(request("/news"));
+		Expect.contains(string.fromBytes(wire.until("\r\n\r\n")), "text/event-stream");
+		Expect.equal(wire.piece(), "event: start\nid: 7\ndata: two\ndata: lines\n\n");
+	}
+	server.one(request("/say/hi"));
+	Expect.equal(one.piece(), "data: hi\n\n");
+	Expect.equal(two.piece(), "data: hi\n\n");
+	two.close();
+	server.one(request("/say/you"));
+	Expect.equal(one.piece(), "data: you\n\n");
+	server.stops([]);
+	Expect.equal(one.piece(), "");
+	Expect.isTrue(one.ends(), "the last piece is the end");
+}
+
+/// A client whose web socket the server has accepted, with the answer to its key that RFC 6455, 4.2.2 asks for.
+Wire chat(ServerOfTests server, Vector<(string, string)>? more = null) {
+	string key = Base64.encode(anyBytes(16, 5));
+	Vector<(string, string)> headers = [("Upgrade", "websocket"), ("Connection", "keep-alive, Upgrade"), ("Sec-WebSocket-Key", key), ("Sec-WebSocket-Version", "13")];
+	headers.extend(more || Vector<(string, string)>());
+	Wire wire = server.wire();
+	wire.send(request("/chat", headers = headers));
+	WireAnswer got = wire.answer();
+	Expect.equal(got.status, 101);
+	Expect.equal(got.header("sec-websocket-accept"), Base64.encode(SHA1.hash(f"{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".toBytes())));
+	return wire;
+}
+
+/// The first byte of the next frame from a server, and what the frame has.
+(i64, MemoryRange<u8>) message(Wire wire) {
+	MemoryRange<u8> head = wire.take(2);
+	i64 length = i64(head[1]);
+	if (length >= 126) {
+		i64 size = length == 126 ? 2 : 8;
+		length = 0;
+		for byte in wire.take(size) {
+			length = length * 256 + i64(byte);
+		}
+	}
+	return (i64(head[0]), wire.take(length));
+}
+
+void hears(Wire wire, i64 first, const MemoryRange<u8> data, string detail = "", SourceLocation at = @sourceLocation()) {
+	var (kind, came) = message(wire);
+	Expect.equal(kind, first, detail, at);
+	Expect.isTrue(came == data, f"{detail}: {came.length} bytes came and not {data.length}", at);
+}
+
+@test(timeoutMs = 60000) void messagesOfAWebSocketGoToEveryone() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	Wire one = chat(server);
+	Wire two = chat(server, [("Origin", "http://localhost")]);
+	for text in ["hi", "x".repeat(200), "ü".repeat(40000)] {
+		one.send(webSocketFrame(1, text.toBytes()));
+		hears(one, 0x81, text.toBytes());
+		hears(two, 0x81, text.toBytes());
+	}
+	// A text in four frames, the first of which ends inside a letter, with a ping between them.
+	one.send(joined([webSocketFrame(1, Hex.decode("61c3"), isLast = false), webSocketFrame(9, "ping".toBytes()), webSocketFrame(0, Hex.decode("bc62"), isLast = false), webSocketFrame(0, "".toBytes())]));
+	hears(one, 0x8A, "ping".toBytes());
+	hears(one, 0x81, "aüb".toBytes());
+	hears(two, 0x81, "aüb".toBytes());
+	MemoryRange<u8> every = MemoryRange.allocate<u8>(256);
+	for (i64 i = 0; i < 256; i += 1) {
+		every[i] = u8(i);
+	}
+	two.send(webSocketFrame(2, every));
+	hears(two, 0x82, every);
+	one.send(webSocketFrame(8, codeAnd(1000, "bye")));
+	hears(one, 0x88, codeAnd(1000));
+	Expect.isTrue(one.ends(), "the server ends the connection after the frame that closes");
+	Expect.equal(server.next(), "left 1000 bye");
+	HTTPServer running = server.server;
+	VoidTask stopping = spawn(() => running.stop(GRACE_MS));
+	hears(two, 0x88, codeAnd(1001));
+	two.send(webSocketFrame(8, codeAnd(1001)));
+	Expect.isTrue(two.ends(), "the server ends the connection when it stops");
+	stopping.join();
+	server.ends();
+}
+
+@test(timeoutMs = 60000) void framesThatBreakTheRulesCloseAWebSocketWithTheirCode() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	for wrong in [("not masked", webSocketFrame(1, "x".toBytes(), isMasked = false), i64(1002)), ("no UTF-8", webSocketFrame(1, Hex.decode("ff")), 1007), ("an unknown kind", webSocketFrame(3, "".toBytes()), 1002), ("a long ping", webSocketFrame(9, "x".repeat(126).toBytes()), 1002), ("nothing to go on with", webSocketFrame(0, "x".toBytes()), 1002), ("too long", webSocketFrame(1, "x".repeat(1100000).toBytes()), 1009), ("half a code", webSocketFrame(8, Hex.decode("03")), 1002), ("a code that is never sent", webSocketFrame(8, codeAnd(1005)), 1002)] {
+		var (what, sent, code) = wrong;
+		Wire bad = chat(server);
+		bad.trySend(sent);
+		var (kind, came) = message(bad);
+		Expect.equal(kind, 0x88, what);
+		Expect.equal(i64(came[0]) * 256 + i64(came[1]), code, what);
+	}
+	server.ends();
+}
+
+@test(timeoutMs = 30000) void aWebSocketWhoseClientIsGoneIsClosed() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	for way in ["closes", "sends no more", "resets"] {
+		OpenStream open = OpenStream(TCPStream.connect(server.address, PATIENCE_MS));
+		open.tcp.setReadTimeout(PATIENCE_MS);
+		Wire wire = Wire(open.tcp);
+		wire.send(request("/chat", headers = [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Key", Base64.encode(anyBytes(16))), ("Sec-WebSocket-Version", "13")]));
+		Expect.equal(wire.answer().status, 101);
+		if (way == "resets") {
+			// The system resets a connection that is closed with something unread in it.
+			wire.send(webSocketFrame(9, "unread".toBytes()));
+			Clock.sleepMillis(100);
+		}
+		wire.send(webSocketFrame(1, "half".toBytes()).sliceTo(3));
+		if (way == "sends no more") {
+			open.tcp.shutdown(ShutdownMode.Write);
+		} else {
+			wire.close();
+		}
+		Expect.equal(server.next(), "left 1006 the connection is lost", way);
+	}
+	server.stops([]);
+}
+
+@test void aWebSocketOfAnotherPageOrAnotherVersionIsRefused() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	string key = Base64.encode("xxxxxxxxxxxxxxxx".toBytes());
+	for asked in [("https://evil.example", "13", key, "websocket", i64(403)), ("null", "13", key, "websocket", 403), ("", "8", key, "websocket", 426), ("", "13", "x", "websocket", 400), ("", "13", key, "h2c", 426), ("http://localhost", "13", key, "websocket", 101)] {
+		var (origin, version, own, protocol, status) = asked;
+		Vector<(string, string)> headers = [("Upgrade", protocol), ("Connection", "Upgrade"), ("Sec-WebSocket-Key", own), ("Sec-WebSocket-Version", version)];
+		if (!origin.isEmpty) {
+			headers.push(("Origin", origin));
+		}
+		Expect.equal(server.one(request("/chat", headers = headers)).status, status, f"{origin} {version} {own} {protocol}");
+	}
+	Expect.equal(server.one(request("/chat")).status, 426);
+	server.ends();
+}
+
+/// The limits are 1.5 s for a head and for an answer, and 2.5 s for a connection that nobody uses.
+@test(timeoutMs = 30000) void whatTakesTooLongEnds() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.Alone);
+	ServerOfTests server = ServerOfTests();
+	Wire idle = server.wire();
+	Wire slow = server.wire();
+	Wire waits = server.wire();
+	Wire gone = server.wire();
+	idle.send(request("/health"));
+	slow.sendText("GET /health HTTP/1.1\r\nHost: loc");
+	waits.send(request("/never"));
+	gone.send(request("/never"));
+	i64 start = Clock.monotonicMillis();
+	Expect.equal(idle.answer().status, 200);
+	Expect.equal(slow.answer().status, 408);
+	Expect.isTrue(slow.ends(), "the connection of half a head ends");
+	Expect.equal(waits.answer().status, 504);
+	Expect.lessThan(Clock.monotonicMillis() - start, 2400);
+	Expect.isTrue(idle.ends(), "an idle connection ends");
+	Expect.greaterThan(Clock.monotonicMillis() - start, 2300);
+	var (asked, open) = server.waiting();
+	Expect.equal(asked, 2);
+	Expect.equal(open, 0, "the function that would answer hears that nobody waits");
+	for wire in [idle, slow, waits, gone] {
+		wire.close();
+	}
+	server.stops([]);
+}
+
+@test(timeoutMs = 30000) void oneAddressHasSoManyConnectionsAndNoMore() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	Vector<Wire> wires = [];
+	for (i64 i = 0; i < 40; i += 1) {
+		Wire wire = server.wire();
+		wire.send(request("/health"));
+		Expect.equal(wire.answer().status, 200);
+		wires.push(wire);
+	}
+	Wire extra = server.wire();
+	try {
+		Expect.isTrue(extra.ends(), "one too many gets nothing");
+	} catch (PlatformError reset) {}
+	wires[0].close();
+	bool isFree = false;
+	for (i64 i = 0; i < 50 && !isFree; i += 1) {
+		Wire again = server.wire();
+		try {
+			again.send(request("/health"));
+			isFree = again.answer().status == 200;
+		} catch (IError refused) {
+			Clock.sleepMillis(50);
+		}
+	}
+	Expect.isTrue(isFree, "the place of a connection that has ended is free again");
+	server.stops([]);
+}
+
+@test(timeoutMs = 30000) void aServerThatStopsAnswersWhatIsOpen() {
+	Test.needs(TestNeed.Sockets);
+	ServerOfTests server = ServerOfTests();
+	SocketAddr address = server.address;
+	Wire idle = server.wire();
+	Wire busy = server.wire();
+	Wire asks = server.wire();
+	idle.send(request("/health"));
+	Expect.equal(idle.answer().status, 200);
+	busy.send(request("/later/last"));
+	asks.sendText("GET /health");
+	Clock.sleepMillis(100);
+	i64 start = Clock.monotonicMillis();
+	HTTPServer running = server.server;
+	Task<i64> stopping = spawn(() => {
+		running.stop(GRACE_MS);
+		return Clock.monotonicMillis() - start;
+	});
+	Expect.isTrue(idle.ends(), "a connection that nobody uses ends at once");
+	WireAnswer got = busy.answer();
+	Expect.equal(got.text, "last");
+	Expect.equal(got.header("connection"), "close");
+	Expect.isTrue(busy.ends(), "the connection ends after its answer");
+	Expect.throws(() => {
+		Wire.to(address);
+	}, "refused", "nobody new gets in");
+	asks.sendText(" HTTP/1.1\r\nHost: localhost\r\n\r\n");
+	Expect.equal(asks.answer().header("connection"), "close");
+	Expect.lessThan(stopping.join(), 1500, "ms until the server had stopped");
+}

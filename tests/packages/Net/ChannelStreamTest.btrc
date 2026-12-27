@@ -1,0 +1,206 @@
+//! `ChannelStream` between two sides, with the test as the wire between them: it can cut the connection anywhere or change what goes over it.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Concurrency.Task;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Crypto.{Channel, Ed25519Keys, Errors};
+import Library.Net.{ChannelStream, SocketAddr, TCP};
+import Library.Testing.{Expect, Test};
+import NetTests.{DeadlinesTest, PlayedServer, Resources, Wire};
+
+/// What the client has sent when its handshake is done: the commitment, then its key and its proof.
+const i64 CLIENT_HANDSHAKE_BYTES = 40 + 145;
+
+/// Every message that arrives, a long one by its length, and how the channel ended.
+Vector<string> heardOver(ChannelStream channel) {
+	Vector<string> heard = [];
+	try {
+		while (true) {
+			MemoryRange<u8>? message = channel.receive();
+			if (message == null) {
+				heard.push("end");
+				return heard;
+			}
+			heard.push(message.length > 100 ? f"{message.length} bytes" : string.fromBytes(message));
+		}
+	} catch (AuthenticationError e) {
+		heard.push(f"refused {channel.isClosed}");
+	} catch (PlatformError e) {
+		heard.push(f"{e.kind == ErrorKind.BrokenPipe ? "cut off" : e.message()} {channel.isClosed}");
+	}
+	return heard;
+}
+
+/// One side of a channel: pairs, looks at who is there, and then sends or listens. Returns the code of the pairing and what it has heard.
+@send Vector<string> talked(SocketAddr address, bool calls) {
+	ChannelPairing attempt = ChannelPairing(keyOf(calls ? 1 : 2));
+	Vector<string> said = [];
+	TCPStream tcp = TCPStream.connect(address, PATIENCE_MS);
+	tcp.setReadTimeout(PATIENCE_MS);
+	tcp.setWriteTimeout(PATIENCE_MS);
+	ChannelStream channel = calls ? ChannelStream.pairAsClient(tcp, attempt, PATIENCE_MS) : ChannelStream.pairAsServer(tcp, attempt, PATIENCE_MS);
+	try {
+		said.push(channel.pairingCode);
+		said.push(f"{channel.peer == keyOf(calls ? 2 : 1).publicKey()}");
+		try {
+			channel.send("too early".toBytes());
+			said.push("sent before the user confirmed");
+		} catch (StateError early) {}
+		try {
+			channel.receive();
+			said.push("received before the user confirmed");
+		} catch (StateError early) {}
+		channel.confirmPairing();
+		if (calls) {
+			channel.send("hello".toBytes());
+			channel.rekey();
+			channel.send(MemoryRange.allocate<u8>(1048576));
+			channel.send(MemoryRange.allocate<u8>(0));
+		} else {
+			said.extend(heardOver(channel));
+		}
+	} catch (PlatformError gone) {
+		// After a refusal the server is gone while the client still sends.
+	} finally {
+		channel.close();
+	}
+	return said;
+}
+
+/// What both sides of a talk said, and what the client sent.
+class Talk {
+	const Vector<string> client;
+	const Vector<string> server;
+	const MemoryRange<u8> sent;
+
+	Talk(Vector<string> client, Vector<string> server, MemoryRange<u8> sent) {
+		self.client = client;
+		self.server = server;
+		self.sent = sent;
+	}
+}
+
+/// Lets both sides talk. Of what the client sends, only the first `cut` bytes arrive, and the byte at `at` arrives as `change` makes it.
+Talk talk(i64? cut = null, i64 at = -1, Function<u8(u8)>? change = null) {
+	ListenerOfTests atServer = ListenerOfTests();
+	ListenerOfTests atClient = ListenerOfTests();
+	SocketAddr serverMeets = atServer.address;
+	SocketAddr clientMeets = atClient.address;
+	Task<Vector<string>> serverTalk = spawn(() => talked(serverMeets, false));
+	OpenStream server = OpenStream(atServer.accept());
+	TCPStream toServer = server.tcp;
+	Task<Vector<string>> clientTalk = spawn(() => talked(clientMeets, true));
+	OpenStream client = OpenStream(atClient.accept());
+	TCPStream toClient = client.tcp;
+	ByteWriter sent = ByteWriter();
+	MemoryRange<u8> buffer = MemoryRange.allocate<u8>(65536);
+	bool isOver = false;
+	bool isServerGone = false;
+	while (!isOver) {
+		if (!isServerGone && toServer.pollReadable(toClient.pollReadable(1) ? 0 : 1)) {
+			try {
+				i64 count = toServer.read(buffer);
+				isServerGone = count == 0;
+				toClient.writeAll(buffer.sliceTo(count));
+			} catch (PlatformError gone) {
+				isServerGone = true;
+			}
+		}
+		if (toClient.pollReadable(0)) {
+			i64 before = sent.length;
+			i64 count = 0;
+			try {
+				count = toClient.read(buffer);
+			} catch (PlatformError gone) {}
+			isOver = count == 0;
+			sent.writeBytes(buffer.sliceTo(count));
+			if (change != null && at >= before && at < before + count) {
+				buffer[at - before] = change(buffer[at - before]);
+			}
+			i64 passes = cut == null ? count : Math.max(0, Math.min(count, cut - before));
+			try {
+				toServer.writeAll(buffer.sliceTo(passes));
+				if (cut != null && before < cut && before + count >= cut) {
+					toServer.shutdown(ShutdownMode.Write);
+				}
+			} catch (PlatformError gone) {
+				// It has refused what came, and the client goes on sending until somebody has read that.
+			}
+		}
+	}
+	try {
+		toServer.shutdown(ShutdownMode.Write);
+	} catch (PlatformError gone) {}
+	// The client can't go on sending once nobody is there.
+	client.close();
+	return Talk(clientTalk.join(), serverTalk.join(), sent.take());
+}
+
+@test(timeoutMs = 60000) void twoSidesTalkAndKnowEachOther() {
+	Test.needs(TestNeed.Sockets);
+	Talk said = talk();
+	string code = said.client[0];
+	Expect.equal(code.length, 6);
+	Expect.isTrue(code.parseI64() != null, code);
+	Expect.equalItems(said.client, [code, "true"]);
+	Expect.equalItems(said.server, [code, "true", "hello", "1048576 bytes", "", "end"]);
+	Expect.isFalse(UTF8.decodeLossy(said.sent).contains("hello"), "the message is on the wire as it is");
+}
+
+/// Where each frame of the client starts, and the end of the last one: four bytes of length, then as many as they say. They are "hello", the new
+/// keys, the long message, the empty one and the end.
+Vector<i64> framesIn(const MemoryRange<u8> sent) {
+	Vector<i64> starts = [CLIENT_HANDSHAKE_BYTES];
+	i64 at = CLIENT_HANDSHAKE_BYTES;
+	while (at < sent.length) {
+		at += 4 + i64(sent[at]) * 16777216 + i64(sent[at + 1]) * 65536 + i64(sent[at + 2]) * 256 + i64(sent[at + 3]);
+		starts.push(at);
+	}
+	return starts;
+}
+
+@test(timeoutMs = 120000) void aCutConnectionIsNoCleanEnd() {
+	Test.needs(TestNeed.Sockets);
+	Talk whole = talk();
+	Vector<i64> starts = framesIn(whole.sent);
+	Expect.equal(starts.length, 6);
+	Expect.equal(starts[5], whole.sent.length);
+	Expect.equal(starts[1] - starts[0], 26);
+	Vector<Vector<string>> came = [[], ["hello"], ["hello"], ["hello", "1048576 bytes"], ["hello", "1048576 bytes", ""]];
+	for (i64 number = 0; number < 5; number += 1) {
+		for cut in [starts[number], starts[number] + 2, starts[number] + 4, starts[number + 1] - 1] {
+			Vector<string> wanted = ["true"];
+			wanted.extend(came[number]);
+			wanted.push("cut off true");
+			Expect.equalItems(talk(cut).server.sliceFrom(1), wanted, f"frame {number} cut after {cut - starts[number]} bytes");
+		}
+	}
+}
+
+@test(timeoutMs = 60000) void aChangedFrameOrLengthEndsTheChannel() {
+	Test.needs(TestNeed.Sockets);
+	Expect.equalItems(talk(null, CLIENT_HANDSHAKE_BYTES, (byte) => 0xFF).server.sliceFrom(1), ["true", "refused true"], "a length that is too large");
+	Expect.equalItems(talk(null, CLIENT_HANDSHAKE_BYTES + 3, (byte) => 0x10).server.sliceFrom(1), ["true", "refused true"], "a length that is too small");
+	Expect.equalItems(talk(null, CLIENT_HANDSHAKE_BYTES + 10, (byte) => u8(byte ^ 1)).server.sliceFrom(1), ["true", "refused true"], "a changed byte");
+}
+
+/// A silent peer, and one that sends a byte every tenth of a second, so that every single read makes progress.
+@test(timeoutMs = 60000) void pairingHasOneDeadline() {
+	Test.needs(TestNeed.Sockets);
+	for drips in [false, true] {
+		PlayedServer server = PlayedServer((call, number) => {
+			Wire wire = call.wire();
+			for (i64 i = 0; i < 50; i += 1) {
+				if (drips) {
+					wire.send(MemoryRange.allocate<u8>(1));
+				}
+				Clock.sleepMillis(100);
+			}
+		}, null, 1);
+		expectTimeout(500, () => {
+			ChannelStream.pairAsClient(TCPStream.connect(addressOf(server), PATIENCE_MS), ChannelPairing(keyOf(1)), 500).close();
+		});
+		server.stop();
+	}
+}

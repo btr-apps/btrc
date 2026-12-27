@@ -732,10 +732,14 @@ public class AndroidBackend implements IUIBackend, IFrameCapture {
 
 	/// Follows a touch on the control `view`, before the control has it.
 	@noThrow void pressControl(AndroidView? view, MotionEvent? event) {
-		if (event != null && MotionEvent_getActionMasked(event) == TOUCH_DOWN) {
-			self.tell((session) => {
-				session.closeBeside(self.nodeOf(view));
-			});
+		try {
+			if (event != null && MotionEvent_getActionMasked(event) == TOUCH_DOWN) {
+				self.tell((session) => {
+					session.closeBeside(self.nodeOf(view));
+				});
+			}
+		} catch (IError error) {
+			self.live?.report(error);
 		}
 	}
 

@@ -97,7 +97,7 @@ void keysOn(string name, UIBackendKind kind, bool isApple) {
 		i64 edits = 0;
 		commands.action("edit", "Edit", () => {
 			edits += 1;
-			commands.record(() => {
+			@weak(commands)?.record(() => {
 				edits -= 1;
 			}, () => {
 				edits += 1;

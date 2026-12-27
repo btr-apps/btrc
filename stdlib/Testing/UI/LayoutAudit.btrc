@@ -33,7 +33,7 @@ const i64 AUDIT_HANDLE_MAP_MIN_CAP = 16;
 
 @inline @realtime bool isTextBearingKind(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Label, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Switch:
+		case ControlKind.Label, ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Switch:
 			return true;
 		default:
 			return false;

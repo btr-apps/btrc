@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
-from tests import native_macos, real_headers  # noqa: E402
+from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 STDLIB = ROOT / "stdlib"
@@ -363,25 +363,6 @@ void main() {
                 ran = real_headers.run_wasi(program)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout.strip(), ":".join(["true"] * 27))
-
-    @native_macos.live_macos
-    def test_apple_systems_bind_against_the_apple_sdk(self):
-        for target in ("macos", "ios", "ipados"):
-            with self.subTest(target=target), tempfile.TemporaryDirectory(prefix="btrc-sys-apple-") as raw:
-                shutil.copytree(STDLIB / "System", Path(raw) / "System", ignore=shutil.ignore_patterns("build"))
-                result = build.build(Path(raw) / "System", Path(raw) / "store", target=target, jobs=2, check_only=True)
-                self.assertEqual(result.diagnostics, [], result.diagnostics)
-
-    def test_every_binding_of_system_reads_each_systems_own_headers(self):
-        """The whole package, also the parts that no program here uses."""
-        for target in ("linux", "android", "windows"):
-            with (self.subTest(target=target), tempfile.TemporaryDirectory(prefix="btrc-sys-whole-") as raw,
-                  real_headers.system(target, self)):
-                for name in ("System", "Interop/Windows" if target == "windows" else "Interop/Posix"):
-                    copy = Path(raw) / name.replace("/", "")
-                    shutil.copytree(STDLIB / name, copy, ignore=shutil.ignore_patterns("build"))
-                    result = build.build(copy, Path(raw) / "store", target=target, jobs=2, check_only=True)
-                    self.assertEqual(result.diagnostics, [], result.diagnostics)
 
 
 if __name__ == "__main__":

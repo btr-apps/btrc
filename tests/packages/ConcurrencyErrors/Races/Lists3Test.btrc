@@ -1,0 +1,613 @@
+//! Lists and items in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+class Job {
+	public Vector<i64> v = [1];
+	public Task<i64>? t = null;
+	public Job() {
+		Vector<i64> w = self.v;
+		self.t = spawn(() => sum(w)); // 10: error E0136: another thread still uses 'w' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	}
+}
+
+void aConstructorThatStartsIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job j = Job();
+	grow(j.v);
+	j.t?.join();
+	Console.print(v.length + b.n);
+}
+
+class Job2 {
+	public Vector<i64> v = [1];
+	public Task<i64>? t = null;
+	public void start() {
+		Vector<i64> w = self.v;
+		self.t = spawn(() => sum(w)); // 10: error E0136: another thread still uses 'w' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	}
+}
+
+void aMethodThatStartsIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job2 j = Job2();
+	j.start();
+	grow(j.v);
+	j.t?.join();
+	Console.print(v.length + b.n);
+}
+
+void aThreadThatHandsBackWhatItHadWhileAnotherHasIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Vector<i64>> a = spawn(() => v);
+	Task<i64> t = spawn(() => sum(v));
+	Vector<i64> w = a.join();
+	grow(w); // 2: error E0136: 'aThreadThatHandsBackWhatItHadWhileAnotherHasIt' reaches a write to an object via aThreadThatHandsBackWhatItHadWhileAnotherHasIt > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void whatAJoinedThreadHandedBackThenANewThread() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Vector<i64>> a = spawn(() => v);
+	Vector<i64> w = a.join();
+	Task<i64> t = spawn(() => sum(v));
+	grow(w); // 2: error E0136: 'whatAJoinedThreadHandedBackThenANewThread' reaches a write to an object via whatAJoinedThreadHandedBackThenANewThread > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aThreadThatHandsBackAnObjectOfWhatItHad() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Vector<i64>> a = spawn(() => b.list);
+	Task<i64> t = spawn(() => look(b));
+	Vector<i64> w = a.join();
+	grow(w); // 2: error E0136: 'aThreadThatHandsBackAnObjectOfWhatItHad' reaches a write to an object via aThreadThatHandsBackAnObjectOfWhatItHad > grow > Vector.push: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aThreadThatHandsBackAThread() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Task<i64>> a = spawn(() => spawn(() => sum(v))); // 34: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	Task<i64> t = a.join();
+	grow(v);
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Two {
+	public Vector<i64> v;
+	public Task<i64> t;
+	public Two(Vector<i64> v, Task<i64> t) {
+		self.v = v;
+		self.t = t;
+	}
+}
+
+void aThreadThatHandsBackItsObjectAndAThreadThatHasIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Two> a = spawn(() => {
+		Vector<i64> w = [1];
+		return Two(w, spawn(() => sum(w))); // 10: error E0136: another thread still uses 'w' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	});
+	Two two = a.join();
+	grow(two.v);
+	two.t.join();
+	Console.print(v.length + b.n);
+}
+
+void aClosureForAThreadInAVariable() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	@send Function<i64()> f = () => sum(v);
+	Task<i64> t = spawn(f);
+	grow(v); // 2: error E0136: 'aClosureForAThreadInAVariable' reaches a write to an object via aClosureForAThreadInAVariable > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+@send Function<i64()> make(Vector<i64> v) {
+	return () => sum(v); // 2: error E0136: another thread still uses 'v' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+}
+
+void aClosureForAThreadFromAFunction() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(make(v));
+	grow(v);
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+class Work {
+	public @send Function<i64()> f;
+	public Work(@send Function<i64()> f) {
+		self.f = f;
+	}
+	public Task<i64> go() {
+		return spawn(self.f);
+	}
+}
+
+void aClosureForAThreadInAnObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Work w = Work(() => sum(v));
+	Task<i64> t = w.go();
+	grow(v); // 2: error E0136: 'aClosureForAThreadInAnObject' reaches a write to an object via aClosureForAThreadInAnObject > grow > Vector.push: another thread uses 'v', and no variable has its task
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+Task<i64> later(@send Function<i64()> f) {
+	return spawn(f);
+}
+
+void aClosureGivenToAFunctionThatStartsIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = later(() => sum(v));
+	grow(v); // 2: error E0136: 'aClosureGivenToAFunctionThatStartsIt' reaches a write to an object via aClosureGivenToAFunctionThatStartsIt > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aListOfClosures() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<@send Function<i64()>> all = [() => sum(v)];
+	Task<i64> t = spawn(all[0]);
+	grow(v); // 2: error E0136: 'aListOfClosures' reaches a write to an object via aListOfClosures > grow > Vector.push: another thread uses 'v', and no variable has its task
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+/// A bound method, 2.
+void aBoundMethod2() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(b.sum); // 16: error E0106: no 'spawn' takes (Function<i64()>)
+	grow(b.list);
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aParallelForInAClosureThatMainGoesPast() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => {
+		parallel for each in v { // 3: error E0136: closure in 'aParallelForInAClosureThatMainGoesPast' forbids 'sharedMut', reached a write to an object via aParallelForInAClosureThatMainGoesPast > Parallel.forEach > ParallelItems.ParallelItems > Vector.extend > Vector.push: another thread can use 'v' too, so leave that to an Atomic, or to @send code
+			i64 n = each;
+		}
+		return 1;
+	});
+	grow(v); // 2: error E0136: 'aParallelForInAClosureThatMainGoesPast' reaches a write to an object via aParallelForInAClosureThatMainGoesPast > grow > Vector.push: another thread uses 'v' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+void aParallelForThatWritesToWhatIsOutside() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	parallel for each in v {
+		b.n += each; // 7: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+	}
+	Console.print(v.length + b.n);
+}
+
+void twoParallelTurnsWithOneObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Vector<Item> all = [b, b];
+	parallel for each in all {
+		each.step(); // 3: error E0136: closure in 'twoParallelTurnsWithOneObject' forbids 'sharedMut', reached a write to an object via twoParallelTurnsWithOneObject > Item.step: another thread can use 'each' too, so leave that to an Atomic, or to @send code
+	}
+	Console.print(v.length + b.n);
+}
+
+class Job3 {
+	public Vector<i64> v = [1];
+	public void go() {
+		Task<i64> t = spawn(() => sum(self.v));
+		self.more(); // 3: error E0136: another thread still uses 'self' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+		t.join();
+	}
+	public void more() {
+		grow(self.v);
+	}
+}
+
+void self() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job3 j = Job3();
+	j.go();
+	Console.print(v.length + b.n);
+}
+
+class Job4 {
+	public Vector<i64> v = [1];
+	public Task<i64>? t = null;
+	public void go() {
+		self.t = spawn(() => sum(self.v)); // 10: error E0136: another thread still uses 'self' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+	}
+}
+
+void selfInAFieldsTask() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Job4 j = Job4();
+	j.go();
+	grow(j.v);
+	j.t?.join();
+	Console.print(v.length + b.n);
+}
+
+void go(Item i) {
+	Task<i64> t = spawn(() => look(i));
+	t.join();
+}
+
+void aGivenObjectTheCallerChangesItByAnotherThread() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<i64> t = spawn(() => {
+		go(b);
+		return 1;
+	});
+	b.step(); // 2: error E0136: 'aGivenObjectTheCallerChangesItByAnotherThread' reaches a write to an object via aGivenObjectTheCallerChangesItByAnotherThread > Item.step: another thread uses 'b' until 't' is joined
+	t.join();
+	Console.print(v.length + b.n);
+}
+
+enum Cell { None, Has(Item i) }
+
+void aSwitchOverAnEnum() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Cell c = Cell.Has(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			switch (c) {
+				case Cell.Has(x):
+					x.list = [i]; // 13: error E0136: a write to an object isn't allowed here: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+				default:
+					{}
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			switch (c) {
+				case Cell.Has(x):
+					x.list = [i];
+				default:
+					{}
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void aSwitchOverAnEnumANumber() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Cell c = Cell.Has(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			switch (c) {
+				case Cell.Has(x):
+					x.n += 1; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+				default:
+					{}
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			switch (c) {
+				case Cell.Has(x):
+					x.n += 1;
+				default:
+					{}
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void aTupleThatIsTakenApart() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	var pair = (i64(1), b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			var (k, x) = pair;
+			x.list = [i]; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'pair' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			var (k, x) = pair;
+			x.list = [i];
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Ends {
+	private Item i;
+	public Ends(Item i) {
+		self.i = i;
+	}
+	~Ends() {
+		self.i.list = [1]; // 17: error E0136: 'Ends.~' forbids 'throws', reached 'throws' via Ends.~ > Vector.push
+	}
+}
+
+void aDestructor() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Ends(b); // 4: error E0136: closure in 'aDestructor' forbids 'sharedMut', reached a write to an object via aDestructor > Ends > Ends.~: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Ends(b); // 4: error E0136: closure in 'aDestructor' forbids 'sharedMut', reached a write to an object via aDestructor > Ends > Ends.~: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void aDestructorOfAVariable() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Ends e = Ends(b); // 4: error E0136: closure in 'aDestructorOfAVariable' forbids 'sharedMut', reached a write to an object via aDestructorOfAVariable > Ends > Ends.~: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+			i64 k = 1;
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Ends e = Ends(b); // 4: error E0136: closure in 'aDestructorOfAVariable' forbids 'sharedMut', reached a write to an object via aDestructorOfAVariable > Ends > Ends.~: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+			i64 k = 1;
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Outer {
+	private Ends e;
+	public Outer(Ends e) {
+		self.e = e;
+	}
+}
+
+void aDestructorOfAField() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Outer e = Outer(Ends(b)); // 4: error E0136: closure in 'aDestructorOfAField' forbids 'sharedMut', reached a write to an object via aDestructorOfAField > Outer > Ends > Ends.~: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Outer e = Outer(Ends(b)); // 4: error E0136: closure in 'aDestructorOfAField' forbids 'sharedMut', reached a write to an object via aDestructorOfAField > Outer > Ends > Ends.~: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+interface IAny {
+	@send i64 get();
+}
+
+class Item2 implements IAny {
+	public Item i;
+	public Item2(Item i) {
+		self.i = i;
+	}
+	@send public i64 get() {
+		return 1;
+	}
+}
+
+/// A cast, 2.
+void aCast2() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	IAny a = Item2(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Item2? c = a as Item2?; // 17: error E0136: what this cast finds can be changed by other threads, so give the closure a 'Item2'
+			if (c != null) {
+				c.i.list = [i];
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Item2? c = a as Item2?;
+			if (c != null) {
+				c.i.list = [i];
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Keep {
+	private Item i;
+	public Keep(Item i) {
+		self.i = i;
+	}
+	@send public i64 one() {
+		return 1;
+	}
+	public static void poke(Keep k) {
+		k.i.list = [1];
+	}
+}
+
+void aStaticMethod() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Keep k = Keep(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Keep.poke(k); // 4: error E0136: closure in 'aStaticMethod' forbids 'sharedMut', reached a write to an object via aStaticMethod > Keep.poke: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Keep.poke(k); // 4: error E0136: closure in 'aStaticMethod' forbids 'sharedMut', reached a write to an object via aStaticMethod > Keep.poke: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Problem implements IError {
+	public Vector<i64> list = [];
+	@send public string message() {
+		return "m";
+	}
+}
+
+void anErrorThatATaskThrowsToBoth() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask f = spawn(() => {
+		throw Problem();
+	});
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				f.join();
+			} catch (Problem p) {
+				p.list = [i]; // 12: error E0136: a write to an object isn't allowed here: another thread can use 'f' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				f.join();
+			} catch (Problem p) {
+				p.list = [i];
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Problem2 implements IError { // 7: error E0137: 'message' must keep effect restriction 'sharedMut' from 'IError'
+	public Vector<i64> list = [];
+	public string message() {
+		self.list = [1];
+		return "m";
+	}
+}
+
+void anErrorsMessageThatWrites() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask f = spawn(() => {
+		throw Problem2();
+	});
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				f.join();
+			} catch (IError p) {
+				string s = p.message();
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				f.join();
+			} catch (IError p) {
+				string s = p.message();
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}

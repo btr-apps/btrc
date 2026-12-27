@@ -13,7 +13,8 @@ OWN, SELF = 2, 4  # added to a call's `caught`: what the call has can't be chang
 CLOSED = 16  # the same: the code that calls it closes what it gives
 HAS = 32  # the same, for a static field: the code has what the field leads to, and doesn't read the field itself
 CALLED_BY_C = "_tramp_"  # before a callback's name, in the name of the function that C calls for it
-CLASS = ":"  # before the class of the object that a call has, as the last of its type arguments. No type starts so
+CLASS = ":"  # after a call's type arguments, before a place and the object there: its class, or the caller's own place
+ITSELF = -1  # the place of the object that has the method. The others are those of the parameters
 
 
 def plain(effect: str) -> str:

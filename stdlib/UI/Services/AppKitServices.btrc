@@ -6,7 +6,7 @@ import Library.System.PickedFile;
 import Library.UI.Backends.{AppKitControls, AppKitKeys};
 import Library.UI.Input.Keymap;
 import Library.UI.RawAppKit;
-import Library.UI.Services.{AppKitPasteboard, ChosenPaths, FilePicker, UIServices};
+import Library.UI.Services.{AppKitMenuBar, AppKitPasteboard, ChosenPaths, FilePicker, UIServices};
 
 const i64 MODAL_RESPONSE_OK = 1;
 const f64 VARIABLE_STATUS_ITEM_LENGTH = -1.0;
@@ -70,6 +70,8 @@ class AppKitMenuItems {
 	Vector<MenuTarget> targets = [];
 	/// Which of the `targets` is the item with an id.
 	Map<string, i64> places;
+	/// The menus that its items open.
+	private Vector<AppKitMenu> menus = [];
 
 	AppKitMenuItems(@ui Function<void(string)>? onInvoke, @ui Function<(bool, bool)(string)>? stateOf) {
 		self.invokeCb = onInvoke;
@@ -85,6 +87,9 @@ class AppKitMenuItems {
 			return;
 		}
 		string id = entry.name;
+		string label = entry.label;
+		bool isRedo = id == REDO;
+		bool isHistory = id == UNDO || isRedo;
 		NSMenuItem? made = NSMenuItem_alloc();
 		if (made == null) {
 			throw PlatformError("NSMenuItem.alloc", -1);
@@ -100,6 +105,7 @@ class AppKitMenuItems {
 		AppKitMenu? submenu = entry.submenu as AppKitMenu?;
 		if (submenu != null) {
 			NSMenuItem_setSubmenu(item, submenu.nativeMenu);
+			self.menus.push(submenu);
 			self.objs.push(item);
 			return;
 		}
@@ -108,12 +114,20 @@ class AppKitMenuItems {
 		// AppKit asks before it shows the item, and before it takes the item's keys.
 		MenuTarget chosen = MenuTarget(item, UIMenuItemTarget((u64 _sender) => {
 			try {
-				if (cb != null) {
+				if (cb != null && !(isHistory && undoTyped(usedEditor(), isRedo))) {
 					cb(id);
 				}
 			} catch (IError ignored) {}
 		}, (u64 _item) => {
 			try {
+				NSUndoManager? typed = isHistory ? typedIn(usedEditor(), isRedo) : null;
+				if (isHistory) {
+					NSString? step = typed == null ? null : isRedo ? NSUndoManager_redoMenuItemTitle(typed) : NSUndoManager_undoMenuItemTitle(typed);
+					NSMenuItem_setTitle(item, step || makeAppKitString(label));
+				}
+				if (typed != null) {
+					return true;
+				}
 				if (stateOf != null) {
 					var (canRun, isOn) = stateOf(id);
 					NSMenuItem_setState(item, isOn ? MENU_ITEM_STATE_ON : MENU_ITEM_STATE_OFF);
@@ -131,6 +145,11 @@ class AppKitMenuItems {
 		self.objs.push(item);
 	}
 
+	/// Whether the command called `name` is one of its items, or in a menu of one.
+	bool has(string name) {
+		return self.places.has(name) || self.menus.filter((AppKitMenu each) => each.shown.has(name)).length > 0;
+	}
+
 	@noThrow void letGo() {
 		self.invokeCb = null;
 		self.stateOf = null;
@@ -141,6 +160,7 @@ class AppKitMenuItems {
 			}
 			self.objs.clear();
 			self.places.clear();
+			self.menus.clear();
 		} catch (IError ignored) {}
 		for each in self.targets {
 			each.target.close();
@@ -161,6 +181,8 @@ class AppKitMenu implements IMenuPeer {
 	private @ui Function<void()>? onUpdate = null;
 	private const UIMenuOpening opening;
 	AppKitMenuItems shown;
+	/// What macOS has in the menu bar beside the app's menus, when this is the menu bar.
+	private AppKitSystemMenus? system = null;
 	bool isClosed = false;
 
 	/// `onInvoke` runs what a person chooses. `stateOf` says whether an item can be chosen now, and whether it has a mark.
@@ -194,7 +216,7 @@ class AppKitMenu implements IMenuPeer {
 		self.onUpdate = update;
 	}
 
-	public i64 rowCount { get => self.isClosed ? 0 : NSMenu_numberOfItems(self.nativeMenu); }
+	public i64 rowCount { get => self.isClosed ? 0 : self.shown.objs.length; }
 
 	public string title { get => self.isClosed ? "" : appKitText(NSMenu_title(self.nativeMenu)); }
 
@@ -212,15 +234,12 @@ class AppKitMenu implements IMenuPeer {
 		for item in items.objs {
 			NSMenu_addItem(self.nativeMenu, item);
 		}
+		self.system?.complete(self.nativeMenu, (name) => items.has(name));
 		old.letGo();
 	}
 
 	public bool isLineAt(i64 index) {
-		if (self.isClosed || index < 0 || index >= NSMenu_numberOfItems(self.nativeMenu)) {
-			return false;
-		}
-		NSMenuItem? item = NSMenu_itemAtIndex(self.nativeMenu, index);
-		return item != null && NSMenuItem_isSeparatorItem(item);
+		return !self.isClosed && index >= 0 && index < self.shown.objs.length && NSMenuItem_isSeparatorItem(self.shown.objs[index]);
 	}
 
 	/// Has AppKit look whether the item can be chosen, and send its action to its target, as a click on the row does.
@@ -239,7 +258,13 @@ class AppKitMenu implements IMenuPeer {
 		if (self.isClosed) {
 			return;
 		}
-		NSApplication_setMainMenu(ensureAppKitApplication(), self.nativeMenu);
+		NSApplication app = ensureAppKitApplication();
+		if (self.system == null) {
+			AppKitSystemMenus system = AppKitSystemMenus(app);
+			self.system = system;
+			system.complete(self.nativeMenu, (name) => self.shown.has(name));
+		}
+		NSApplication_setMainMenu(app, self.nativeMenu);
 	}
 
 	@noThrow public void close() {
@@ -286,7 +311,7 @@ void configureSavePanel(NSSavePanel panel, FilePickerOptions options) {
 		}
 	}
 	if (!options.initialDirectory.isEmpty) {
-		NSURL? dirURL = NSURL_fileURLWithPath(makeAppKitString(options.initialDirectory));
+		NSURL? dirURL = NSURL_fileURLWithPath_isDirectory(makeAppKitString(options.initialDirectory), true);
 		if (dirURL != null) {
 			NSSavePanel_setDirectoryURL(panel, dirURL);
 		}
@@ -561,7 +586,7 @@ class AppKitTray implements ITrayPeer {
 	}
 }
 
-class AppKitServices implements IUIServices, IContentClipboard {
+class AppKitServices implements IUIServices, IContentClipboard, ILinkOpener {
 	/// The panel that is open, which AppKit keeps.
 	@weak private PanelQuestion? asked = null;
 
@@ -611,6 +636,18 @@ class AppKitServices implements IUIServices, IContentClipboard {
 		}
 		NSPasteboard_clearContents(board);
 		answer(NSPasteboard_writeObjects(board, items) ? "" : "macOS didn't take this for the clipboard");
+	}
+
+	public void openLink(string address, @ui Function<void(string)> answer) {
+		string error = "";
+		Run.start<string>(() => {
+			NSURL? place = NSURL_URLWithString(makeAppKitString(address));
+			return place != null && NSWorkspace_openURL(NSWorkspace_sharedWorkspace(), place) ? "" : f"macOS has no app that opens {address}";
+		}, (result) => {
+			error = result;
+		}).whenDone((ended) => {
+			answer(ended.error != "" ? ended.error : error);
+		});
 	}
 
 	public void askOpen(FilePickerOptions options, @ui Function<void(Vector<PickedFile>)> answer) {

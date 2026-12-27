@@ -1,0 +1,12 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_interop_safety.LateCallbacks.test_a_callback_for_realtime_code_changes_nothing_that_others_have" = { digest = "sd21cfb14ee93eca", tests = ["InteropErrors aCallbackForRealtimeCodeEndsNoOtherCallback", "InteropErrors aCallbackForRealtimeCodeEndsNoHandle", "InteropErrors aCallbackForRealtimeCodeReadsWhatItsFunctionHas", "InteropErrors aCallbackForRealtimeCodeReadsNothingThatItsFunctionWasGiven"] }
+"test_interop_safety.LateCallbacks.test_closing_a_handle_waits_as_the_function_that_ends_it_does" = { digest = "sba23790bbc6a054", tests = ["InteropErrors otherCodeClosesAHandleWhoseEndWaits", "InteropErrors codeOfTheWindowClosesAHandleWhoseEndIsQuick", "InteropErrors codeOfTheWindowClosesNoHandleWhoseEndWaits"] }
+"test_interop_safety.LateCallbacks.test_code_that_never_blocks_lets_go_of_a_callback_only_on_its_thread" = { digest = "sa54c9c73f2b7f80", tests = ["InteropErrors codeOfTheWindowLetsGoOfWhatOnlyItsThreadCalls", "InteropErrors codeOfTheWindowKeepsWhatARealtimeThreadCalls", "InteropErrors codeOfTheWindowKeepsWhatAWorkerCalls"] }
+"test_interop_safety.LateCallbacks.test_code_that_never_blocks_lets_go_of_a_handle_only_if_its_end_is_quick" = { digest = "s17727ba861c2530", tests = ["InteropErrors codeOfTheWindowLetsGoOfAHandleWhoseEndIsQuick", "InteropErrors codeOfTheWindowKeepsAHandleWhoseEndWaits"] }
+"test_interop_safety.LateCallbacks.test_realtime_code_lets_go_of_what_other_code_ends" = { digest = "s956b7cf188811be", tests = ["InteropErrors realtimeCodeLetsGoOfAll"] }
+"test_library_output.LibraryOutput.test_what_can_not_be_marked" = { digest = "s5dbb2e879715ed3", tests = ["InteropErrors exportedErrors", "InteropErrors exportedNameErrors"] }
+
+[left]

@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.System.PickedFile;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drop, HeldKeys};
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, NodeStorage, Session, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, NodeStorage, Session, TextParts, ViewTree, ViewportScroll};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -170,13 +170,12 @@ public class Drops {
 	}
 
 	/// Drags what a driver names over `target` and drops it there, as a person does.
-	bool dropOn(Handle<View> target, Point at, Vector<string> paths, string text, Handle<View> source, HeldKeys held) {
+	bool dropOn(Handle<View> target, Point at, Vector<PickedFile> files, string text, Handle<View> source, HeldKeys held) {
 		Rect? place = self.host.isInteractable(target) ? self.host.layout.frame.rectOf(self.host.tree, target) : null;
 		Rect? from = self.host.isInteractable(source) ? self.host.layout.frame.rectOf(self.host.tree, source) : null;
 		if (place == null || !source.isNone && (from == null || self.begin(from.center) == null)) {
 			return false;
 		}
-		Vector<PickedFile> files = paths.map<PickedFile>((path) => factsOf(path).file());
 		Content content = files.isEmpty && !text.isEmpty ? Content.ofText(text) : Content.ofFiles(files);
 		Point spot = Point(place.x + at.x, place.y + at.y);
 		bool isTaken = self.over(spot, ContentOffer.of(content), held) != DropEffect.None && self.drop(spot, content, held);
@@ -330,8 +329,12 @@ public class Drops {
 			ViewportMode mode = tree.kindOf(view) == ControlKind.Viewport ? tree.viewportModeOf(view) : ViewportMode.Fixed;
 			Rect? shown = mode != ViewportMode.Fixed ? self.host.layout.shownOf(tree, view) : null;
 			if (shown != null) {
+				Point from = Point(tree.viewportScrollXOf(view), tree.viewportScrollYOf(view));
 				f64 across = mode == ViewportMode.ScrollY ? 0.0 : speedAt(at.x - shown.x, shown.width);
 				f64 down = mode == ViewportMode.ScrollX ? 0.0 : speedAt(at.y - shown.y, shown.height);
+				Point to = movedCamera(self.host, view, from, across, down);
+				across = to.x != from.x ? across : 0.0;
+				down = to.y != from.y ? down : 0.0;
 				if (across != 0.0 || down != 0.0) {
 					self.scrolled = view;
 					self.speed = Point(across, down);

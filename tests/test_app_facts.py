@@ -5,8 +5,11 @@ From the repository root:
 """
 
 import configparser
+import io
 import json
 import plistlib
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -16,6 +19,9 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
+
+from tests import linux_programs
+from tests.linux_programs import Program
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
@@ -43,7 +49,7 @@ import AndroidPackage.{Archive, JavaClass, Manifest, Resources};
 import AppFacts.AppFacts;
 import Library.Core.Bytes.ByteWriter;
 import Library.System.{File, Path};
-import LinuxApp.LinuxFolder;
+import LinuxApp.{DebianPackage, LinuxFolder};
 import WindowsApp.WindowsFolder;
 
 /// What an APK has beside its classes and libraries.
@@ -64,7 +70,10 @@ void main(Vector<string> args) {
 	string folder = args[1];
 	AppFacts app = AppFacts(folder);
 	File.writeBytes(Path.join(folder, "songs.apk"), partsForAndroid(app));
-	writeLinuxApp(app, Path.join(folder, "songs"), [Path.join(folder, "libtune.so")], Path.join(folder, app.fileName));
+	string program = Path.join(folder, "songs");
+	string made = Path.join(folder, app.fileName);
+	writeLinuxApp(app, program, [Path.join(folder, "libtune.so"), Path.join(folder, "libdeep.so")], made);
+	Console.print(string.join(writeDebianPackage(app, made, f"{made}.deb"), " "));
 	writeWindowsApp(app, Path.join(folder, "songs.exe"), [Path.join(folder, "tune.dll")], Path.join(folder, folderNameOf(app)));
 }
 """
@@ -243,6 +252,12 @@ AppFacts = {{ path = "{ROOT / 'tools/app-facts'}" }}
         self.assertEqual(entry["Desktop Action new-window"]["Exec"], r'"/opt/my \\"100%%\\" \\$app/songs" --new-window')
 
 
+STORE = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-"
+LINUX_PROGRAM = Program(
+    f"{STORE}glibc-2.40/lib/ld-linux-x86-64.so.2", ["libtune.so", "libstdc++.so.6", "libodd.so.3"],
+    ["$ORIGIN/../lib/songs", "$ORIGIN", f"{STORE}glibc-2.40/lib", f"{STORE}gcc/lib/libodd.so.3"], ["2.4", "2.34", "PRIVATE"])
+
+
 class PackedAppTests(unittest.TestCase):
     """The apps for Android, Linux and Windows. What a system itself makes of them isn't tested here."""
 
@@ -262,11 +277,14 @@ class PackedAppTests(unittest.TestCase):
         (cls.app / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["help/"]'))
         (cls.app / "songs.png").write_bytes(square(1024))
         (cls.app / "help/first.txt").write_text("how to sing")
-        (cls.app / "songs").write_bytes(b"\x7fELF")
-        (cls.app / "libtune.so").write_bytes(b"a library")
+        (cls.app / "songs").write_bytes(linux_programs.write(LINUX_PROGRAM, ("libadwaita-1.so.0", "libgtk-4.so.1", "libasound.so.2")))
+        (cls.app / "libtune.so").write_bytes(linux_programs.write(
+            Program("", ["libz.so.1", "libdeep.so"], [f"{STORE}zlib/lib"], ["2.38"]), run_path=linux_programs.RPATH))
+        (cls.app / "libdeep.so").write_bytes(linux_programs.write(Program("", [], [f"{STORE}glibc-2.40/lib", "$ORIGIN"], ["2.17"])))
         (cls.app / "songs.exe").write_bytes(windows_program())
         (cls.app / "tune.dll").write_bytes(b"a library")
-        subprocess.run([made.executable, cls.app], check=True, timeout=120)
+        cls.packer = made.executable
+        cls.unknown = subprocess.run([cls.packer, cls.app], check=True, timeout=120, stdout=subprocess.PIPE, text=True).stdout
 
     def test_an_app_for_android_has_its_icon_for_each_kind_of_display(self):
         with zipfile.ZipFile(self.app / "songs.apk") as archive:
@@ -307,11 +325,75 @@ class PackedAppTests(unittest.TestCase):
             help_text = archive.extractfile(f"{name}/share/songs/help/first.txt").read()
             small = archive.extractfile(f"{name}/share/icons/hicolor/48x48/apps/org.example.Songs.png").read()
         sizes = (16, 24, 32, 48, 64, 128, 256, 512)
-        self.assertEqual(modes, {"bin/songs": 0o755, "bin/libtune.so": 0o755, "share/applications/org.example.Songs.desktop": 0o644, "share/songs/help/first.txt": 0o644,
+        self.assertEqual(modes, {"bin/songs": 0o755, "lib/songs/libtune.so": 0o644, "lib/songs/libdeep.so": 0o644, "share/applications/org.example.Songs.desktop": 0o644, "share/songs/help/first.txt": 0o644,
                                  **{f"share/icons/hicolor/{size}x{size}/apps/org.example.Songs.png": 0o644 for size in sizes}})
         self.assertIn("Exec=songs\nIcon=org.example.Songs\n", entry)
         self.assertEqual((help_text, struct.unpack_from(">II", small, 16)), (b"how to sing", (48, 48)))
         self.assertEqual(set(modes), {str(each.relative_to(self.app / name)) for each in (self.app / name).rglob("*") if each.is_file()})
+
+    def test_a_program_that_was_linked_on_nixos_runs_on_every_linux(self):
+        made = self.app / "Songs & <Sounds>"
+        self.assertEqual((made / "bin/songs").stat().st_mode & 0o777, 0o755)
+        program = linux_programs.read((made / "bin/songs").read_bytes())
+        self.assertEqual(program, Program("/lib64/ld-linux-x86-64.so.2", ["libc.so.6", *LINUX_PROGRAM.needed], LINUX_PROGRAM.folders[:2],
+                                          LINUX_PROGRAM.versions))
+        # The one has no folder left, and so no such entry, and the other has lost the first of two.
+        for name, folders in (("libtune.so", []), ("libdeep.so", ["$ORIGIN"])):
+            with self.subTest(name):
+                before = linux_programs.read((self.app / name).read_bytes())
+                before.folders = folders
+                self.assertEqual(linux_programs.read((made / "lib/songs" / name).read_bytes()), before)
+
+    def test_a_program_that_needs_something_of_nix_is_refused(self):
+        for wrong, message in ((Program("/x/ld-linux-x86-64.so.2"), "has no room for the name /lib64/ld-linux-x86-64.so.2"),
+                               (Program(f"{STORE}odd/lib/ld-odd.so.1"), f"needs {STORE}odd/lib/ld-odd.so.1"),
+                               (Program("", [f"{STORE}odd/lib/libodd.so"]), f"needs {STORE}odd/lib/libodd.so"),
+                               (Program("", [], ["$ORIGIN", f"{STORE}odd/lib", "$ORIGIN/other"]), "have others between them"),
+                               (Program("", [], [f"$ORIGIN{STORE}odd"]), f"needs $ORIGIN{STORE}odd")):
+            with self.subTest(message), tempfile.TemporaryDirectory() as room:
+                app = Path(room, "songs")
+                shutil.copytree(self.app, app)
+                (app / "libdeep.so").write_bytes(linux_programs.write(wrong))
+                done = subprocess.run([self.packer, app], timeout=120, capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("libdeep.so", done.stderr)
+                self.assertIn(message, done.stderr)
+
+    def test_an_app_for_debian_says_what_it_needs(self):
+        data, parts, at = (self.app / "Songs & <Sounds>.deb").read_bytes(), {}, 8
+        self.assertEqual(data[:8], b"!<arch>\n")
+        while at < len(data):
+            name, _, owner, group, mode, size, end = struct.unpack_from("<16s12s6s6s8s10s2s", data, at)
+            self.assertEqual((int(owner), int(group), mode, end), (0, 0, b"100644  ", b"`\n"))
+            parts[name.decode().strip()] = data[at + 60:at + 60 + int(size)]
+            at += 60 + int(size) + int(size) % 2
+        self.assertEqual([*parts], ["debian-binary", "control.tar.gz", "data.tar.gz"])
+        self.assertEqual(parts["debian-binary"], b"2.0\n")
+        with tarfile.open(fileobj=io.BytesIO(parts["control.tar.gz"])) as archive:
+            said = archive.extractfile("./control").read().decode()
+        self.assertTrue(said.endswith("\n"))
+        facts = dict(line.split(": ", 1) for line in said.splitlines())
+        size = int(facts.pop("Installed-Size"))
+        least = re.search(r"GTK_LEAST_MINOR = (\d+);", (ROOT / "stdlib/UI/Backends/GtkLibrary.btrc").read_text())[1]
+        self.assertEqual(facts, {
+            "Package": "org.example.songs", "Version": "2.5-7", "Architecture": "amd64", "Maintainer": "Songs & <Sounds>",
+            "Depends": f"libc6 (>= 2.38), libstdc++6, zlib1g, libgtk-4-1 (>= 4.{least})", "Recommends": "libadwaita-1-0, libasound2t64 | libasound2",
+            "Priority": "optional", "Description": "Songs & <Sounds>"})
+        self.assertEqual(self.unknown, "libodd.so.3\n")
+        with tarfile.open(fileobj=io.BytesIO(parts["data.tar.gz"])) as archive:
+            entries = archive.getmembers()
+        files = {each.name: (each.mode, each.size) for each in entries if each.isfile()}
+        made = self.app / "Songs & <Sounds>"
+        self.assertEqual(files, {f"./usr/{each.relative_to(made)}": (0o755 if each.parent.name == "bin" else 0o644, each.stat().st_size)
+                                 for each in made.rglob("*") if each.is_file()})
+        self.assertEqual(size, -(-sum(length for _, length in files.values()) // 1024))
+        # dpkg makes no folder that isn't there.
+        there = {"./usr"}
+        for each in entries:
+            self.assertIn(each.name.rpartition("/")[0], there, each.name)
+            if each.isdir():
+                self.assertEqual(each.mode, 0o755)
+                there.add(each.name)
 
     def test_an_app_for_windows_has_its_icon_and_its_version_in_the_program(self):
         name = "Songs & -Sounds-"
@@ -345,6 +427,64 @@ void main() {
 
 def printed(program: str | Path) -> str:
     return subprocess.run([program], capture_output=True, text=True, check=True, timeout=60).stdout
+
+
+READER = """\
+import Figtree.Figtree;
+import Library.System.App;
+
+void main() {
+	Console.print(figtree());
+	Console.print(App.file("Own.otf").readText());
+	try {
+		App.file("Unused/none.ttf").readBytes();
+	} catch (PlatformError error) {
+		Console.print(error.message());
+	}
+}
+"""
+FIGTREE = """\
+import Library.System.App;
+
+public string figtree() {
+	return App.file("Figtree/fonts/Figtree.ttf").readText();
+}
+"""
+
+
+class PackageFilesTests(unittest.TestCase):
+    """A package that an app uses brings files too, such as a font with its licence."""
+
+    def test_an_app_has_the_files_of_the_packages_that_it_has_modules_of(self):
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            for name, files, source in (("Figtree", ["OFL.txt", "fonts/"], FIGTREE), ("Unused", ["other.ttf"], "public i64 unused() {\n\treturn 1;\n}\n")):
+                (room / name / "fonts").mkdir(parents=True)
+                (room / name / "btrc.toml").write_text(f'[package]\nname = "{name}"\nstdlib = ["Library.Core", "Library.System"]\nfiles = {json.dumps(files)}\n')
+                (room / name / f"{name}.btrc").write_text(source)
+            (room / "Figtree/OFL.txt").write_text("a licence")
+            (room / "Figtree/fonts/Figtree.ttf").write_text("a font of a package")
+            (room / "Unused/other.ttf").write_text("a font that nobody uses")
+            (app := room / "songs").mkdir()
+            (app / "btrc.toml").write_text('[package]\nname = "Songs"\nstdlib = ["Library.Core", "Library.System"]\n\n[app]\nname = "Songs"\nfiles = ["Own.otf"]\n\n'
+                                           '[dependencies]\nFigtree = { path = "../Figtree" }\nUnused = { path = "../Unused" }\n')
+            (app / "Own.otf").write_text("a font of the app")
+            (app / "Main.btrc").write_text(READER)
+            names = {"Figtree/OFL.txt": "a licence", "Figtree/fonts/Figtree.ttf": "a font of a package", "Own.otf": "a font of the app"}
+            said = f"a font of a package\na font of the app\nApp.file 'Unused/none.ttf': the app brings no such file. It has {', '.join(names)}\n"
+            made = build(app, room / "store", jobs=2)
+            self.assertFalse(made.diagnostics, made.diagnostics)
+            self.assertEqual(printed(made.executable), said)
+            self.assertEqual(cli.main(["bundle", str(app), "--store", str(room / "store"), "--identity", "-", "--out", str(room / "out")]), 0)
+            brought = room / "out/Songs.app/Contents/Resources/Files"
+            if sys.platform != "darwin":
+                with tarfile.open(room / "out/Songs.tar.gz") as archive:
+                    archive.extractall(room / "unpacked", filter="data")
+                brought = room / "unpacked/Songs/share/Songs"
+            self.assertEqual({each.relative_to(brought).as_posix(): each.read_text() for each in brought.rglob("*") if each.is_file()}, names)
+            # A package that the app no longer has a module of brings nothing any more.
+            (app / "Main.btrc").write_text(READER.replace("import Figtree.Figtree;\n", "").replace("figtree()", '"none"'))
+            self.assertIn("It has Own.otf\n", printed(build(app, room / "store", jobs=2).executable))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "makes an app from a program for macOS")

@@ -16,8 +16,8 @@ import Library.UI.Layout.{EdgeRoom, GridTrack, LayoutAlign, ViewLook};
 import Library.UI.MaterialCatalog;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Services.UIServices;
-import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
+import Library.UI.Services.{Links, UIServices};
+import Library.UI.Tree.{AreaParts, ControlHost, FieldParts, LookParts, NodeMenu, RunningApp, ValueText};
 import Library.UI.View.Axis;
 import Library.UI.View.Canvas;
 import Library.UI.View.CommandPalette;
@@ -248,12 +248,14 @@ public class UI {
 		});
 	}
 
-	/// A button that presses `command` and has its label. It can be used while the command can run. The button of a destructive command
+	/// A button that presses `command` and has its label, or the title that `Commands.setTitle` gave it, which follows the state. It can be used while the command can run. The button of a destructive command
 	/// looks as the system shows such a button, which is red on most.
 	public static View button(Command command) {
 		return View(ControlKind.Button).with((host, node) => {
-			host.tree.setTitle(node, command.label);
 			host.tree.setDestructive(node, command.destructive);
+			host.bind(node, (live) => {
+				live.tree.setTitle(node, live.commands?.labelOf(command.name, command.label) || command.label);
+			});
 			host.bind(node, (live) => {
 				Commands? commands = live.commands;
 				live.tree.setEnabled(node, commands == null || commands.isEnabled(command.name));
@@ -261,6 +263,33 @@ public class UI {
 			// The host keeps the function, so the function must not keep the host.
 			host.onClick(node, (_node) => {
 				@weak(host).commands?.press(command.name);
+			});
+		});
+	}
+
+	/// A text that opens `address` in the person's browser when it's pressed, or in their mail program for one that begins with `mailto:`. It looks as
+	/// a link of the system does, and as a button of the system where that has none.
+	///
+	/// ```btrc
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View help() {
+	/// 	return UI.link("How syncing works", "https://example.com/sync");
+	/// }
+	/// ```
+	public static View link(@lazy @ui Function<string()> title, string address) {
+		return View(ControlKind.Button).bind<string>(title, (host, node, now) => {
+			host.tree.setTitle(node, now);
+		}).with((host, node) => {
+			setAddress(host.tree, node, address);
+			host.onClick(node, (_node) => {
+				@ui Function<void(Command, string)>? showError = @weak(host).commands.dialogs.showError;
+				Command opens = Command("link", "Open Link");
+				Links.open(address).whenDone((ended) => {
+					if (ended.error != "" && showError != null) {
+						showError(opens, ended.error);
+					}
+				});
 			});
 		});
 	}
@@ -355,6 +384,30 @@ public class UI {
 		});
 	}
 
+	/// A field for a text of several lines, such as a note. It shows `lines` lines, grows with its text up to `most`, and scrolls from there on.
+	/// Return is a new line, and Tab goes to the next control. Primary+Return runs what `View.submits` names, as Return does in a field of
+	/// one line. All that is typed until the focus leaves is one undo step. Escape keeps it, and closes what the field is in.
+	///
+	/// It's for as much as a person writes into an app. Each key hands `value` the whole text, so an editor for books needs another control.
+	///
+	/// ```btrc
+	/// import Library.Core.Reactive.State;
+	/// import Library.UI.View.{UI, View};
+	///
+	/// View notes(State<string> song) {
+	/// 	return UI.textArea(song, "Notes", lines = 3);
+	/// }
+	/// ```
+	public static View textArea(IValue<string> value, string placeholder = "", i64 lines = 4, i64 most = 12) {
+		if (lines < 1 || most < lines) {
+			throw InvalidArgumentError(f"a field of several lines shows 1 line at least, and not {lines} to {most}");
+		}
+		return UI.typed(ControlKind.TextArea, value, placeholder).with((host, node) => {
+			requireAreas(host);
+			setAreaLines(host.tree, node, lines, most);
+		});
+	}
+
 	/// A field for a password, which shows dots. The system fills in one that it keeps, and with `isNew` it suggests one.
 	///
 	/// What is typed is in no string and no step of undo, and is wiped once nobody has it any more. An inspection, a screen reader and the
@@ -401,7 +454,9 @@ public class UI {
 				UI.edit<string>(value, text, DragPhase.Move);
 			});
 			host.onTextEnded(node, (_node, text, isKept) => {
-				UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				if (field != null || !isKept || value.peek() != text) {
+					UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				}
 			});
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);
@@ -613,7 +668,9 @@ public class UI {
 				markItem(live, row);
 			});
 			host.handlersFor(row).branch = () => (tree.depthAt(node.index), tree.hasChildren(node.key) ? tree.isOpen(node.key) : null);
-			host.handlersFor(row).open = () => { tree.toggle(node.key); };
+			host.handlersFor(row).open = () => {
+				tree.toggle(node.key);
+			};
 		});
 	}
 

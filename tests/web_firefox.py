@@ -22,7 +22,7 @@ PREFERENCES = {
     "app.normandy.enabled": False, "app.update.disabledForTesting": True, "browser.aboutwelcome.enabled": False, "browser.shell.checkDefaultBrowser": False,
     "browser.startup.homepage_override.mstone": "ignore", "browser.startup.page": 0, "browser.safebrowsing.update.enabled": False,
     "datareporting.policy.dataSubmissionEnabled": False, "datareporting.healthreport.uploadEnabled": False, "extensions.update.enabled": False,
-    "focusmanager.testmode": True, "network.captive-portal-service.enabled": False, "network.connectivity-service.enabled": False,
+    "focusmanager.testmode": True, "media.volume_scale": "0.0", "network.captive-portal-service.enabled": False, "network.connectivity-service.enabled": False,
     "services.settings.server": "data:,#remote-settings-dummy/v1", "termsofuse.bypassNotification": True, "toolkit.telemetry.enabled": False,
 }
 # The names of keys in WebDriver, for those that write nothing.
@@ -89,15 +89,18 @@ class Socket:
 
 class Firefox(Browser):
     name = "Firefox"
+    # The preferences that it starts with so that a page has a microphone which isn't there and hums, or may not have one.
+    MICROPHONE = {"allowed": (("media.navigator.streams.fake", True), ("media.navigator.permission.disabled", True)),
+                  "refused": (("media.navigator.streams.fake", True), ("permissions.default.microphone", 2))}
 
-    def __init__(self, width: int = 1000, height: int = 700, scale: float = 1.0, seconds: float = 60.0):
+    def __init__(self, width: int = 1000, height: int = 700, scale: float = 1.0, seconds: float = 60.0, *preferences: tuple[str, object]):
         program = find_firefox()
         if program is None:
             raise BrowserError("there is no Firefox")
         super().__init__(seconds)
         profile = Path(self.home) / "profile"
         profile.mkdir()
-        (profile / "user.js").write_text("".join(f"user_pref({json.dumps(name)}, {json.dumps(value)});\n" for name, value in PREFERENCES.items()))
+        (profile / "user.js").write_text("".join(f"user_pref({json.dumps(name)}, {json.dumps(value)});\n" for name, value in (*PREFERENCES.items(), *preferences)))
         self.socket = None
         with open(Path(self.home) / "stderr", "wb") as errors:
             self.process = subprocess.Popen(
@@ -177,6 +180,10 @@ class Firefox(Browser):
         """Sets preferences, with a `__` in their names for each point."""
         self._inside("".join(f"Services.prefs.{'setBoolPref' if isinstance(value, bool) else 'setIntPref'}({json.dumps(name.replace('__', '.'))}, {json.dumps(value)});"
                              for name, value in preferences.items()))
+
+    def before(self, script: str) -> None:
+        """Runs this JavaScript in each page from now on, before any of its own."""
+        self.send("script.addPreloadScript", functionDeclaration=f"() => {{ {script} }}", contexts=[self.page])
 
     def open(self, url: str) -> None:
         self.send("browsingContext.navigate", context=self.page, url=url, wait="none")

@@ -1,0 +1,50 @@
+//! Mistakes in the members of a class.
+
+import Objects.Counters;
+
+class BorrowsAnObject {
+	public void reset(Counter other) {
+		other = Counter(0); // 3: error E0108: 'other' borrows its object from the caller, so it can't be assigned; copy it into a variable first
+	}
+}
+
+class HasAnotherSelf {
+	public void set(i32 self) {} // 22: error E0111: 'self' is already declared in this scope
+}
+
+class SetsOneOfTwo {
+	public Counter left;
+	public Counter right;
+	public SetsOneOfTwo(Counter left, Counter right) { // 9: error E0116: the constructor must set 'right'
+		self.left = left;
+	}
+}
+
+class IsUsedTooEarly {
+	public Counter left;
+	public Counter right;
+	public bool swapped = false;
+	public IsUsedTooEarly(Counter left, Counter right) {
+		self.left = left;
+		Console.print(self.swapped); // 17: error E0116: 'self' can't be used until the constructor sets 'right'
+		self.right = right;
+	}
+}
+
+class ReturnsTooEarly {
+	public Counter left;
+	public Counter right;
+	public ReturnsTooEarly(Counter left, Counter right) {
+		self.left = left;
+		return; // 3: error E0116: the constructor returns before it sets 'right'
+		self.right = right;
+	}
+}
+
+class StartsWithANumber {
+	public Counter right = 5; // 25: error E0103: expected Counter, found a number
+}
+
+class StartsTooHigh {
+	public i32 step = 3000000000; // 20: error E0105: 3000000000 doesn't fit in i32
+}

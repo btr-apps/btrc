@@ -78,6 +78,10 @@ public const u64 PROP_BIT_PURPOSE = u64(1) << 34;
 public const u64 PROP_BIT_OPENS_MENU = u64(1) << 35;
 /// Whether a slider is a round knob, which `isKnob` says. 36 is kept for `busy`.
 public const u64 PROP_BIT_ROUND = u64(1) << 37;
+/// Whether a person can select the text of a label, which `isSelectable` says.
+public const u64 PROP_BIT_SELECTABLE = u64(1) << 38;
+/// Whether a button is a link, whose address `addressOf` gives.
+public const u64 PROP_BIT_LINK = u64(1) << 39;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 
@@ -85,8 +89,8 @@ public const u64 ALL_PROPS = ~u64(0);
 const u64 SIZING_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_OPTIONS | PROP_BIT_ICON;
 
 /// Irreducible retained UI tree controls (containers and leaves). `Form`, `Section` and `Row` are the parts of `UI.form`, as `FormLook`
-/// says. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
-public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24 }
+/// says. A `TextArea` is a field of several lines. A `Disclosure` is the small button that opens and closes what is in a row of a tree, and `isChecked` says whether that's open.
+public enum ControlKind : u8 { Window = 0, Viewport = 1, Grid = 2, Surface = 3, Toolbar = 4, Popover = 5, Dialog = 6, Label = 7, Button = 8, TextField = 9, SearchField = 10, Slider = 11, Switch = 12, Picker = 13, SegmentedControl = 14, ProgressIndicator = 15, LevelIndicator = 16, Image = 17, Canvas = 18, WebView = 19, Form = 20, Section = 21, Row = 22, Disclosure = 23, PasswordField = 24, TextArea = 25 }
 
 /// How a phone shows the title of a window, in the bar that the system has for it at the top. `Large` is a large title that shrinks into the
 /// bar when a person scrolls, and `Small` is always in the bar. With `None` there's no bar, for a game, a player or a picture that goes
@@ -138,7 +142,7 @@ public enum TitleBar : u8 { Large = 0, Small = 1, None = 2 }
 			return "text";
 		case ControlKind.Button, ControlKind.Disclosure:
 			return "button";
-		case ControlKind.TextField, ControlKind.PasswordField:
+		case ControlKind.TextField, ControlKind.PasswordField, ControlKind.TextArea:
 			return "textbox";
 		case ControlKind.SearchField:
 			return "searchbox";
@@ -180,7 +184,7 @@ struct ControlTraits {
 			return ControlTraits(false, false, true);
 		case ControlKind.Viewport:
 			return ControlTraits(true, true, true);
-		case ControlKind.Button, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure, ControlKind.PasswordField:
+		case ControlKind.Button, ControlKind.TextArea, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Switch, ControlKind.Picker, ControlKind.SegmentedControl, ControlKind.Canvas, ControlKind.WebView, ControlKind.Disclosure, ControlKind.PasswordField:
 			return ControlTraits(true, true, false);
 		case ControlKind.Label, ControlKind.ProgressIndicator, ControlKind.LevelIndicator, ControlKind.Image:
 			return ControlTraits(false, false, false);
@@ -189,7 +193,7 @@ struct ControlTraits {
 
 /// Whether a person types the text of `kind`, so that its size doesn't follow the text.
 @inline @realtime public bool controlIsTyped(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField || kind == ControlKind.TextArea;
 }
 
 /// Whether `kind` shows a text or a value as text.
@@ -265,5 +269,7 @@ struct ControlTraits {
 			return "Disclosure";
 		case ControlKind.PasswordField:
 			return "PasswordField";
+		case ControlKind.TextArea:
+			return "TextArea";
 	}
 }

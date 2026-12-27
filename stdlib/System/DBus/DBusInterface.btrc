@@ -74,7 +74,7 @@ public struct DBusSignal {
 /// Methods, properties and signals that belong together, under a name such as `org.mpris.MediaPlayer2.Player`. It stays as it was made, so all
 /// threads can use it.
 public class DBusInterface {
-	private const string ownName;
+	public const string name;
 	private const Vector<DBusMethod> methods;
 	private const Vector<DBusProperty> properties;
 	private const Vector<DBusSignal> signals;
@@ -92,13 +92,11 @@ public class DBusInterface {
 		for each in signals {
 			checkMember(name, each.name);
 		}
-		self.ownName = name;
+		self.name = name;
 		self.methods = methods;
 		self.properties = properties;
 		self.signals = signals;
 	}
-
-	@send public string name { get => self.ownName; }
 
 	@send DBusMethod? method(string name) {
 		for each in self.methods {
@@ -138,7 +136,7 @@ public class DBusInterface {
 	/// Its description in the XML of `org.freedesktop.DBus.Introspectable`. No name and no type has a letter that XML would need changed.
 	@send string describe() {
 		StringBuilder xml = StringBuilder();
-		xml.append(f" <interface name=\"{self.ownName}\">\n");
+		xml.append(f" <interface name=\"{self.name}\">\n");
 		for each in self.methods {
 			xml.append(f"  <method name=\"{each.name}\">\n");
 			describeArguments(xml, each.takes, " direction=\"in\"");

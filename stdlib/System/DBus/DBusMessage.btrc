@@ -231,7 +231,11 @@ class DBusWriter {
 		self.out.writeU32LE(0);
 		self.pad(alignmentOf(array.type.byteAt(1)));
 		i64 begin = self.out.length;
-		self.writeParts(array);
+		if (array.type == BYTES) {
+			self.out.writeString(array.letters);
+		} else {
+			self.writeParts(array);
+		}
 		i64 length = self.out.length - begin;
 		if (length > LONGEST_ARRAY) {
 			throw InvalidArgumentError(f"an array of D-Bus can't have {length} bytes");
@@ -340,6 +344,9 @@ class DBusReader {
 		i64 length = i64(self.readU32());
 		if (length > LONGEST_ARRAY) {
 			throw FormatError(f"an array of D-Bus can't have {length} bytes");
+		}
+		if (of == "y") {
+			return DBusValue.bytes(self.bytes.readBytes(length));
 		}
 		self.pad(alignmentOf(of.byteAt(0)));
 		i64 end = self.bytes.position + length;

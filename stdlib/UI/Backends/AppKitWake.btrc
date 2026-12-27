@@ -13,9 +13,15 @@ const u64 APPKIT_EVENT_APPLICATION_DEFINED = 15;
 class AppKitWake {
 	private const UILoopObserver watcher;
 
-	AppKitWake() {
+	/// `between` runs whenever the loop goes to sleep or wakes, also in a loop of AppKit's own.
+	AppKitWake(Function<void()> between) {
 		Atomic<bool> isWaiting = Atomic<bool>(false);
 		UILoopObserver watcher = UILoopObserver((_observer, _activity) => {
+			try {
+				between();
+			} catch (IError error) {
+				tellOfError(error);
+			}
 			if (isWaiting.trySet(true, false) && !takeValues()) {
 				isWaiting.set(true);
 				try {

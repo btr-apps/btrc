@@ -1,0 +1,9 @@
+//! Plain enums, those with a size, and those whose values have data.
+
+enum Color : u8 { Red, Green }
+
+@realtime Color made(u8 v) {
+	return Color(v); // 9: error E0136: '@raised' has effect 'throws', forbidden here (throws), in the body of '('
+}
+
+void aNumberAsAnEnumValue3() {}

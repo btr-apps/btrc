@@ -1,0 +1,109 @@
+//! The rings between threads: each has its ends, and one thread at a time can use an end.
+
+import Library.Core.Concurrency.{MPSCRing, Parallel, SPSCRing, Task};
+
+class Ends {
+	public SPSCWriter<i64> writer;
+	public SPSCReader<i64> reader;
+	public Ends(SPSCRing<i64> ring) {
+		self.writer = ring.takeWriter();
+		self.reader = ring.takeReader();
+	}
+}
+
+void wrongWriters(SPSCRing<i64> ring) {
+	SPSCWriter<i64> writer = ring.takeWriter();
+	VoidTask one = spawn(() => {
+		writer.tryPush(1);
+	});
+	VoidTask two = spawn(() => { // 23: error E0136: this can't be used here: another thread uses 'writer' until 'one' is joined, and 'SPSCWriter.tryPush', which doesn't say @send, changes it
+		writer.tryPush(2);
+	});
+	one.join();
+	two.join();
+}
+
+void wrongMeanwhile(SPSCRing<i64> ring) {
+	SPSCWriter<i64> writer = ring.takeWriter();
+	VoidTask one = spawn(() => {
+		writer.tryPush(1);
+	});
+	writer.tryPush(2); // 2: error E0136: this can't be used here: another thread uses 'writer' until 'one' is joined, and 'SPSCWriter.tryPush', which doesn't say @send, changes it // 2: error E0136: 'wrongMeanwhile' reaches a write to an object via wrongMeanwhile > SPSCWriter.tryPush > Memory.write: another thread uses 'writer' until 'one' is joined
+	one.join();
+}
+
+void wrongAlias(SPSCRing<i64> ring) {
+	SPSCWriter<i64> writer = ring.takeWriter();
+	SPSCWriter<i64> other = writer;
+	VoidTask one = spawn(() => {
+		writer.tryPush(1);
+	});
+	other.tryPush(2); // 2: error E0136: this can't be used here: another thread uses 'writer' until 'one' is joined, and 'SPSCWriter.tryPush', which doesn't say @send, changes it // 2: error E0136: 'wrongAlias' reaches a write to an object via wrongAlias > SPSCWriter.tryPush > Memory.write: another thread uses 'writer' until 'one' is joined
+	one.join();
+}
+
+void wrongDropped(SPSCRing<i64> ring) {
+	SPSCWriter<i64> writer = ring.takeWriter();
+	spawn(() => {
+		writer.tryPush(1);
+	});
+	writer.tryPush(2); // 2: error E0136: this can't be used here: another thread uses 'writer', and no variable has its task, and 'SPSCWriter.tryPush', which doesn't say @send, changes it // 2: error E0136: 'wrongDropped' reaches a write to an object via wrongDropped > SPSCWriter.tryPush > Memory.write: another thread uses 'writer', and no variable has its task
+}
+
+void wrongGiven(SPSCWriter<i64> writer) {
+	spawn(() => { // 2: error E0136: another thread still uses 'writer' when this function has ended, and other code could change it then: join the task on every way out of the function, as a 'finally' does, or leave what it does with that to @send code
+		writer.tryPush(1);
+	});
+}
+
+void wrongLoop(SPSCRing<i64> ring, Vector<i64> all) {
+	SPSCWriter<i64> writer = ring.takeWriter();
+	parallel for each in all { // 2: error E0136: this function can run it on several threads at once, and 'SPSCWriter.tryPush', which doesn't say @send, changes 'writer'
+		writer.tryPush(each);
+	}
+}
+
+void wrongReaders(MPSCRing<i64> ring) {
+	MPSCReader<i64> reader = ring.takeReader();
+	VoidTask one = spawn(() => {
+		reader.tryPop();
+	});
+	reader.tryPop(); // 2: error E0136: this can't be used here: another thread uses 'reader' until 'one' is joined, and 'MPSCReader.tryPop', which doesn't say @send, changes it // 2: error E0136: 'wrongReaders' reaches a write to an object via wrongReaders > MPSCReader.tryPop: another thread uses 'reader' until 'one' is joined
+	one.join();
+}
+
+void wrongTogether(SPSCRing<i64> ring) {
+	Ends both = Ends(ring);
+	VoidTask one = spawn(() => {
+		both.writer.tryPush(1);
+	});
+	both.reader.tryPop(); // 2: error E0136: this can't be used here: another thread uses 'both' until 'one' is joined, and 'SPSCWriter.tryPush', which doesn't say @send, changes it
+	one.join();
+}
+
+void fineTogether(Ends both) {
+	VoidTask one = spawn(() => {
+		both.writer.tryPush(1);
+	});
+	one.join();
+	both.writer.tryPush(2);
+}
+
+void fineDropped(SPSCRing<i64> ring) {
+	SPSCWriter<i64> writer = ring.takeWriter();
+	SPSCReader<i64> reader = ring.takeReader();
+	spawn(() => {
+		writer.tryPush(1);
+	});
+	reader.tryPop();
+}
+
+void fineMany(MPSCRing<i64> ring, Vector<i64> all) {
+	parallel for each in all {
+		ring.tryPush(each);
+	}
+}
+
+void oneThreadAtATimeHasAnEnd() {
+	Console.print("ok");
+}

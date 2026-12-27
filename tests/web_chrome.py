@@ -36,17 +36,30 @@ def leb128(data: bytes, at: int) -> tuple[int, int]:
             return value, at
 
 
-def page_of(program: bytes) -> bytes:
-    """The page that a program for the web brings with it, in its section `btrc.page`."""
+def sections_of(program: bytes, wanted: bytes) -> bytes:
+    """What the sections of a WebAssembly file with this name have."""
     at, found = 8, b""
     while at < len(program):
         kind = program[at]
         size, at = leb128(program, at + 1)
         length, name = leb128(program, at)
-        if kind == 0 and program[name:name + length] == b"btrc.page":
+        if kind == 0 and program[name:name + length] == wanted:
             found += program[name + length:at + size]
         at += size
     return found
+
+
+def pieces_of(program: bytes) -> list[tuple[bytes, bytes]]:
+    """What the parts of a program add to its page: each piece, and the text of the plain page that it belongs behind."""
+    return [tuple(each.split(b"/*add*/")) for each in sections_of(program, b"btrc.page.more").split(b"/*after*/")[1:]]
+
+
+def page_of(program: bytes) -> bytes:
+    """The page that a program for the web brings with it, as `btrc-build bundle` writes it."""
+    plain, whole, done = sections_of(program, b"btrc.page"), b"", 0
+    for place, piece in sorted((plain.index(before) + len(before), piece) for before, piece in pieces_of(program)):
+        whole, done = whole + plain[done:place] + piece, place
+    return whole + plain[done:]
 
 
 def write_page(program: Path, folder: Path) -> None:
@@ -58,9 +71,9 @@ def write_page(program: Path, folder: Path) -> None:
 
 
 class Server:
-    """Serves a folder to this machine."""
+    """Serves a folder to this machine. A program with threads runs only in a page that is `isolated` from others."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, isolated: bool = False):
         class Handler(http.server.SimpleHTTPRequestHandler):
             extensions_map = {".html": "text/html; charset=utf-8", ".wasm": "application/wasm", "": "text/plain"}
 
@@ -70,6 +83,9 @@ class Server:
             def end_headers(self):
                 # Or Chrome shows a page again that the test has changed, and a page waits until a busy disk has written its cache.
                 self.send_header("Cache-Control", "no-store")
+                if isolated:
+                    self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+                    self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
                 super().end_headers()
 
             def log_message(self, *_given):
@@ -209,6 +225,9 @@ class Browser:
 
 class Chrome(Browser):
     name = "Chrome"
+    # What it starts with so that a page has a microphone which isn't there and beeps once a second, or may not have one.
+    MICROPHONE = {"allowed": ("--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"),
+                  "refused": ("--use-fake-device-for-media-stream", "--deny-permission-prompts")}
 
     def __init__(self, width: int = 1000, height: int = 700, scale: float = 1.0, seconds: float = 60.0, *flags: str):
         program = find_chrome()
@@ -274,6 +293,10 @@ class Chrome(Browser):
             raise BrowserError(f"{method}: {answer['error']['message']}")
         return answer["result"]
 
+    def before(self, script: str) -> None:
+        """Runs this JavaScript in each page from now on, before any of its own."""
+        self.send("Page.addScriptToEvaluateOnNewDocument", source=script)
+
     def open(self, url: str) -> None:
         self.send("Page.navigate", url=url)
 
@@ -282,6 +305,8 @@ class Chrome(Browser):
         answer = self.send("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
         if told := answer.get("exceptionDetails"):
             raise BrowserError(told.get("exception", {}).get("description", told["text"]))
+        if answer["result"].get("subtype") == "node":
+            raise BrowserError(f"an element can't come out of the page, only something about it: {expression}")
         return answer["result"].get("value")
 
     def resize(self, width: int, height: int, scale: float = 1.0) -> None:

@@ -4,6 +4,7 @@ import Library.Commands.{Command, Content};
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.{Outline, Selection, StateList};
 import Library.Geometry.{Point, Rect};
+import Library.System.PickedFile;
 import Library.Testing.Test;
 import Library.UI.Input.Drop;
 import Library.UI.Inspection;
@@ -25,7 +26,7 @@ class Folder {
 
 @test void aClosedFolderOpensUnderADragThatRests() {
 	Test.prints([
-		"on the folder Copy, 3 rows", "a little later 3 rows", "after a rest 4 rows", "it stays open: 4 rows",
+		"on the folder DropEffect.Copy, 3 rows", "a little later 3 rows", "after a rest 4 rows", "it stays open: 4 rows",
 		"moving over it 4 rows", "into song.txt", "nothing opens for what no row takes: 4 rows",
 	]);
 	UISession session = UISession.headless(200, 200, 100.0);
@@ -53,7 +54,7 @@ class Folder {
 		}
 		Console.print(f"moving over it {tree.length} rows");
 		session.drops.leave();
-		session.dispatchEvent(UISyntheticEvent.DropOn(list.handle, Point(40.0, 30.0), ["/a/song.txt"]));
+		session.dispatchEvent(UISyntheticEvent.DropOn(list.handle, Point(40.0, 30.0), [factsOf("/a/song.txt").file()]));
 		session.drops.over(Point(place.centerX, place.y + 50.0), ContentOffer(1, ["pdf"]));
 		session.frame(1.0, () => {});
 		Console.print(f"nothing opens for what no row takes: {tree.length} rows");

@@ -60,11 +60,12 @@ public class RuntimeType {
 	/// The type's name with its arguments, as one word: `Windows_Foundation_Collections_IVector_String`.
 	public string word {
 		get {
-			string all = self.name.split("`")[0].replace(".", "_");
+			StringBuilder all = StringBuilder();
+			all.append(self.name.split("`")[0].replace(".", "_"));
 			for each in self.arguments {
-				all += "_" + each.word;
+				all.append(f"_{each.word}");
 			}
-			return all;
+			return all.toString();
 		}
 	}
 }
@@ -484,7 +485,7 @@ public string dashed(const MemoryRange<u8> id) {
 }
 
 string braced(const MemoryRange<u8> id) {
-	return "{" + dashed(id) + "}";
+	return f"\{{dashed(id)}\}";
 }
 
 /// The type that has a method, whose rows belong to the last type that begins at or before them.

@@ -17,8 +17,7 @@ string found(UISession session, Commands commands) {
 	Vector<UIInspectNode> labels = session.inspectTree().filter((node) => node.kind == ControlKind.Label && !commands.all().filter((each) => each.label == node.text).isEmpty);
 	labels.sortBy((a, b) => a.frame.y < b.frame.y ? -1 : a.frame.y > b.frame.y ? 1 : 0);
 	return string.join(labels.map<string>((label) => {
-		UIInspectNode? row = session.inspectNode(label.parentHandle);
-		Color? ground = row.background;
+		Color? ground = session.tree.backgroundOf(label.parentHandle);
 		return f"{label.text}{ground != null && ground.a > 0 ? "*" : ""}";
 	}), ", ");
 }
@@ -78,8 +77,9 @@ void press(UISession session, string keys) {
 	UISession session = UISession.headless(800, 600, 120.0);
 	try {
 		State<bool> isOpen = State(true);
-		Choice sort = session.commands.choice("view.sort", "Sort", ["By Name", "By Date"]);
-		UI.window("Songs", 800, 600).body(UI.layers([UI.label("Songs"), UI.commandPalette(session.commands, isOpen)])).mount(session.host);
+		Commands commands = session.commands;
+		Choice sort = commands.choice("view.sort", "Sort", ["By Name", "By Date"]);
+		UI.window("Songs", 800, 600).body(UI.layers([UI.label("Songs"), UI.commandPalette(commands, isOpen)])).mount(session.host);
 		session.sync();
 		Console.print(sort.text);
 		session.dispatchEvent(UISyntheticEvent.TextInput(session.host.focusedHandle, "date"));

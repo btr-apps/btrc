@@ -439,6 +439,9 @@ class Contents(GpuCase):
 
     def main(self, kind: str) -> str:
         opened = f"createForBackend(GPUBackendKind.{kind})"
+        if kind == "Software":
+            # WebGPU promises this format to nobody, so the test asks for it by name.
+            opened = "GPUDevice.createSoftware(formats = [GPUFormat.D32FloatStencil8])"
         if kind == "D3D12":
             text = PROGRAM.replace("STORAGE\n", "").replace("\t\tSTORED\n", "").replace("import Contents.Kernels;\n", "")
         else:

@@ -5,7 +5,7 @@ import Library.Core.Math;
 import Library.Geometry.{Point, Rect};
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Pointer;
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, TextParts, ViewTree};
 import Library.UI.View.{Axis, View};
 
 /// What a view does with a pointer that is pressed on it.
@@ -24,10 +24,10 @@ public bool takesPressAt(ControlHost host, Point at) {
 	return !takerFrom(host, hit, PointerUse.Press).isNone || !takerFrom(host, hit, PointerUse.Drag).isNone;
 }
 
-/// The nearest view from the one at `at` outwards that uses a press so, as far as its window, or none. A control around it, such as a button,
-/// keeps its presses.
-public Handle<View> takerAt(ControlHost host, Point at, PointerUse use) {
-	return takerFrom(host, host.hitTest(at.x, at.y), use);
+/// The nearest view from the one at `at` outwards that uses a press of `button` so, as far as its window, or none. A control around it, such as
+/// a button, keeps its presses.
+public Handle<View> takerAt(ControlHost host, Point at, PointerUse use, MouseButton button = MouseButton.Primary) {
+	return takerFrom(host, host.hitTest(at.x, at.y), use, button);
 }
 
 /// In which directions a drag that `node` takes goes. For a finger that goes the other way `PointerMove` returns false once: the session has given
@@ -36,17 +36,22 @@ public Axis dragAxisOf(ControlHost host, Handle<View> node) {
 	return host.handlers[node].along || Axis.Both;
 }
 
-Handle<View> takerFrom(ControlHost host, Handle<View> target, PointerUse use) {
+Handle<View> takerFrom(ControlHost host, Handle<View> target, PointerUse use, MouseButton button = MouseButton.Primary) {
 	ViewTree tree = host.tree;
 	Handle<View> node = target;
 	while (tree.isValid(node)) {
-		if (host.handlers[node]?.hasUse(use) == true) {
+		if (host.handlers[node]?.hasUse(use, button) == true) {
 			return node;
 		}
-		ControlKind kind = tree.kindOf(node);
-		node = kind == ControlKind.Window || isLayer(kind) || controlIsInteractive(kind) && !controlIsContainer(kind) ? Handle() : tree.parentOf(node);
+		node = keepsPresses(tree, node) ? Handle() : tree.parentOf(node);
 	}
 	return Handle();
+}
+
+/// Whether no view around `node` gets a press on it: a control and a text that can be selected keep theirs, and a window and a layer end them.
+bool keepsPresses(ViewTree tree, Handle<View> node) {
+	ControlKind kind = tree.kindOf(node);
+	return kind == ControlKind.Window || isLayer(kind) || controlIsInteractive(kind) && !controlIsContainer(kind) || isSelectable(tree, node);
 }
 
 /// Whether a movement from `start` to `at` goes along `axis` more than across it.

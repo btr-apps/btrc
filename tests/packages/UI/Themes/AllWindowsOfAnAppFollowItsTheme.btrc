@@ -1,0 +1,107 @@
+//! The look of an app that has one of its own: its colors in each mode, its corners and its fonts, from the first picture on and after a
+//! change, and an error for a text that can't be read.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{UI, View, Window};
+
+class Quiet implements IUIApplication {
+	public Vector<Told> backends = [];
+	public Function<void(Quiet)>? person = null;
+	private const bool? packed;
+	public IUIServices services { get; private set; } = FallbackServices();
+	public Quiet(bool? packed) { self.packed = packed; }
+	public bool isApple { get => false; }
+	public bool hasManyWindows { get => true; }
+	public bool? isPackedForManyWindows { get => self.packed; }
+	public bool keepsKeys(string shortcut) { return isOneOfKeys(shortcut, ["Ctrl+N", "Ctrl+Shift+N", "Ctrl+W"], false); }
+	public void run(Function<void()> open, Function<void()>? _another, Function<void()> end) {
+		try {
+			open();
+			Function<void(Quiet)>? person = self.person;
+			if (person != null) { person(self); }
+		} finally { end(); }
+	}
+	@noThrow public void askForWindow() {}
+	public OpenedWindow openWindow(string _title, f64 width, f64 height) {
+		Told made = Told();
+		self.backends.push(made);
+		return OpenedWindow(made, Size(width, height), 60.0, 1.0, ThemeMode.Dark);
+	}
+}
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get => ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+Theme warm() {
+	return Theme().accent(light = Color.hex(0xB4430EFF), dark = Color.hex(0xFF9D5CFF)).corner(Corner.Medium, 14.0).family("Avenir Next").font(Font.LargeTitle, TextFont(34.0, FontWeight.Bold, "Didot"));
+}
+
+/// From their first picture on. An app whose theme has a text that can't be read doesn't start.
+@test void allWindowsOfAnAppFollowItsTheme() {
+	Test.prints([
+		"at the start: 14 14", "another one: 8 8",
+		"Ink.Accent can't be read on Ink.Surface in the mode ThemeMode.Light: #FFFFFF has a contrast of 1.1 to #F8F9FB, and a text needs 4.5. #707070 has it",
+	]);
+	Quiet system = Quiet(null);
+	useApplication(system);
+	State<bool> isWarm = State(true);
+	system.person = (quiet) => {
+		UISession? first = quiet.backends[0].session;
+		UISession? second = quiet.backends[1].session;
+		if (first == null || second == null) { return; }
+		Function<string()> corners = () => f"{first.host.look.view.mediumCorner} {second.host.look.view.mediumCorner}";
+		Console.print(f"at the start: {corners()}");
+		isWarm.value = false;
+		first.sync();
+		second.sync();
+		Console.print(f"another one: {corners()}");
+	};
+	UI.run((_commands) => [UI.window("1", 300, 300), UI.window("2", 300, 300)], theme = isWarm.value ? warm() : null);
+	system.person = null;
+	try {
+		UI.run((_commands) => [UI.window("1", 300, 300)], theme = Theme().accent(Color.white, Color.white));
+	} catch (IError error) { Console.print(error.message()); }
+}

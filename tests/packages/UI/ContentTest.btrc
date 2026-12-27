@@ -29,7 +29,7 @@ class Shelf {
 		self.commands = commands;
 		self.add = commands.receive("photos.add", "Add Photos", [ContentType.files([".png", ".jpg"])], (given) => {
 			Console.print(f"adds {string.join(given.files.map<string>((file) => file.name), ", ")} at {given.index || -1}");
-			commands.record(() => { Console.print("takes them away"); }, () => { Console.print("adds them again"); });
+			given.args.commands.record(() => { Console.print("takes them away"); }, () => { Console.print("adds them again"); });
 		}, menu = "File");
 		self.note = commands.receive("note.add", "Add a Note", [ContentType.text(), ContentType.files([".txt"], several = false)], (given) => {
 			Console.print(given.files.isEmpty ? f"notes {given.text}" : f"notes the file {given.files[0].name}");
@@ -85,10 +85,10 @@ PickedFile fileAt(string path) {
 @test void aMenuAsksForTheFilesOfTheCommand() {
 	Test.prints(["asks 'Add Photos' for png jpg, folders false, several true", "adds a.png at -1", "asks 'Add a Note' for txt, folders false, several false"]);
 	Shelf shelf = Shelf();
-	shelf.commands.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
+	shelf.commands.dialogs.askFiles = (title, endings, isSeveral, isFolders, chosen) => {
 		Console.print(f"asks '{title}' for {string.join(endings, " ")}, folders {isFolders}, several {isSeveral}");
-		return Run.start<bool>(() => true, (_done) => {
-			chosen(title == "Add Photos" ? [fileAt("a.png")] : []);
+		return Run.start<PathFacts?>(() => title == "Add Photos" ? factsOf("a.png") : null, (facts) => {
+			chosen(facts != null ? [facts.file()] : []);
 		});
 	};
 	shelf.commands.press("photos.add");

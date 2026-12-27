@@ -893,3 +893,7 @@ methods = [
 	{ name = "function2", c-result = "HRESULT", result = "i32", closed-value = "0", params = [{ name = "value0", c-type = "uintptr_t", type = "u64" }] },
 	{ name = "ask", c-result = "HRESULT", result = "i32", closed-value = "-2147467262", params = [{ name = "id", role = "view", view = "ForeignReadView", c-type = "const void *" }, { name = "result", c-type = "uintptr_t", type = "u64" }] },
 ]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["Classes.btrc"]

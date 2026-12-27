@@ -18,10 +18,12 @@ from functools import cache
 from pathlib import Path
 
 import real_headers
+from bound import language
 import shared_tools  # noqa: F401
 
 from btrc import bind_headers, loader, tools
-from btrc.conventions import BindingError, Convention, RawUnit
+from btrc.conventions import BindingError, Convention, load_surface
+from declared import RawUnit, Rows
 
 MACROS = {
     "API_AVAILABLE(...)": "__attribute__((availability(macos,introduced=10.15)))",
@@ -93,40 +95,17 @@ def macros(source: bind_headers.Source) -> dict[str, tuple[list[str] | None, str
     return found
 
 
-def spent() -> float:
-    """The processor time of this process, of the compilers that it ran, and of the tools that are open, which read the headers."""
-    own = os.times()
-    seconds = own.user + own.system + own.children_user + own.children_system
-    for process in tools.OPEN.values():
-        if (stat := Path(f"/proc/{process.pid}/stat")).exists():
-            seconds += sum(map(int, stat.read_text().rpartition(")")[2].split()[11:13])) / os.sysconf("SC_CLK_TCK")
-        else:
-            minutes, _, rest = subprocess.run(["ps", "-o", "time=", "-p", str(process.pid)], capture_output=True, text=True,
-                                              check=True).stdout.strip().rpartition(":")
-            seconds += int(minutes) * 60 + float(rest)
-    return seconds
-
-
 def ask(convention: Convention, request: bytes, *texts: bytes) -> list[bytes]:
     return bind_headers.ask(replace(convention, store=os.environ["BTRC_TOOL_STORE"]), "binder", request, *texts)
 
 
-def eval_int(convention: Convention, expr: str, type_ranges: dict | None = None, long_bits: int = 0) -> int | None:
-    """The value of a constant expression of C, without its type. `long` has the width that the convention gives it for
-    `type_ranges`, or `long_bits`, or no known one."""
-    if long_bits:
-        of_long = {"unsigned long": {"to": "number"}, "long": {"to": "number"}}
-        convention, type_ranges = replace(convention, type_maps=of_long), {"number": (0, (1 << long_bits) - 1)}
-    text = f'# 1 "{bind_headers.MANIFEST}"\n#define VALUE {expr}\n# 1 "{bind_headers.VALUES}"\n"{bind_headers.VALUES}:VALUE" {expr}\n'
-    unit = answered(convention, type_ranges or {}, "", "", text.encode())
-    return int(unit.consts["VALUE"].value) if "VALUE" in unit.consts and unit.consts["VALUE"].value else None
-
-
 def answered(convention: Convention, ranges: dict, bool_type: str, header: str, text: bytes) -> RawUnit:
     """What the tool finds in the output of a compiler."""
-    said, *kinds = ask(convention, bind_headers.request(convention, ranges, bool_type, header=header, stated=False, divided=False), text)
+    request = json.loads(bind_headers.request(convention, load_surface(language()), header=header, stated=False, divided=False))
+    request |= {"flag": bool_type, "ranges": {name: [low < 0, (high - low).bit_length()] for name, (low, high) in ranges.items()}}
+    said, *kinds = ask(convention, json.dumps(request).encode(), text)
     said = json.loads(said)
-    unit = RawUnit(*map(bind_headers.Rows, kinds), macros=frozenset(said["macros"]))
+    unit = RawUnit(*map(Rows, kinds), macros=frozenset(said["macros"]), parts=(text,))
     unit.c_included_paths = {None, *(path for _, path in said["included"][0])}
     return unit
 

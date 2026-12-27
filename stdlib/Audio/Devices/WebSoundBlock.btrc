@@ -1,0 +1,53 @@
+//! WebSoundBlock: the script with which a browser's audio thread runs the program itself, for a program with threads.
+
+import Library.Interop.Web.ScopePlace;
+
+/// The name of the script's class.
+const string SOUND_BLOCK = "btrc-sound-block";
+
+/// The most channels that Web Audio promises for one node, and the most frames that the script gives the program at a time.
+const i64 MOST_WEB_CHANNELS = 32;
+const i64 WEB_BLOCK = 128;
+
+/// Room for a block of the microphone's and one of the speaker's.
+const i64 MOST_BLOCK_BYTES = 2 * MOST_WEB_CHANNELS * WEB_BLOCK * 4;
+
+/// What the program's function for a block returns. It gives the last one also when nobody has it any more.
+const i32 BLOCK_IS_SILENT = 0;
+const i32 BLOCK_IS_MADE = 1;
+
+/// Calls the program for each block, with packed samples in the program's memory: those of the microphone, and behind them room for those of
+/// the speaker. The views of them stay valid when the memory gets longer, since memory that several threads share never moves.
+string soundBlockScript() {
+	return scopeScript() + string.join([
+		"registerProcessor('btrc-sound-block', class extends AudioWorkletProcessor {",
+		"constructor({ processorOptions: given }) {",
+		"super();",
+		"const { call, context, fail } = programOf(given), { block, inputs, outputs, most, halt } = given, buffer = given.memory.buffer;",
+		"Object.assign(this, { call, context, fail, block, inputs, outputs, most, halt });",
+		"this.heard = new Float32Array(buffer, block, most * inputs);",
+		"this.played = new Float32Array(buffer, block + most * inputs * 4, most * outputs);",
+		"}",
+		"process([from], [to]) {",
+		"const { heard, played, inputs, outputs, most } = this, frames = to[0].length;",
+		"if (Atomics.load(this.halt, 0) !== 0) return false;",
+		"for (let done = 0; done < frames; done += most) {",
+		"const count = Math.min(frames - done, most);",
+		"for (let each = 0; each < inputs; each++) {",
+		"const own = from[each];",
+		"for (let frame = 0; frame < count; frame++) heard[frame * inputs + each] = own ? own[done + frame] : 0;",
+		"}",
+		"let state = -1;",
+		"try { state = this.call(this.block, count, currentTime + done / sampleRate, this.context); } catch (error) { this.fail(this.port, error); }",
+		"if (state < 0) return false;",
+		"if (state === 0) continue;",
+		"for (let each = 0; each < outputs; each++) {",
+		"const own = to[each];",
+		"for (let frame = 0; frame < count; frame++) own[done + frame] = played[frame * outputs + each];",
+		"}",
+		"}",
+		"return true;",
+		"}",
+		"});",
+	], "\n");
+}

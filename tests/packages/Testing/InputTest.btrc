@@ -98,9 +98,15 @@ void press(UISession session, Vector<Handle<View>> path) {
 		Handle<View> grid = node(session, card, ControlKind.Grid, "grid", 200.0, 100.0);
 		Handle<View> title = node(session, grid, ControlKind.Label, "title", 80.0, 20.0);
 		Handle<View> cover = node(session, grid, ControlKind.Image, "cover", 80.0, 40.0);
-		host.onClick(play, (Handle<View> clicked) => { Console.print("play"); });
-		host.onToggled(loop, (Handle<View> clicked, bool on) => { Console.print(f"loop {on}"); });
-		host.onClick(card, (Handle<View> clicked) => { Console.print("card"); });
+		host.onClick(play, (Handle<View> clicked) => {
+			Console.print("play");
+		});
+		host.onToggled(loop, (Handle<View> clicked, bool on) => {
+			Console.print(f"loop {on}");
+		});
+		host.onClick(card, (Handle<View> clicked) => {
+			Console.print("card");
+		});
 		session.sync();
 		press(session, [play]);
 		press(session, [play, cover]);
@@ -128,7 +134,9 @@ void during(string what, Function<void(UISession, Handle<View>)> between) {
 		Handle<View> cell = node(session, root, ControlKind.Grid, "cell", 640.0, 400.0);
 		Handle<View> play = node(session, cell, ControlKind.Button, "play", 200.0, 100.0);
 		session.tree.setGridPlacement(play, 0, 0);
-		session.host.onClick(play, (Handle<View> clicked) => { Console.print("click"); });
+		session.host.onClick(play, (Handle<View> clicked) => {
+			Console.print("click");
+		});
 		session.sync();
 		bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(20.0, 20.0), 1000)));
 		between(session, play);
@@ -146,9 +154,15 @@ void during(string what, Function<void(UISession, Handle<View>)> between) {
 		"covered: true true false true", "closed", "true true", "false false",
 	]);
 	during("nothing", (UISession session, Handle<View> play) => {});
-	during("removed", (UISession session, Handle<View> play) => { session.host.destroySubtree(play); });
-	during("disabled", (UISession session, Handle<View> play) => { session.tree.setEnabled(play, false); });
-	during("hidden", (UISession session, Handle<View> play) => { session.tree.setVisible(play, false); });
+	during("removed", (UISession session, Handle<View> play) => {
+		session.host.destroySubtree(play);
+	});
+	during("disabled", (UISession session, Handle<View> play) => {
+		session.tree.setEnabled(play, false);
+	});
+	during("hidden", (UISession session, Handle<View> play) => {
+		session.tree.setVisible(play, false);
+	});
 	during("disabled for a while", (UISession session, Handle<View> play) => {
 		session.tree.setEnabled(play, false);
 		session.sync();
@@ -163,8 +177,13 @@ void during(string what, Function<void(UISession, Handle<View>)> between) {
 	});
 	opened((UISession session, Handle<View> root) => { // a click that removes its own node, also as the first of two
 		Handle<View> close = button(session, root, "close");
-		session.host.onClick(close, (Handle<View> clicked) => { Console.print("closed"); session.host.destroySubtree(clicked); });
-		session.host.onDoubleClick(close, (Handle<View> clicked) => { Console.print("twice"); });
+		session.host.onClick(close, (Handle<View> clicked) => {
+			Console.print("closed");
+			session.host.destroySubtree(clicked);
+		});
+		session.host.onDoubleClick(close, (Handle<View> clicked) => {
+			Console.print("twice");
+		});
 		session.sync();
 		for (i64 time = 1000; time < 3000; time += 1000) {
 			bool down = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(5.0, 5.0), time)));
@@ -182,8 +201,12 @@ void during(string what, Function<void(UISession, Handle<View>)> between) {
 	opened((UISession session, Handle<View> root) => {
 		Handle<View> mute = button(session, root, "mute");
 		Handle<View> name = node(session, root, ControlKind.TextField, "name", 200.0, 28.0);
-		session.host.onClick(mute, (Handle<View> clicked) => { Console.print("mute"); });
-		session.commands.action("play", "Plays or pauses", () => { Console.print("play"); });
+		session.host.onClick(mute, (Handle<View> clicked) => {
+			Console.print("mute");
+		});
+		session.commands.action("play", "Plays or pauses", () => {
+			Console.print("play");
+		});
 		session.sync();
 		Vector<string> chords = ["Space", "Return", "p", "Shift+P", "Ctrl+P"];
 		for chord in chords {
@@ -201,7 +224,9 @@ void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 	JSONValue call = JSONValue.Object({"name": JSONValue.Text(method), "arguments": JSONValue.Object(params)});
 	JSONValue request = JSONValue.Object({"id": JSONValue.Int(1), "method": JSONValue.Text("tools/call"), "params": call});
 	string said = "{}";
-	driver.answer(JSON.stringify(request), (reply) => { said = reply; });
+	driver.answer(JSON.stringify(request), (reply) => {
+		said = reply;
+	});
 	Map<string, JSONValue> answer = JSON.asObject(JSON.parse(said)) || Map<string, JSONValue>();
 	Map<string, JSONValue> error = JSON.asObject(answer["error"]) || Map<string, JSONValue>();
 	Map<string, JSONValue> told = JSON.asObject(answer["result"]) || Map<string, JSONValue>();
@@ -213,11 +238,11 @@ void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 }
 
 @test void theDriverSaysWhenNothingTookTheInput() {
-	Test.needs(TestNeed.POSIX);
+	Test.needs(TestNeed.Sockets);
 	Test.prints([
 		"drag false", "drag false", "pointerUp false", "pointerMove false", "click false", "click false", "click false",
 		"toggleSwitch false", "toggleSwitch false", "textInput false", "setSlider false",
-		"the app shows no TextField or SearchField", "the app shows no Slider", "the app shows no Switch",
+		"the app shows no TextField or SearchField or PasswordField or TextArea", "the app shows no Slider", "the app shows no Switch",
 		"the app shows no Viewport", "textInput true",
 		"the app shows 2 nodes that this could be for: name one with 'tag' or 'handle'", "textInput true",
 		"|one field|the one with the focus", "false", "true", "drag true", "drag false",
@@ -267,10 +292,14 @@ void ask(UIDriver driver, string method, Map<string, JSONValue> params) {
 				Rect at = Expect.notNull(session.inspectNode(slider)).frame;
 				Map<string, JSONValue> along = {"x0": JSONValue.Number(at.x + 20.0), "y0": JSONValue.Number(at.y + 15.0), "x1": JSONValue.Number(at.x + 120.0), "y1": JSONValue.Number(at.y + 15.0)};
 				ask(driver, "drag", along);
-				session.host.onSliderChanged(slider, (moved, _value, _phase) => { session.host.destroySubtree(moved); });
+				session.host.onSliderChanged(slider, (moved, _value, _phase) => {
+					session.host.destroySubtree(moved);
+				});
 				ask(driver, "drag", along);
 				Handle<View> play = button(session, root, "play");
-				session.host.onClick(play, (Handle<View> clicked) => { Console.print("play"); });
+				session.host.onClick(play, (Handle<View> clicked) => {
+					Console.print("play");
+				});
 				session.sync();
 				Rect from = Expect.notNull(session.inspectNode(play)).frame;
 				ask(driver, "drag", {"x0": JSONValue.Number(from.x + 3.0), "y0": JSONValue.Number(from.y + 3.0), "x1": x, "y1": y});
