@@ -1,0 +1,84 @@
+//! The numbers of TLS, the statuses of HTTP and the types of files, as their registries have them.
+
+import Library.Net.{HTTPStatus, MIMEType, TLSWireTable};
+import Library.Testing.Expect;
+
+/// The numbers from 0 to `most` that `isKnown` takes.
+Vector<i64> known(i64 most, Function<bool(i64)> isKnown) {
+	Vector<i64> found = [];
+	for (i64 number = 0; number <= most; number += 1) {
+		if (isKnown(number)) {
+			found.push(number);
+		}
+	}
+	return found;
+}
+
+/// RFC 8446, B.1 to B.4 and 4.2.3, and for the group of X25519 with ML-KEM draft-ietf-tls-ecdhe-mlkem. The library has no name for the groups and
+/// schemes that it doesn't speak.
+@test void everyNumberOfTlsIsTheOneThatItWasWrittenFor() {
+	Expect.equalItems(known(255, (number) => TLSContentType.of(u8(number)) != null), [20, 21, 22, 23]);
+	Expect.equalItems(known(255, (number) => TLSHandshakeType.of(u8(number)) != null), [1, 2, 4, 5, 8, 11, 13, 15, 20, 24, 254]);
+	Expect.equalItems(known(65535, (number) => TLSCipherSuite.of(u16(number)) != null), [0x1301, 0x1302, 0x1303]);
+	Expect.equalItems(known(65535, (number) => TLSNamedGroup.of(u16(number)) != null), [0x0017, 0x0018, 0x001D, 0x11EC]);
+	Expect.equalItems(known(65535, (number) => TLSSignatureScheme.of(u16(number)) != null), [0x0401, 0x0403, 0x0501, 0x0503, 0x0601, 0x0804, 0x0805, 0x0806, 0x0807, 0x0809, 0x080A, 0x080B]);
+	Expect.isTrue(TLSContentType.of(20) == TLSContentType.ChangeCipherSpec && TLSContentType.of(21) == TLSContentType.Alert);
+	Expect.isTrue(TLSContentType.of(22) == TLSContentType.Handshake && TLSContentType.of(23) == TLSContentType.ApplicationData);
+	Expect.isTrue(TLSHandshakeType.of(1) == TLSHandshakeType.ClientHello && TLSHandshakeType.of(2) == TLSHandshakeType.ServerHello);
+	Expect.isTrue(TLSHandshakeType.of(4) == TLSHandshakeType.NewSessionTicket && TLSHandshakeType.of(5) == TLSHandshakeType.EndOfEarlyData);
+	Expect.isTrue(TLSHandshakeType.of(8) == TLSHandshakeType.EncryptedExtensions && TLSHandshakeType.of(11) == TLSHandshakeType.Certificate);
+	Expect.isTrue(TLSHandshakeType.of(13) == TLSHandshakeType.CertificateRequest && TLSHandshakeType.of(15) == TLSHandshakeType.CertificateVerify);
+	Expect.isTrue(TLSHandshakeType.of(20) == TLSHandshakeType.Finished && TLSHandshakeType.of(24) == TLSHandshakeType.KeyUpdate);
+	Expect.isTrue(TLSHandshakeType.of(254) == TLSHandshakeType.MessageHash);
+	Expect.isTrue(TLSSignatureScheme.of(0x0403) == TLSSignatureScheme.EcdsaSecp256r1Sha256 && TLSSignatureScheme.of(0x0804) == TLSSignatureScheme.RsaPssRsaeSha256);
+	for each in [(i64(0x1301), "TLS_AES_128_GCM_SHA256"), (0x1302, "TLS_AES_256_GCM_SHA384"), (0x1303, "TLS_CHACHA20_POLY1305_SHA256")] {
+		var (number, name) = each;
+		TLSCipherSuite? suite = TLSCipherSuite.of(u16(number));
+		Expect.equal(suite == null ? "none" : tlsCipherSuiteName(suite), name);
+	}
+	for each in [(i64(0x0017), "secp256r1"), (0x0018, "secp384r1"), (0x001D, "x25519"), (0x11EC, "X25519MLKEM768")] {
+		var (number, name) = each;
+		TLSNamedGroup? group = TLSNamedGroup.of(u16(number));
+		Expect.equal(group == null ? "none" : tlsNamedGroupName(group), name);
+	}
+}
+
+/// RFC 8446, B.2, without those that it calls reserved.
+Vector<(i64, string)> alerts() {
+	return [(0, "close_notify"), (10, "unexpected_message"), (20, "bad_record_mac"), (22, "record_overflow"), (40, "handshake_failure"), (42, "bad_certificate"), (43, "unsupported_certificate"), (44, "certificate_revoked"), (45, "certificate_expired"), (46, "certificate_unknown"), (47, "illegal_parameter"), (48, "unknown_ca"), (49, "access_denied"), (50, "decode_error"), (51, "decrypt_error"), (70, "protocol_version"), (71, "insufficient_security"), (80, "internal_error"), (86, "inappropriate_fallback"), (90, "user_canceled"), (109, "missing_extension"), (110, "unsupported_extension"), (112, "unrecognized_name"), (113, "bad_certificate_status_response"), (115, "unknown_psk_identity"), (116, "certificate_required"), (120, "no_application_protocol")];
+}
+
+@test void everyAlertHasTheNameThatTheRfcGivesIt() {
+	Map<i64, string> names = {};
+	for alert in alerts() {
+		var (number, name) = alert;
+		names[number] = name;
+	}
+	for (i64 number = 0; number < 256; number += 1) {
+		Expect.equal(tlsAlertName(u8(number)), names[number] || "unknown_alert", f"{number}");
+		Expect.equal(TLSAlertDescription.of(u8(number)) != null, names.has(number), f"{number}");
+	}
+}
+
+/// https://www.iana.org/assignments/http-status-codes, with 418 as RFC 2324 names it.
+Vector<(i64, string)> statuses() {
+	return [(100, "Continue"), (101, "Switching Protocols"), (102, "Processing"), (103, "Early Hints"), (200, "OK"), (201, "Created"), (202, "Accepted"), (203, "Non-Authoritative Information"), (204, "No Content"), (205, "Reset Content"), (206, "Partial Content"), (207, "Multi-Status"), (208, "Already Reported"), (226, "IM Used"), (300, "Multiple Choices"), (301, "Moved Permanently"), (302, "Found"), (303, "See Other"), (304, "Not Modified"), (305, "Use Proxy"), (307, "Temporary Redirect"), (308, "Permanent Redirect"), (400, "Bad Request"), (401, "Unauthorized"), (402, "Payment Required"), (403, "Forbidden"), (404, "Not Found"), (405, "Method Not Allowed"), (406, "Not Acceptable"), (407, "Proxy Authentication Required"), (408, "Request Timeout"), (409, "Conflict"), (410, "Gone"), (411, "Length Required"), (412, "Precondition Failed"), (413, "Content Too Large"), (414, "URI Too Long"), (415, "Unsupported Media Type"), (416, "Range Not Satisfiable"), (417, "Expectation Failed"), (418, "I'm a Teapot"), (421, "Misdirected Request"), (422, "Unprocessable Content"), (423, "Locked"), (424, "Failed Dependency"), (425, "Too Early"), (426, "Upgrade Required"), (428, "Precondition Required"), (429, "Too Many Requests"), (431, "Request Header Fields Too Large"), (451, "Unavailable For Legal Reasons"), (500, "Internal Server Error"), (501, "Not Implemented"), (502, "Bad Gateway"), (503, "Service Unavailable"), (504, "Gateway Timeout"), (505, "HTTP Version Not Supported"), (506, "Variant Also Negotiates"), (507, "Insufficient Storage"), (508, "Loop Detected"), (510, "Not Extended"), (511, "Network Authentication Required")];
+}
+
+@test void everyStatusHasItsRegisteredPhrase() {
+	Map<i64, string> phrases = {};
+	for status in statuses() {
+		var (code, phrase) = status;
+		phrases[code] = phrase;
+	}
+	for (i64 code = -1; code <= 1000; code += 1) {
+		Expect.equal(HTTPStatus.reasonPhrase(i32(code)), phrases[code] || "Unknown", f"{code}");
+		Expect.equal(i64(u8(HTTPStatus.category(i32(code)))), phrases.has(code) ? code / 100 : 0, f"{code}");
+	}
+}
+
+@test void aFileHasItsRegisteredType() {
+	Expect.equal(MIMEType.fromExtension("opus"), "audio/ogg", "RFC 7845, 9");
+	Expect.equal(MIMEType.fromExtension("mkv"), "video/matroska", "RFC 9559, 27.18.1");
+	Expect.equal(MIMEType.fromExtension("dll"), "application/vnd.microsoft.portable-executable", "the registry of media types at IANA");
+}

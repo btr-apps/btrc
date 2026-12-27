@@ -14,7 +14,9 @@ import Library.UI.View.{UI, View};
 /// What a person sees at a point: the text of a row, or the title of a button.
 string at(UISession session, f64 x, f64 y) {
 	Handle<View> node = session.host.hitTest(x, y);
-	if (node.isNone) { return "no node"; }
+	if (node.isNone) {
+		return "no node";
+	}
 	string text = session.tree.textOf(node);
 	string title = session.tree.titleOf(node);
 	return !text.isEmpty ? text : !title.isEmpty ? title : "nothing";
@@ -34,12 +36,16 @@ void press(UISession session, f64 x, f64 y) {
 	UISession session = UISession.headless(400, 600, 60.0);
 	try {
 		Vector<string> names = [];
-		for (i64 i = 0; i < 1000; i += 1) { names.push(f"row {i}"); }
+		for (i64 i = 0; i < 1000; i += 1) {
+			names.push(f"row {i}");
+		}
 		StateList<string> rows = StateList<string>(names);
 		Selection chosen = Selection();
 		i64 counted = 0;
 		State<bool> isOpen = State(false);
-		View count = UI.button(session.commands.action("count", "Count", () => { counted += 1; })).height(40.0);
+		View count = UI.button(session.commands.action("count", "Count", () => {
+			counted += 1;
+		})).height(40.0);
 		View more = UI.popover(UI.label("more").height(60.0), isOpen);
 		View list = UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(24.0), selection = chosen);
 		View notes = UI.scroll(UI.column([UI.label("notes").height(20.0), more, UI.label("the end").height(900.0)], gap = 0.0));
@@ -61,10 +67,14 @@ void press(UISession session, f64 x, f64 y) {
 		session.dispatchEvent(UISyntheticEvent.Scroll(notes.handle, 0.0, 40.0));
 		session.sync();
 		Handle<View> over = session.host.hitTest(20.0, 360.0);
-		while (!over.isNone && over != more.handle) { over = session.tree.parentOf(over); }
+		while (!over.isNone && over != more.handle) {
+			over = session.tree.parentOf(over);
+		}
 		Console.print(f"above the notes the popover: {over == more.handle}");
 		isOpen.value = false;
 		session.sync();
 		Console.print(f"without the popover: {at(session, 20.0, 360.0)}");
-	} finally { session.close(); }
+	} finally {
+		session.close();
+	}
 }

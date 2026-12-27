@@ -398,6 +398,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	/// Moves the animations and shows what has changed. Returns how many nodes were arranged.
 	private i64 moveOn(f64 seconds) {
 		self.isAsked = false;
+		self.pointing.tell();
 		self.followPatches();
 		self.host.motions.tick(self.host, seconds);
 		return self.sync();
@@ -678,7 +679,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 			case UISyntheticEvent.PointerUp(pointer):
 				return self.pointing.release(pointer);
 			case UISyntheticEvent.PointerCancel(pointer):
-				return self.pointing.isPressing(pointer) && self.pointing.cancel();
+				return self.pointing.lose(pointer);
 			case UISyntheticEvent.Hover(pointer):
 				return self.pointing.hover(pointer);
 			case UISyntheticEvent.Wheel(pointer, x, y):
@@ -799,6 +800,9 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		} catch (IError ignored) {}
 		try {
 			self.app?.forget(self);
+		} catch (IError ignored) {}
+		try {
+			self.pointing.close();
 		} catch (IError ignored) {}
 		try {
 			Handle<View> rootH = self.host.root;

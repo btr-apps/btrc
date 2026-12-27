@@ -7,9 +7,10 @@ import Library.Core.Text.TextBuffer;
 import Library.Image.Color;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
+import Library.UI.Input.Pointer;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, LookParts, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeHandlers, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 
 /// The width or height of a view that has to have none. Every display rounds it to 0.
@@ -290,6 +291,26 @@ public class View {
 				@weak(host).commands?.press(command.name);
 			};
 			host.tree.markDirtySlot(host.tree.requireSlot(node), PROP_BIT_PURPOSE);
+		});
+	}
+
+	/// Calls `begins` as soon as a finger, a pen or `button` of a mouse presses the view, and `ends` when that is released, wherever it is by
+	/// then: for the key of a piano, or for what goes on while it's held. A button that does something once is `UI.button`.
+	///
+	/// Each finger and each button counts for itself, so many views can be pressed at once, and one by many fingers. For each `begins` there is
+	/// one `ends`, also when the view goes away meanwhile, or the system takes the finger. The pointer's place counts from the top left
+	/// of the view. A view that uses the secondary button opens no menu with it.
+	///
+	/// ```btrc ignore
+	/// key.press((pointer) => { synth.on(note, pointer.pressure); }, () => { synth.off(note); })
+	/// screen.press((pointer) => { guest.hold(pointer.at, 3); }, () => { guest.release(3); }, MouseButton.Middle)
+	/// ```
+	public View press(@ui Function<void(Pointer)> begins, @ui Function<void()>? ends = null, MouseButton button = MouseButton.Primary) {
+		return self.onSurface((host, node) => {
+			NodeHandlers own = host.handlersFor(node);
+			Vector<PressTaker> presses = own.presses || Vector<PressTaker>();
+			presses.push(PressTaker(button, begins, ends));
+			own.presses = presses;
 		});
 	}
 
