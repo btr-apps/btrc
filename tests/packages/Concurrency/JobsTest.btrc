@@ -189,6 +189,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void aCancelledJobFreesItsRoomAndItsObject() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "2", "true", "false", "false", "false"]);
 
 	Atomic<i64> ends = Atomic<i64>(0);
@@ -208,6 +209,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 
 /// Job 1 goes stale in the queue. Job 3 arrives stale. Only job 4 can use the last slot.
 @test void aMovedJobBelongsToTheLanesGenerationOfNow() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "2", "2", "4", "2"]);
 
 	Held held = Held(3);
@@ -227,6 +229,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 
 /// `close` waits for them, except in a job of the same queue, which would wait for itself.
 @test void closingEndsTheJobsThatRun() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "true", "1", "0"]);
 
 	Atomic<i64> running = Atomic<i64>(0);
@@ -271,6 +274,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void jobsAndRangesAllocateNothing() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0", "0"]);
 
 	Held held = Held(2);
@@ -298,6 +302,7 @@ i64 countFine(i64 rounds, Function<bool(i64)> isFine) {
 }
 
 @test void movedAndCancelledJobsRunInTheOrderOfAModel() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["200"]);
 	Console.print(countFine(200, (i64 seed) => againstModel(u64(seed) * 7919)));
 }
@@ -409,6 +414,7 @@ void closeWhileJobsCome(i64 rounds, i64 turns, bool fromThreads) {
 
 /// From a job of the queue, and from threads outside.
 @test void noJobStaysInAQueueThatClosesWhileItComes() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0 0 0", "0 0 0"]);
 	closeWhileJobsCome(500, 8, false);
 	closeWhileJobsCome(500, 0, true);

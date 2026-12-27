@@ -1,0 +1,15 @@
+//! Mistakes with functions of Apple's frameworks.
+//! Written by hand.
+
+import InteropErrors.Locks;
+import Library.Interop.Apple.RawMac;
+
+/// The class PowerAssertion ends it, once. A program that could call this function too would end it twice.
+void theFunctionThatEndsAPowerAssertionIsPrivate(u32 assertion) {
+	IOPMAssertionRelease(assertion); // 2: error E0101: unknown name 'IOPMAssertionRelease'
+}
+
+/// The convention names the protocol that declares `lock`. The method waits in each class that has it.
+@ui void codeOfTheWindowCannotCallAMethodThatWaits(NSRecursiveLock lock) {
+	NSRecursiveLock_lock(lock); // 2: error E0136: 'NSRecursiveLock_lock' has effect 'blocks:threadWait', forbidden here (blocks): let another thread do it, with 'Background<T>.run' of Library.Core, which returns at once
+}
