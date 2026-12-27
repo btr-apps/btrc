@@ -6,7 +6,7 @@ import Library.Geometry.{Point, Rect};
 import Library.System.PickedFile;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.{Drop, HeldKeys};
-import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, NodeStorage, Session, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, FocusScopes, NodeHandlers, NodeStorage, Session, TextParts, ViewTree, ViewportScroll};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
@@ -329,8 +329,12 @@ public class Drops {
 			ViewportMode mode = tree.kindOf(view) == ControlKind.Viewport ? tree.viewportModeOf(view) : ViewportMode.Fixed;
 			Rect? shown = mode != ViewportMode.Fixed ? self.host.layout.shownOf(tree, view) : null;
 			if (shown != null) {
+				Point from = Point(tree.viewportScrollXOf(view), tree.viewportScrollYOf(view));
 				f64 across = mode == ViewportMode.ScrollY ? 0.0 : speedAt(at.x - shown.x, shown.width);
 				f64 down = mode == ViewportMode.ScrollX ? 0.0 : speedAt(at.y - shown.y, shown.height);
+				Point to = movedCamera(self.host, view, from, across, down);
+				across = to.x != from.x ? across : 0.0;
+				down = to.y != from.y ? down : 0.0;
 				if (across != 0.0 || down != 0.0) {
 					self.scrolled = view;
 					self.speed = Point(across, down);

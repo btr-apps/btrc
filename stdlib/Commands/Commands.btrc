@@ -114,11 +114,14 @@ public class Commands implements IUndoLog {
 	private i64 numbered = 0;
 	/// Those that work in the background now.
 	const StartedCommands started = StartedCommands();
+	/// All titles that follow a state, cached until one of them changes.
+	private const Computed<string> shownTitles;
 
 	/// Keeps the last `undoLimit` steps, and the last `journalLimit` entries of the journal.
 	public Commands(i64 undoLimit = UNDO_LIMIT, i64 journalLimit = JOURNAL_LIMIT) {
 		self.history = CommandHistory(undoLimit);
 		self.journal = CommandJournal(journalLimit);
+		self.shownTitles = Computed<string>(() => @weak(self)?.currentTitles() || "");
 	}
 
 	/// Adds a command and the function that does it. A command of the same name is replaced. The function reaches these commands
@@ -288,16 +291,16 @@ public class Commands implements IUndoLog {
 	}
 
 	/// All titles that follow a state, Undo and Redo first, so that a menu that keeps its rows knows when to make them again.
-	public string titles {
-		get {
-			string all = f"{self.labelOf(UNDO)}\n{self.labelOf(REDO)}";
-			for each in self.registered.value.values() {
-				if (each.title != null) {
-					all = f"{all}\n{each.label}";
-				}
+	public string titles { get => self.shownTitles.value; }
+
+	private string currentTitles() {
+		string all = f"{self.labelOf(UNDO)}\n{self.labelOf(REDO)}";
+		for each in self.registered.value.values() {
+			if (each.title != null) {
+				all = f"{all}\n{each.label}";
 			}
-			return all;
 		}
+		return all;
 	}
 
 	/// Undoes the last step, for a button and a menu. Its title names the step: "Undo Rename Layer". It can run while there is one.

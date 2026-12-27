@@ -454,7 +454,9 @@ public class UI {
 				UI.edit<string>(value, text, DragPhase.Move);
 			});
 			host.onTextEnded(node, (_node, text, isKept) => {
-				UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				if (field != null || !isKept || value.peek() != text) {
+					UI.edit<string>(value, text, isKept ? DragPhase.End : DragPhase.Cancel);
+				}
 			});
 		}).bind<string>(() => value.value, (host, node, now) => {
 			host.tree.setText(node, now);

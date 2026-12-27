@@ -227,8 +227,16 @@ NSView? makeLabel() {
 	return label;
 }
 
-/// Creates the real native macOS AppKit peer view for `kind`.
-NSView? createNativeControlView(ControlKind kind, NSView? windowRoot) {
+/// Creates the real native macOS AppKit peer view for `kind`, tagging controls with `tag` when positive.
+NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, i64 tag = 0) {
+	NSView? made = makeNativeControlView(kind, windowRoot);
+	if (made != null && tag > 0 && (isAppKitControlKind(kind) || kind == ControlKind.Label)) {
+		NSControl_setTag(made, tag);
+	}
+	return made;
+}
+
+NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 	switch (kind) {
 		case ControlKind.Window:
 			return windowRoot != null ? windowRoot : makeFlippedView("BtrcUiFlippedView");

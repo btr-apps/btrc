@@ -5,6 +5,7 @@ import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.Items.ShownItem;
+import Library.UI.Layout.LayoutFrame;
 import Library.UI.Services.Links;
 import Library.UI.Tree.{ControlHost, FieldParts, LookParts, NodeColors, NodeMenu, NodeStorage, ValueText, ViewTree};
 import Library.UI.View.View;
@@ -27,4 +28,18 @@ i64 visibleChildCount(ViewTree tree, Handle<View> handle) {
 		child = nodes.nextSiblings[child];
 	}
 	return count;
+}
+
+/// Every visible node of `host` in solved Z-sorted topological order.
+Vector<UIInspectNode> inspectedTree(ControlHost host) {
+	LayoutFrame fr = host.layout.frame;
+	Vector<UIInspectNode> out = Vector<UIInspectNode>(fr.visibleNodeCount);
+	for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
+		Handle<View> h = host.tree.handleAtSlot(fr.topoSlotAt(i));
+		UIInspectNode? snap = host.inspectNode(h);
+		if (snap != null) {
+			out.push(snap);
+		}
+	}
+	return out;
 }

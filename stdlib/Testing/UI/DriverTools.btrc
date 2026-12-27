@@ -187,14 +187,6 @@ class DriverTools {
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
 			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)), held,
 		]), (args) => tools.drag(args));
-		made.register(Command("drop", description = "Drops files, a text or what another node gives on a node, as a person does with the pointer", parameters = [
-			handle, tag,
-			CommandParameter("files", ParameterKind.List, false, "The paths of the files", JSONValue.Array([])),
-			CommandParameter("text", description = "The text", fallback = JSONValue.Text("")),
-			CommandParameter("from", ParameterKind.Integer, false, "The handle of the node that gives something"),
-			CommandParameter("x", ParameterKind.Number, false, "From the left of the node, or its middle"),
-			CommandParameter("y", ParameterKind.Number, false, "From the top of the node, or its middle"), held,
-		]), (args) => tools.drop(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
 			Handle<View> node = tools.inputNode(args, [ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea]);
 			return tools.sendTo(node, UISyntheticEvent.TextInput(node, args.text("text")));
@@ -247,6 +239,14 @@ class DriverTools {
 		made.registerBackground(Command("pick", description = "Answers the question for files that the app asks now, as a person does in the dialog. The app then reads the files at these paths, or writes the one where it saves", parameters = [
 			CommandParameter("files", ParameterKind.List, description = "Whole paths from the root of the disk, or nothing to cancel"),
 		]), (args) => DriverTools.pick(args.texts("files")));
+		made.registerBackground(Command("drop", description = "Drops files, a text or what another node gives on a node, as a person does with the pointer", parameters = [
+			handle, tag,
+			CommandParameter("files", ParameterKind.List, false, "The paths of the files", JSONValue.Array([])),
+			CommandParameter("text", description = "The text", fallback = JSONValue.Text("")),
+			CommandParameter("from", ParameterKind.Integer, false, "The handle of the node that gives something"),
+			CommandParameter("x", ParameterKind.Number, false, "From the left of the node, or its middle"),
+			CommandParameter("y", ParameterKind.Number, false, "From the top of the node, or its middle"), held,
+		]), (args) => tools.drop(args));
 		made.register(Command("inspect", description = "Lists every node and the questions that wait for an answer, or tells of one node", parameters = [handle, tag]), (args) => tools.inspect(args));
 		made.registerBackground(Command("screenshot", description = "Takes a picture, and writes it as PNG if there's a path", parameters = [CommandParameter("path", required = false)]), (args) => tools.screenshot(args));
 		made.registerBackground(Command("telemetry", description = "Tells what the process uses, how frames were paced, and whether it stalled"), (args) => tools.measured(args));
@@ -341,7 +341,7 @@ class DriverTools {
 	}
 
 	/// Drops something in the middle of a node, or at a place in it.
-	private JSONValue drop(CommandArguments args) {
+	private Run drop(CommandArguments args) {
 		Handle<View> node = self.namedNode(args);
 		Vector<string> paths = args.texts("files");
 		string text = args.text("text");
@@ -352,10 +352,23 @@ class DriverTools {
 			throw InvalidArgumentError("there's nothing to drop: give 'files', 'text' or 'from'");
 		}
 		Handle<View> source = args.has("from") ? Handle<View>(u64(Math.max(0, args.integer("from")))) : Handle();
+		HeldKeys held = DriverTools.keysIn(args);
 		for each in self.target.inspectTree() {
 			if (each.handle == node) {
 				Point at = Point(args.has("x") ? args.number("x") : 0.5 * each.frame.width, args.has("y") ? args.number("y") : 0.5 * each.frame.height);
-				return self.sendTo(node, UISyntheticEvent.DropOn(node, at, paths.map<PickedFile>((path) => factsOf(path).file()), text, source, DriverTools.keysIn(args)));
+				if (paths.isEmpty) {
+					args.answer(self.sendTo(node, UISyntheticEvent.DropOn(node, at, [], text, source, held)));
+					Run done = Run();
+					done.end("");
+					return done;
+				}
+				return lookAt(paths, (found) => {
+					Vector<PickedFile> files = [];
+					for facts in found {
+						files.push(facts.file());
+					}
+					args.answer(self.sendTo(node, UISyntheticEvent.DropOn(node, at, files, text, source, held)));
+				});
 			}
 		}
 		throw InvalidArgumentError("the app doesn't show that node");

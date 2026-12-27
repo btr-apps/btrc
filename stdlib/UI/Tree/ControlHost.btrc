@@ -988,15 +988,6 @@ public class ControlHost {
 
 	/// Projects every visible node in solved Z-sorted topological order for `Library.Testing.UI`.
 	public Vector<UIInspectNode> inspectTree() {
-		LayoutFrame fr = self.layout.frame;
-		Vector<UIInspectNode> out = Vector<UIInspectNode>(fr.visibleNodeCount);
-		for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
-			Handle<View> h = self.tree.handleAtSlot(fr.topoSlotAt(i));
-			UIInspectNode? snap = self.inspectNode(h);
-			if (snap != null) {
-				out.push(snap);
-			}
-		}
-		return out;
+		return inspectedTree(self);
 	}
 }
