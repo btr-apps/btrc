@@ -51,8 +51,7 @@ MemoryRange<u8> program(string name) {
 	MemoryRange<u8> data = program("__entitlements");
 	writeRights(data, "org.example.songs", "songs");
 	string rights = string.fromBytes(data.subrange(SECTION, ROOM));
-	Expect.equal(rights.trim(),
-		"<?xml version='1.0' encoding='UTF-8'?><plist version='1.0'><dict><key>application-identifier</key><string>org.example.songs</string></dict></plist>");
+	Expect.equal(rights.trim(), "<?xml version='1.0' encoding='UTF-8'?><plist version='1.0'><dict><key>application-identifier</key><string>org.example.songs</string></dict></plist>");
 	for page in [i64(0), 1] {
 		var (now, said) = hashes(data, page);
 		Expect.equal(said, now);
