@@ -31,8 +31,8 @@ class PointerInput {
 	private Handle<View> hoveredNode = Handle();
 	/// The view that two fingers are on now, for the end of that.
 	private Handle<View> pinchedNode = Handle();
-	/// The views that hear of a press at once, one for each finger.
-	const HeldPresses presses;
+	/// The views that hear of a press at once, one for each finger and each button.
+	private const HeldPresses presses;
 	const StrokeInput strokes;
 
 	PointerInput(ControlHost host) {
@@ -271,7 +271,7 @@ class PointerInput {
 	/// Ends what `pointer` presses because the system has taken it, and returns whether that was something. A view that heard of the press hears
 	/// of its end.
 	bool lose(Pointer pointer) {
-		bool wasHeard = self.presses.end(pointer.finger);
+		bool wasHeard = self.presses.end(pointer);
 		return self.isPressing(pointer) && self.cancel() || wasHeard;
 	}
 
@@ -304,7 +304,7 @@ class PointerInput {
 	bool release(Pointer pointer) {
 		self.see(pointer);
 		ControlHost host = self.host;
-		bool wasHeard = pointer.button == MouseButton.Primary && self.presses.end(pointer.finger);
+		bool wasHeard = self.presses.end(pointer);
 		if (!self.isPressing(pointer)) {
 			return wasHeard;
 		}

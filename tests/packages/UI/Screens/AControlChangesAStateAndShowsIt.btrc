@@ -92,7 +92,9 @@ void refused(string name, Function<void()> run) {
 		session.sync();
 		show(session, "stage alone", stage);
 		ControlHost host = session.host;
-		refused("second mount", () => { window.mount(host); });
+		refused("second mount", () => {
+			window.mount(host);
+		});
 		window.unmount(session.host);
 		Console.print(f"nodes {session.tree.nodeCount}");
 	} finally {
@@ -189,7 +191,9 @@ void place(string name, Size picture, Size view, ImageFit fit, f64 backingScale 
 		Commands commands = session.commands;
 		Text title = commands.text("song.title", "Title", "Song");
 		Parameter volume = commands.number("song.volume", "Volume", 0.5);
-		Command reset = commands.action("song.reset", "Reset", () => { title.reset(); });
+		Command reset = commands.action("song.reset", "Reset", () => {
+			title.reset();
+		});
 		Pane side = UI.pane(UI.label("List"), PaneRole.Sidebar);
 		View field = UI.textField(title).height(30);
 		View button = UI.button(reset).size(100, 30);
@@ -303,8 +307,12 @@ void place(string name, Size picture, Size view, ImageFit fit, f64 backingScale 
 		commands.execute("sound.device", {"value": JSONValue.Text("Speakers")});
 		commands.execute("sound.volume", {"value": JSONValue.Int(3)});
 		state("by a call");
-		refused("option", () => { commands.execute("sound.device", {"value": JSONValue.Text("Radio")}); });
-		refused("outside a command", () => { volume.value = 0.5; });
+		refused("option", () => {
+			commands.execute("sound.device", {"value": JSONValue.Text("Radio")});
+		});
+		refused("outside a command", () => {
+			volume.value = 0.5;
+		});
 		commands.register(Command("sound.try", "Try"), (_args) => {
 			try {
 				commands.transaction("Part", () => {

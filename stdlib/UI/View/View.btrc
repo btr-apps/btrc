@@ -12,7 +12,7 @@ import Library.UI.IconCatalog;
 import Library.UI.Input.{Drag, Drop, HeldKeys, Keymap, Pinch, Pointer, Stroke};
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
+import Library.UI.Tree.{ControlHost, HeldPresses, LookParts, NodeHandlers, NodeStorage, PointerTakers, TextParts, ViewRenewal, ViewTree};
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.{Axis, PointerSteps, UI};
 
@@ -334,18 +334,23 @@ public class View {
 		});
 	}
 
-	/// Calls `begins` as soon as a finger, a pen or the primary button of a mouse presses the view, and `ends` when that is lifted, wherever it is
-	/// by then: for the key of a piano, or for what goes on while it's held. A button that does something once is `UI.button`.
+	/// Calls `begins` as soon as a finger, a pen or `button` of a mouse presses the view, and `ends` when that is released, wherever it is by
+	/// then: for the key of a piano, or for what goes on while it's held. A button that does something once is `UI.button`.
 	///
-	/// Each finger counts for itself, so many views can be pressed at once, and one by many fingers. For each `begins` there is one `ends`, also
-	/// when the view goes away meanwhile, or the system takes the finger. The pointer's place counts from the top left of the view.
+	/// Each finger and each button counts for itself, so many views can be pressed at once, and one by many fingers. For each `begins` there is
+	/// one `ends`, also when the view goes away meanwhile, or the system takes the finger. The pointer's place counts from the top left
+	/// of the view. A view that uses the secondary button opens no menu with it.
 	///
 	/// ```btrc ignore
 	/// key.press((pointer) => { synth.on(note, pointer.pressure); }, () => { synth.off(note); })
+	/// screen.press((pointer) => { guest.hold(pointer.at, 3); }, () => { guest.release(3); }, MouseButton.Middle)
 	/// ```
-	public View press(@ui Function<void(Pointer)> begins, @ui Function<void()>? ends = null) {
+	public View press(@ui Function<void(Pointer)> begins, @ui Function<void()>? ends = null, MouseButton button = MouseButton.Primary) {
 		return self.onSurface((host, node) => {
-			host.handlersFor(node).press = PressTaker(begins, ends);
+			NodeHandlers own = host.handlersFor(node);
+			Vector<PressTaker> presses = own.presses || Vector<PressTaker>();
+			presses.push(PressTaker(button, begins, ends));
+			own.presses = presses;
 		});
 	}
 

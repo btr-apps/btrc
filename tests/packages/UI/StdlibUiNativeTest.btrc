@@ -30,7 +30,11 @@ import Library.UI.View.View;
 import Library.UI.Virtual.LODRefinery;
 import Library.UI.Virtual.ViewportMode;
 
-Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
+Image shot(UISession ses) {
+	FrameBuffer into = FrameBuffer();
+	ses.captureFrame(into);
+	return into.copy();
+}
 
 /// DrawnUIBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe.
 @test void gpuSdfImageBlittingAndPremultipliedBilinear() {
@@ -296,7 +300,9 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;
-		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => { ptrDbl += 1; });
+		ses.host.onDoubleClick(dblBtn, (Handle<View> _h) => {
+			ptrDbl += 1;
+		});
 		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, 60.0), 10000000)));
 		ses.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(30.0, 60.0), 11000000)));
 		ses.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(Point(30.0, 60.0), 12000000)));
@@ -332,8 +338,12 @@ Image shot(UISession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(i
 
 		i64 dblCount = 0;
 		f64 scrollSum = 0.0;
-		ses.host.onDoubleClick(spot, (Handle<View> _h) => { dblCount += 1; });
-		ses.host.onScroll(spot, (Handle<View> _h, f64 dx, f64 dy) => { scrollSum += dx + dy; });
+		ses.host.onDoubleClick(spot, (Handle<View> _h) => {
+			dblCount += 1;
+		});
+		ses.host.onScroll(spot, (Handle<View> _h, f64 dx, f64 dy) => {
+			scrollSum += dx + dy;
+		});
 		ses.host.dispatchDoubleClick(spot);
 		ses.host.dispatchScroll(spot, 3.0, -7.0);
 		ses.host.destroySubtree(spot);
