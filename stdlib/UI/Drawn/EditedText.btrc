@@ -1,8 +1,10 @@
 //! EditedText: the text of a field while a person changes it, with the caret and what is selected. It draws nothing and measures nothing.
 
-import Library.Core.Text.{Unicode, UTF8};
+import Library.Core.Text.{SecretText, Unicode, UTF8};
+import Library.UI.Drawn.TypedHistory;
 import Library.UI.Input.{HeldKeys, Keymap, TextSpan};
 import Library.UI.Layout.TextLines;
+import Library.UI.Tree.FieldParts;
 
 /// What a key has done in a text. After the last three, whoever has the clipboard goes on.
 public enum EditResult : u8 { None = 0, Moved = 1, Changed = 2, Copy = 3, Cut = 4, Paste = 5 }
@@ -16,9 +18,35 @@ enum LetterKind : u8 { Space = 0, Word = 1, Sign = 2 }
 /// What a person sees for each character of a password.
 const string SECRET_DOT = "\u{2022}";
 
-/// `text` as a person sees it: a password has only dots.
-string shownOf(string text, bool isSecret) {
-	return isSecret ? SECRET_DOT.repeat(UTF8.codePointCount(text)) : text;
+/// `secret` as a person sees it.
+string dotsFor(SecretText secret) {
+	return SECRET_DOT.repeat(charactersIn(secret.bytes));
+}
+
+/// Where the character with this `number` begins in `bytes`.
+i64 characterAt(const MemoryRange<u8> bytes, i64 number) {
+	i64 at = 0;
+	for (i64 left = number; left > 0 && at < bytes.length; left -= 1) {
+		at += 1;
+		while (at < bytes.length && (bytes[at] & 0xC0) == 0x80) {
+			at += 1;
+		}
+	}
+	return at;
+}
+
+/// `secret` with `letters` in the place of its characters from `from` up to `to`. No copy of it stays in memory.
+SecretText secretWith(SecretText secret, i64 from, i64 to, const MemoryRange<u8> letters) {
+	const MemoryRange<u8> old = secret.bytes;
+	i64 first = characterAt(old, from);
+	i64 last = characterAt(old, to);
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(first + letters.length + old.length - last);
+	made.copyRange(0, old, 0, first);
+	made.copyRange(first, letters, 0, letters.length);
+	made.copyRange(first + letters.length, old, last, old.length - last);
+	SecretText changed = SecretText(made);
+	made.wipe();
+	return changed;
 }
 
 /// One line of text that a person changes, with the keys that their system has for that. All places are in bytes, before a letter with all that
@@ -40,17 +68,22 @@ public class EditedText {
 	private i64 takenTo = 0;
 	/// What the app had before an input method began to compose.
 	private string settled = "";
+	private const TypedHistory history = TypedHistory();
+
+	/// The password if it's one. The text has a dot for each of its characters then, so nothing here can show, copy or keep it.
+	public SecretText? secret { get; private set; }
+
+	/// The caret is at the end. For a password, `text` counts for nothing.
+	public EditedText(string text, SecretText? secret = null) {
+		string shown = secret != null ? dotsFor(secret) : text;
+		self.secret = secret;
+		self.written = shown;
+		self.caretAt = shown.length;
+		self.anchorAt = shown.length;
+	}
 
 	/// Whether it's a password. Nobody can copy one, and nothing shows where a word in it ends.
-	public const bool isSecret;
-
-	/// The caret is at the end.
-	public EditedText(string text, bool isSecret = false) {
-		self.isSecret = isSecret;
-		self.written = text;
-		self.caretAt = text.length;
-		self.anchorAt = text.length;
-	}
+	public bool isSecret { get => self.secret != null; }
 
 	public string text { get => self.written; }
 	/// Where the next letter goes.
@@ -66,46 +99,28 @@ public class EditedText {
 	/// The text that the app has. It doesn't hear of letters that are still composed.
 	public string known { get => self.isComposing ? self.settled : self.written; }
 
-	/// The text as a person sees it. For a password its places are others.
-	public string shown { get => shownOf(self.written, self.isSecret); }
-
-	/// Where the place `at` of the text is in `shown`.
-	public i64 shownAt(i64 at) {
-		return self.isSecret ? UTF8.codePointCount(self.written.slice(0, at)) * SECRET_DOT.length : at;
-	}
-
-	/// Which place of the text the place `at` in `shown` stands for.
-	public i64 behindShown(i64 at) {
-		if (!self.isSecret) {
-			return at;
-		}
-		i64 place = 0;
-		for (i64 dots = at / SECRET_DOT.length; dots > 0 && place < self.written.length; dots -= 1) {
-			place += 1;
-			while (place < self.written.length && (self.written.byteAt(place) & 0xC0) == 0x80) {
-				place += 1;
-			}
-		}
-		return place;
-	}
-
-	/// Both for a piece of the text.
-	public TextSpan inShown(TextSpan span) {
-		return TextSpan(self.shownAt(span.start), self.shownAt(span.end));
-	}
-
-	public TextSpan behind(TextSpan span) {
-		return TextSpan(self.behindShown(span.start), self.behindShown(span.end));
-	}
-
 	/// Takes `text`, which the app has set. The caret stays where it was, as far as there's a letter. What was composed is gone.
 	public void follow(string text) {
 		if (text == self.known) {
 			return;
 		}
 		self.written = text;
+		self.history.clear();
 		self.marked = TextSpan(0, 0);
 		self.caretAt = letterStartAt(text, self.caretAt);
+		self.anchorAt = self.caretAt;
+	}
+
+	/// The same for a password.
+	public void followSecret(SecretText secret) {
+		SecretText? last = self.secret;
+		if (last == null || last == secret) {
+			return;
+		}
+		self.secret = secret;
+		self.written = dotsFor(secret);
+		self.marked = TextSpan(0, 0);
+		self.caretAt = letterStartAt(self.written, self.caretAt);
 		self.anchorAt = self.caretAt;
 	}
 
@@ -123,10 +138,24 @@ public class EditedText {
 	/// Puts `typed` in the place of `instead`, or else of what an input method has composed, or of what is selected. A field has one line, so a line's
 	/// end becomes a space.
 	public void type(string typed, TextSpan? instead = null) {
-		TextSpan placed = self.put(typed, instead);
+		if (!self.isComposing) {
+			bool isLetter = !typed.isEmpty && letterAt(typed, 0).end == typed.length;
+			self.remember(instead != null ? TypedKind.Other : isLetter ? TypedKind.Letters : typed.isEmpty ? TypedKind.Removal : TypedKind.Other);
+		}
+		self.settle(self.put(typed, instead));
+	}
+
+	/// The same for `letters` of a password in UTF-8, which the caller wipes.
+	public void typeSecret(const MemoryRange<u8> letters, TextSpan? instead = null) {
+		self.settle(self.hide(letters, self.placeFor(instead)));
+	}
+
+	/// Puts the caret behind what has just been typed.
+	private void settle(TextSpan placed) {
 		self.caretAt = placed.end;
 		self.anchorAt = placed.end;
 		self.marked = TextSpan(0, 0);
+		self.history.leave(self.caretAt);
 	}
 
 	/// Shows `letters`, which an input method still composes, in the same place. `chosen` is what it has selected in them, or where it has the
@@ -134,6 +163,9 @@ public class EditedText {
 	public void compose(string letters, TextSpan chosen, TextSpan? instead = null) {
 		if (letters.isEmpty && instead == null && !self.isComposing) {
 			return;
+		}
+		if (!self.isComposing) {
+			self.remember(TypedKind.Letters);
 		}
 		self.settled = self.known;
 		TextSpan placed = self.put(letters, instead);
@@ -146,14 +178,59 @@ public class EditedText {
 	/// Takes what is composed as it is.
 	public void endComposing() {
 		self.marked = TextSpan(0, 0);
+		self.history.leave(self.caretAt);
+	}
+
+	private TypedState state { get => TypedState(self.written, self.caretAt, self.anchorAt); }
+
+	/// Keeps the text as it is before a change. Nobody can bring back what was in a password.
+	private void remember(TypedKind kind) {
+		if (!self.isSecret) {
+			self.history.keep(self.state, kind);
+		}
+	}
+
+	/// Takes the last step back, or with `isForward` does it again. Without one the keys are for the app, which has steps of its own.
+	private EditResult goBack(bool isForward) {
+		TypedState? found = self.history.step(self.state, isForward);
+		if (found == null) {
+			return EditResult.None;
+		}
+		self.written = found.text;
+		self.caretAt = found.caret;
+		self.anchorAt = found.anchor;
+		return EditResult.Changed;
 	}
 
 	/// Writes `letters` where `type` says, and returns where they are now.
 	private TextSpan put(string letters, TextSpan? instead) {
+		TextSpan place = self.placeFor(instead);
+		if (self.isSecret) {
+			// A password that was copied can end with a line's end, and that's no part of it.
+			MemoryRange<u8> bytes = letters.replace("\r", "").replace("\n", "").toBytes();
+			TextSpan placed = self.hide(bytes, place);
+			bytes.wipe();
+			return placed;
+		}
 		string clean = oneLineOf(letters);
-		TextSpan place = (instead || (self.isComposing ? self.marked : TextSpan(self.start, self.end))).within(self.written.length);
 		self.written = self.written.slice(0, place.start) + clean + self.written.sliceFrom(place.end);
 		return TextSpan(place.start, place.start + clean.length);
+	}
+
+	private TextSpan placeFor(TextSpan? instead) {
+		return (instead || (self.isComposing ? self.marked : TextSpan(self.start, self.end))).within(self.written.length);
+	}
+
+	/// Writes `letters` into the password where the dots of `place` are, and returns where their own are.
+	private TextSpan hide(const MemoryRange<u8> letters, TextSpan place) {
+		SecretText? secret = self.secret;
+		if (secret == null) {
+			return place;
+		}
+		self.secret = secretWith(secret, place.start / SECRET_DOT.length, place.end / SECRET_DOT.length, letters);
+		string dots = SECRET_DOT.repeat(charactersIn(letters));
+		self.written = self.written.slice(0, place.start) + dots + self.written.sliceFrom(place.end);
+		return TextSpan(place.start, place.start + dots.length);
 	}
 
 	/// Does what the keys `pressed` are for in a text on a system of Apple's or another one. They are for something else if that is `None`, as
@@ -196,12 +273,15 @@ public class EditedText {
 			case "insert":
 				return held.shift ? EditResult.Paste : step == EditStep.Word ? self.offer(EditResult.Copy) : EditResult.None;
 			default:
-				return held.isPrimary(isApple) && !held.shift && !(isApple && held.alt) ? self.pressPrimary(pressed.key) : EditResult.None;
+				if (!held.isPrimary(isApple) || isApple && held.alt) {
+					return EditResult.None;
+				}
+				return !held.shift ? self.pressPrimary(pressed.key, isApple) : pressed.key == "z" ? self.goBack(isForward = true) : EditResult.None;
 		}
 	}
 
 	/// The keys that edit with `Primary`.
-	private EditResult pressPrimary(string key) {
+	private EditResult pressPrimary(string key, bool isApple) {
 		switch (key) {
 			case "a":
 				self.selectAll();
@@ -212,6 +292,10 @@ public class EditedText {
 				return self.offer(EditResult.Cut);
 			case "v":
 				return EditResult.Paste;
+			case "z":
+				return self.goBack(isForward = false);
+			case "y":
+				return isApple ? EditResult.None : self.goBack(isForward = true);
 			default:
 				return EditResult.None;
 		}
@@ -297,9 +381,11 @@ public class EditedText {
 		if (start == end) {
 			return EditResult.Moved;
 		}
-		self.written = self.written.slice(0, start) + self.written.sliceFrom(end);
+		self.remember(TypedKind.Removal);
+		self.put("", TextSpan(start, end));
 		self.caretAt = start;
 		self.anchorAt = start;
+		self.history.leave(start);
 		return EditResult.Changed;
 	}
 

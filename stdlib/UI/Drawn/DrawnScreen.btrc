@@ -88,6 +88,10 @@ class DrawnScreen {
 		self.view.usePointer(isOverText);
 	}
 
+	@noThrow void guardTyping(bool isSecret) {
+		self.view.guardTyping(isSecret);
+	}
+
 	@noThrow void tellReader(bool hasOtherFocus) {
 		self.view.tellReader(hasOtherFocus);
 	}

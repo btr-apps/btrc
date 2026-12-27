@@ -1,0 +1,104 @@
+//! What a person does with the keys in a window whose controls btrc draws.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Reactive.State;
+import Library.Core.Text.SecretText;
+import Library.Testing.Expect;
+import Library.UI.{Inspection, ThemeCatalog};
+import Library.UI.Backends.DrawnWindow;
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Themes.SoMa;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+const f64 WIDTH = 360.0;
+const f64 HEIGHT = 320.0;
+
+/// A window with `body`, whose first control has the keys.
+class KeyWindow {
+	const DrawnBackend backend;
+	const UISession session;
+
+	KeyWindow(View body, Commands commands) {
+		DrawnBackend backend = DrawnBackend(SoMa(), WIDTH, HEIGHT);
+		self.backend = backend;
+		UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, ThemeMode.Light, 2.0, isApple = true, commands = commands);
+		self.session = session;
+		backend.attachSession(session);
+		UI.window("Keys", WIDTH, HEIGHT).body(body).mount(session.host);
+		session.sync();
+		backend.advance(0.0);
+		self.press("Tab");
+	}
+
+	/// Presses `keys` one after another, and returns whether the last one was for something.
+	bool press(string keys) {
+		bool isTaken = false;
+		for each in keys.split(" ") {
+			isTaken = self.session.dispatchEvent(UISyntheticEvent.KeyPress(each));
+			self.backend.advance(0.0);
+		}
+		return isTaken;
+	}
+
+	string typed {
+		get {
+			FieldText? field = self.backend.fieldText;
+			return field == null ? "no field" : field.text;
+		}
+	}
+}
+
+@test void theArrowKeysMoveASliderAndAChoice() {
+	State<f64> level = State(0.5);
+	KeyWindow window = KeyWindow(UI.column([UI.slider(level).labeled("Level")]), Commands());
+	try {
+		Expect.isTrue(window.press("Right"));
+		Expect.near(level.value, 0.51);
+		window.press("PageDown");
+		Expect.near(level.value, 0.41);
+		window.press("End");
+		Expect.near(level.value, 1.0);
+		window.press("Up");
+		Expect.near(level.value, 1.0, 1.0e-6, "it stays at its end");
+	} finally {
+		window.session.close();
+	}
+}
+
+@test void aStepBackIsForTheFieldBeforeItIsForTheApp() {
+	State<string> title = State("Late");
+	Commands commands = Commands();
+	KeyWindow window = KeyWindow(UI.column([UI.textField(title).labeled("Title")]), commands);
+	try {
+		window.press("End");
+		window.backend.typed("!");
+		Expect.equal(title.value, "Late!");
+		Expect.isTrue(window.press("Meta+Z"));
+		Expect.equal(title.value, "Late");
+		Expect.equal(window.typed, "Late");
+	} finally {
+		window.session.close();
+	}
+}
+
+@test void aPasswordReachesTheAppWithoutAString() {
+	State<SecretText> password = State(SecretText("".toBytes()));
+	KeyWindow window = KeyWindow(UI.column([UI.passwordField(password, "Password")]), Commands());
+	try {
+		MemoryRange<u16> letters = MemoryRange.allocate<u16>(3);
+		letters[0] = 'a';
+		letters[1] = 0xE9;
+		letters[2] = 'c';
+		Expect.isTrue(window.backend.typedSecret(letters));
+		Expect.equal(password.value.bytes.length, 4);
+		Expect.equal(window.typed, "\u{2022}".repeat(3));
+		window.press("Backspace");
+		Expect.equal(password.value.bytes.length, 3);
+		password.value = SecretText("".toBytes());
+		window.session.sync();
+		Expect.equal(window.typed, "", "the app has cleared it");
+	} finally {
+		window.session.close();
+	}
+}

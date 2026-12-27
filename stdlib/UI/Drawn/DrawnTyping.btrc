@@ -2,14 +2,25 @@
 //! clipboard put into it.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.ControlCatalog;
 import Library.UI.Drawn.{DrawnBackend, DrawnControls, DrawnField, DrawnMenu, EditedText};
 import Library.UI.Input.{Keymap, TextSpan};
 import Library.UI.Services.Clipboard;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, Session, ViewTree};
 import Library.UI.View.View;
+
+/// Gives the app what `field` has now.
+void giveText(ControlHost host, DrawnField field) {
+	SecretText? secret = field.edit.secret;
+	if (secret != null) {
+		typeSecret(host, field.node, secret.bytes);
+	} else {
+		host.dispatchSetText(field.node, field.edit.text);
+	}
+}
 
 class DrawnTyping {
 	private const DrawnControls controls;
@@ -22,6 +33,9 @@ class DrawnTyping {
 		self.controls = controls;
 	}
 
+	/// Whether the field with the keys has a password.
+	bool isSecret { get => self.field.edit.isSecret == true; }
+
 	private UISession? session { get => self.window.openSession; }
 
 	/// Forgets the field `node`, which is gone.
@@ -29,6 +43,7 @@ class DrawnTyping {
 		if (self.field.node == node) {
 			self.field = null;
 			self.controls.useField(null);
+			self.window?.guardTyping();
 		}
 	}
 
@@ -69,9 +84,7 @@ class DrawnTyping {
 		DrawnField? field = self.field;
 		// The rows of a menu have the focus in turn, and the field below it keeps the keys and what is selected.
 		if (field != null && (isField && field.node == focused || self.window.hasMenu == true)) {
-			string text = host.tree.textOf(field.node);
-			if (text != field.edit.known) {
-				field.edit.follow(text);
+			if (self.follow(host, field)) {
 				self.controls.change(field.node);
 			}
 			return field;
@@ -79,17 +92,35 @@ class DrawnTyping {
 		if (field == null && !isField) {
 			return null;
 		}
-		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) == ControlKind.PasswordField) : null;
+		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) != ControlKind.PasswordField ? null : secretOf(host, focused) || SecretText("".toBytes())) : null;
 		self.field = now;
 		self.controls.useField(now);
+		self.window?.guardTyping();
 		if (field != null && field.edit.isComposing) {
 			// The person has gone on without choosing, so the letters stay as they are.
 			field.edit.endComposing();
 			self.window?.forgetComposing();
-			host.dispatchSetText(field.node, field.edit.text);
+			giveText(host, field);
 			self.session?.finishInput();
 		}
 		return now;
+	}
+
+	/// Brings `field` up to date with what the app has set, and returns whether that is something else. A password that is still composed isn't in the
+	/// app yet.
+	private bool follow(ControlHost host, DrawnField field) {
+		if (!field.edit.isSecret) {
+			string text = host.tree.textOf(field.node);
+			bool isOther = text != field.edit.known;
+			field.edit.follow(text);
+			return isOther;
+		}
+		SecretText? secret = secretOf(host, field.node);
+		if (secret == null || field.edit.isComposing || field.edit.secret == secret) {
+			return false;
+		}
+		field.edit.followSecret(secret);
+		return true;
 	}
 
 	/// Where `at` in the window is in `field`.
@@ -135,6 +166,7 @@ class DrawnTyping {
 		self.window?.askForFrame();
 	}
 
+	/// The clipboard has a password as a string too, so that one isn't as well hidden as one that is typed.
 	private void paste(DrawnField field, string text) {
 		if (self.field === field) {
 			self.typed(text);
@@ -149,7 +181,19 @@ class DrawnTyping {
 		if (session == null || field == null || text.isEmpty && instead == null && !field.edit.isComposing) {
 			return false;
 		}
-		field.edit.type(text, instead == null ? null : field.edit.behind(instead));
+		field.edit.type(text, instead);
+		self.showTyped(session, field);
+		return true;
+	}
+
+	/// The same for `units` of a password in UTF-16, which the caller wipes.
+	bool typedSecret(const MemoryRange<u16> units, TextSpan? instead) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null || !field.edit.isSecret) {
+			return false;
+		}
+		field.edit.typeSecret(secretFrom(units).bytes, instead);
 		self.showTyped(session, field);
 		return true;
 	}
@@ -162,7 +206,7 @@ class DrawnTyping {
 		if (session == null || field == null) {
 			return false;
 		}
-		field.edit.compose(letters, chosen, instead == null ? null : field.edit.behind(instead));
+		field.edit.compose(letters, chosen, instead);
 		self.showTyped(session, field);
 		return true;
 	}
@@ -199,7 +243,7 @@ class DrawnTyping {
 	void select(TextSpan span) {
 		DrawnField? field = self.typedInto;
 		if (field != null) {
-			field.edit.select(field.edit.behind(span));
+			field.edit.select(span);
 			field.rest();
 			self.controls.change(field.node);
 			self.window?.askForFrame();
@@ -210,7 +254,7 @@ class DrawnTyping {
 	FieldText? fieldText {
 		get {
 			DrawnField? field = self.typedInto;
-			return field == null ? null : FieldText(field.edit.shown, field.edit.inShown(TextSpan(field.edit.start, field.edit.end)), field.edit.inShown(field.edit.marked));
+			return field == null ? null : FieldText(field.edit.text, TextSpan(field.edit.start, field.edit.end), field.edit.marked, field.edit.isSecret);
 		}
 	}
 
@@ -242,7 +286,7 @@ class DrawnTyping {
 
 	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.
 	private void tellText(UISession session, DrawnField field) {
-		session.host.dispatchSetText(field.node, field.edit.text);
+		giveText(session.host, field);
 		session.finishInput();
 		self.fieldIn(session.host);
 	}

@@ -1,5 +1,6 @@
 //! What a person types, selects and takes away in a field that btrc draws, with the keys of their system.
 
+import Library.Core.Text.SecretText;
 import Library.Testing.{Expect, Test};
 import Library.UI.Drawn.EditedText;
 import Library.UI.Input.{Keymap, TextSpan};
@@ -173,4 +174,51 @@ string shown(EditedText edit) {
 	Expect.equal(edit.caret, 2);
 	edit.press(left, true, false);
 	Expect.equal(edit.caret, 0);
+}
+
+@test void aStepBackTakesAllThatWasTypedInOneGo() {
+	EditedText edit = EditedText("Late");
+	for letter in [" ", "N", "i"] {
+		edit.type(letter);
+	}
+	press(edit, "Backspace Backspace", true);
+	Expect.equal(shown(edit), "Late |");
+	Expect.equal(press(edit, "Meta+Z", true), EditResult.Changed);
+	Expect.equal(shown(edit), "Late Ni|");
+	press(edit, "Meta+Z", true);
+	Expect.equal(shown(edit), "Late|");
+	Expect.equal(press(edit, "Meta+Z", true), EditResult.None, "the next step back is the app's");
+	press(edit, "Meta+Shift+Z Meta+Shift+Z", true);
+	Expect.equal(shown(edit), "Late |");
+	// What is typed after a step back ends the way forward.
+	press(edit, "Meta+Z", true);
+	edit.type("g");
+	Expect.equal(press(edit, "Meta+Shift+Z", true), EditResult.None);
+	Expect.equal(edit.text, "Late Nig");
+	// Another system goes forward with a key of its own too.
+	press(edit, "Ctrl+Z", false);
+	Expect.equal(edit.text, "Late Ni");
+	press(edit, "Ctrl+Y", false);
+	Expect.equal(edit.text, "Late Nig");
+	// The app's own text has no way back to the one before.
+	edit.follow("Early");
+	Expect.equal(press(edit, "Meta+Z", true), EditResult.None);
+}
+
+@test void aPasswordIsNeverInTheText() {
+	EditedText edit = EditedText("", SecretText("se\u{301}same".toBytes()));
+	Expect.equal(edit.text, "\u{2022}".repeat(7));
+	edit.selectAll();
+	Expect.equal(press(edit, "Meta+C", true), EditResult.None);
+	Expect.equal(press(edit, "Meta+X", true), EditResult.None);
+	press(edit, "Right Backspace", true);
+	edit.typeSecret("é!".toBytes());
+	Expect.equal(edit.text, "\u{2022}".repeat(8));
+	Expect.isTrue(edit.secret == SecretText("se\u{301}samé!".toBytes()));
+	// Nothing shows where a word ends, and no step brings back what was there.
+	press(edit, "Alt+Backspace", true);
+	Expect.equal(edit.text, "");
+	Expect.equal(press(edit, "Meta+Z", true), EditResult.None);
+	edit.type("abc\n");
+	Expect.isTrue(edit.secret == SecretText("abc".toBytes()), "a line's end that was copied too isn't a part of it");
 }

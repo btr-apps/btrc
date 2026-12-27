@@ -1,18 +1,19 @@
 //! DrawnControls: all that is drawn of a window, as the rows that the painter reads.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
 import Library.Fonts.GlyphOutline;
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.UI.{ControlCatalog, ThemeCatalog};
-import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, MovingWords, NodeLetters, ObjectSigns, PartRows, RowPool};
+import Library.UI.Drawn.{Beats, ButtonGroup, ControlLetters, ControlPieces, ControlState, ControlTexts, DrawnChoices, DrawnField, DrawnMenu, DrawnNode, DrawnPointer, DrawnSurfaces, DrawnThumbs, EditedText, MovingWords, NodeLetters, ObjectSigns, PartRows, RowPool};
 import Library.UI.Items.ShownItem;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Painter.{DrawList, Instance, LookRow};
 import Library.UI.Symbols.SymbolSet;
 import Library.UI.Themes.{Appearance, DrawnTheme, Glyph, Look, Move, Paint, Part, TextSetter};
 import Library.UI.Themes.Motion.{LookRows, PlaceRows};
-import Library.UI.Tree.{ControlHost, Siblings, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, FieldParts, Siblings, TextParts, ViewTree};
 import Library.UI.View.View;
 
 /// How much a window can show at once. A window that wants more gets an error, and no picture that lacks something.
@@ -459,6 +460,9 @@ class DrawnControls {
 		Vector<ControlText> texts = choices != null ? choices.texts : menu != null && inMenu == Piece.MenuItem ? menu.textsOf(menu.rowOf(node), self.appearance, state, size) : textsOf(tree, node, self.appearance, isLabel ? pieceUnder(tree, node) : Piece.Window, state, size);
 		if (field != null) {
 			texts = [field.arrange(texts[0], self.appearance, self.setter, state)];
+		} else if (tree.kindOf(node) == ControlKind.PasswordField && !texts[0].isQuiet) {
+			SecretText? secret = secretOf(host, node);
+			texts = [texts[0].saying(secret == null ? "" : dotsFor(secret))];
 		}
 		WordChange? change = isLabel ? self.changeOf(host, node, texts[0]) : null;
 		bool isField = controlIsTyped(tree.kindOf(node));

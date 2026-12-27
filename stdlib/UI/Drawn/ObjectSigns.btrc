@@ -49,7 +49,7 @@ class ObjectSigns {
 	private DrawnObjects? made {
 		get {
 			GPUDevice? device = self.device;
-			if (self.objects == null && device != null) {
+			if (self.objects == null && device != null && self.list.pictures.hasLayers(MOST_OBJECTS)) {
 				if (self.isCopying) {
 					CopiedObjects copied = CopiedObjects(device, self.list.pictures, MOST_OBJECTS);
 					self.copied = copied;
@@ -75,7 +75,8 @@ class ObjectSigns {
 		}
 	}
 
-	/// The picture of `glyph` at the place `at` of `node`, whose state is `part`, or null if it's drawn as an outline.
+	/// The picture of `glyph` at the place `at` of `node`, whose state is `part`, or null if it's drawn as an outline, as when the GPU has no memory
+	/// for pictures.
 	ObjectSpot? spotOf(Handle<View> node, i64 at, Glyph glyph, Part part, bool isStill) {
 		if (glyph.form != GlyphForm.Object || glyph.model == null) {
 			return null;

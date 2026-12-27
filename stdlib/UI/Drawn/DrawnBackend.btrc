@@ -18,6 +18,8 @@ import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.View;
 
 const f64 NANOS_IN_A_SECOND = 1.0e9;
+/// How long a window waits between two frames while nobody sees it yet, in seconds.
+const f64 HIDDEN_FRAME = 0.008;
 
 /// The menu of a node, as the host has given it.
 struct NodeCommands {
@@ -232,7 +234,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		}
 		if (self.isHidden) {
 			// The display has no signal for a window that nobody sees.
-			self.screen?.wakeIn(0.0);
+			self.screen?.wakeIn(HIDDEN_FRAME);
 		} else {
 			self.system?.askForFrame();
 		}
@@ -246,6 +248,16 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 
 	public void closeWindow() {
 		self.system?.closeWindow();
+	}
+
+	public void setActive(bool _isActive) {
+		self.guardTyping();
+		self.askForFrame();
+	}
+
+	/// Has the system keep the keys for this window while a person types a password into it.
+	void guardTyping() {
+		self.screen?.guardTyping(self.typing.isSecret && self.openSession.isActive == true);
 	}
 
 	/// Makes the frame that `wakeIn` was for.
@@ -271,7 +283,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
 		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh);
 		self.controls.prepareObjects();
-		if (self.isHidden && isDrawn && self.isReady && !self.controls.objects.isPreparing) {
+		if (self.isHidden && isDrawn && self.isReady) {
 			self.isHidden = false;
 			self.system?.showWindow();
 		}
@@ -755,6 +767,10 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		return self.typing.typed(text, instead);
 	}
 
+	public bool typedSecret(const MemoryRange<u16> units, TextSpan? instead = null) {
+		return self.typing.typedSecret(units, instead);
+	}
+
 	public bool compose(string letters, TextSpan chosen, TextSpan? instead = null) {
 		return self.typing.compose(letters, chosen, instead);
 	}
@@ -820,7 +836,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		}
 		self.typing.fieldIn(host);
 		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
-		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, thumb, !self.held.isNone, self.isFinger));
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, thumb, !self.held.isNone, self.isFinger, session.isActive));
 		bool isMoving = self.controls.refresh(host, seconds);
 		self.setter.askSystem();
 		return isMoving;

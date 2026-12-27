@@ -1,6 +1,7 @@
 //! DrawnField: the field that has the keys, with its caret and what is selected, as far as they are seen.
 
 import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
 import Library.Fonts.CaretLine;
 import Library.Geometry.{Point, Rect};
 import Library.UI.Drawn.{ControlPieces, ControlTexts, EditedText};
@@ -47,9 +48,9 @@ class DrawnField {
 	private Point clickedAt = Point(0.0, 0.0);
 
 	/// All of `text` is selected, as when a person comes with the Tab key.
-	DrawnField(Handle<View> node, string text, bool isSecret) {
+	DrawnField(Handle<View> node, string text, SecretText? secret) {
 		self.node = node;
-		EditedText edit = EditedText(text, isSecret);
+		EditedText edit = EditedText(text, secret);
 		edit.selectAll();
 		self.edit = edit;
 		for (i64 i = 0; i < SELECTION_PIECES; i += 1) {
@@ -61,12 +62,12 @@ class DrawnField {
 	ControlText arrange(ControlText usual, Appearance appearance, TextSetter setter, Part state) {
 		Rect area = usual.area;
 		TextStyle style = usual.style;
-		string text = self.edit.shown;
+		string text = self.edit.text;
 		Room mark = appearance.room(Piece.Caret, state);
 		Room behind = appearance.room(Piece.Selection, state);
 		setter.readLine(style, text, self.line);
 		f64 length = self.line.length;
-		f64 place = self.line.caretAt(self.edit.shownAt(self.edit.caret));
+		f64 place = self.line.caretAt(self.edit.caret);
 		// The caret has room after the last letter.
 		f64 most = Math.max(0.0, length + mark.width - area.width);
 		f64 free = Math.max(0.0, area.width - mark.width - length);
@@ -79,13 +80,12 @@ class DrawnField {
 		f64 pixels = state.pixelsPerPoint;
 		bool hasCaret = state.isActive && !self.edit.hasSelection;
 		self.caret = Rect(Math.round((self.left + place) * pixels) / pixels, middle - high * 0.5, hasCaret ? mark.width : 0.0, high);
-		TextSpan chosen = self.edit.inShown(TextSpan(self.edit.start, self.edit.end));
-		self.line.spansOf(chosen.start, chosen.end, SELECTION_PIECES, self.spans);
+		self.line.spansOf(self.edit.start, self.edit.end, SELECTION_PIECES, self.spans);
 		for (i64 i = 0; i < SELECTION_PIECES; i += 1) {
 			CaretSpan span = i < self.spans.length ? self.spans[i] : CaretSpan(0.0, 0.0);
 			self.selections[i] = Rect(self.left + span.left, middle - behindHigh * 0.5, span.right - span.left, behindHigh);
 		}
-		CaretSpan marked = self.wholeOf(self.edit.inShown(self.edit.marked));
+		CaretSpan marked = self.wholeOf(self.edit.marked);
 		self.mark = Rect(self.left + marked.left, Math.round((middle + style.size * MARK_SHARE) * pixels) / pixels, marked.right - marked.left, MARK_HEIGHT);
 		if (text.isEmpty) {
 			return usual;
@@ -104,9 +104,9 @@ class DrawnField {
 		return self.spans.isEmpty ? CaretSpan(0.0, 0.0) : self.spans[0];
 	}
 
-	/// Where `span` of the letters that a person sees is in the control. It's as high as a selection, and has no width for a place between two letters.
+	/// Where the letters `span` are seen in the control. It's as high as a selection, and has no width for a place between two letters.
 	Rect rectOf(TextSpan span) {
-		CaretSpan inside = self.wholeOf(span.within(self.edit.shown.length));
+		CaretSpan inside = self.wholeOf(span.within(self.edit.text.length));
 		f64 from = Math.clamp(self.left + inside.left, self.shown.x, self.shown.right);
 		f64 to = Math.clamp(self.left + inside.right, from, self.shown.right);
 		return Rect(from, self.selections[0].y, to - from, self.selections[0].height);
@@ -114,7 +114,7 @@ class DrawnField {
 
 	/// The place in the text that is nearest to `x` in the control.
 	i64 placeAt(f64 x) {
-		return self.edit.behindShown(self.line.placeAt(x - self.left));
+		return self.line.placeAt(x - self.left);
 	}
 
 	/// Takes a press at `at` in the control, `nanos` after the start of the clock. Two in a row take a word, and three take all.

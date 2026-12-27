@@ -1,0 +1,62 @@
+//! TypedHistory: what a person has changed in a field since it has the keys, step by step, so that they can take it back.
+
+/// How many steps a field remembers. The oldest ones go first.
+const i64 MOST_STEPS = 100;
+
+/// What a change does to a text. A run of the same kind is one step, as in the fields of a system.
+enum TypedKind : u8 { None = 0, Letters = 1, Removal = 2, Other = 3 }
+
+/// A text with its caret and the other end of what is selected.
+struct TypedState {
+	const string text;
+	const i64 caret;
+	const i64 anchor;
+}
+
+class TypedHistory {
+	private const Vector<TypedState> past = [];
+	private const Vector<TypedState> future = [];
+	/// The last change, and where it left the caret.
+	private TypedKind kind = TypedKind.None;
+	private i64 leftAt = -1;
+
+	TypedHistory() {}
+
+	/// Remembers `before`, which is about to change. A letter after a letter, or one taken away after another, belongs to the step that is there.
+	void keep(TypedState before, TypedKind kind) {
+		bool goesOn = kind != TypedKind.Other && kind == self.kind && before.caret == before.anchor && before.caret == self.leftAt;
+		if (!goesOn) {
+			if (self.past.length == MOST_STEPS) {
+				self.past.removeAt(0);
+			}
+			self.past.push(before);
+		}
+		self.future.clear();
+		self.kind = kind;
+	}
+
+	/// Hears where the change has left the caret.
+	void leave(i64 caret) {
+		self.leftAt = caret;
+	}
+
+	/// The state before the last step, or with `isForward` the one after the next step that was taken back. `now` is the one to come back to. Null if
+	/// there's none.
+	TypedState? step(TypedState now, bool isForward) {
+		Vector<TypedState> from = isForward ? self.future : self.past;
+		if (from.isEmpty) {
+			return null;
+		}
+		TypedState found = from[from.length - 1];
+		from.truncate(from.length - 1);
+		(isForward ? self.past : self.future).push(now);
+		self.kind = TypedKind.None;
+		return found;
+	}
+
+	void clear() {
+		self.past.clear();
+		self.future.clear();
+		self.kind = TypedKind.None;
+	}
+}
