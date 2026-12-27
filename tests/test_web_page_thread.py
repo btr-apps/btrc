@@ -130,7 +130,7 @@ class PageThreadTests(PageTest):
         chrome = self.open(program, lines=15)
         self.assertEqual((chrome.lines, chrome.errors), ([
             "made once", "false", "true 6", "7", "1000 true", "0", "1",
-            "no such thing", "Clock.sleep: the thread of a page can't wait", "the end of a task: the thread of a page can't wait",
+            "no such thing", "Clock.sleep: the thread of a page can't wait", "VoidTask.join: the thread of a page can't wait",
             "140", "work with a value can't wait for other work with the same value", "false", "an ear", "ended on the page's thread"], []), chrome.told())
         # Neither the page nor a scope of the browser calls a function that the program hasn't handed out.
         for made in ("new ProgramScope(() => 0, 0, {})", "ProgramPage.take(() => 0)"):
