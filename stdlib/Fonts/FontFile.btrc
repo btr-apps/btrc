@@ -89,7 +89,7 @@ public class FontFile {
 
 	/// Reads `bytes`, which has to stay as it is.
 	public FontFile(const MemoryRange<u8> bytes) {
-		self.bytes = bytes;
+		self.bytes = bytes.clone();
 		FontTables tables = FontTables(bytes);
 		FontPart head = tables.need("head");
 		i64 units = head.u16At(18);
