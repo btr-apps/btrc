@@ -124,9 +124,15 @@ public void withDaemon(Function<void(PipeWireDaemon)> body) {
 				Clock.sleepMillis(1000);
 				body(PipeWireDaemon(pipewire.slice(0, pipewire.lastIndexOf("/")), daemon));
 			} finally {
+				try {
+					session.stop();
+				} catch (IError alreadyEnded) {}
 				session.close();
 			}
 		} finally {
+			try {
+				daemon.stop();
+			} catch (IError alreadyEnded) {}
 			daemon.close();
 		}
 	} finally {

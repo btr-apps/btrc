@@ -64,7 +64,7 @@ View keyboardView(Commands commands, AudioEngine audio, MIDIEngine midi, AudioPl
 			frames(session, devices, "the open keyboard", () => keyboards.openCount("piano", true) == 1);
 			session.commands.press("sound");
 			frames(session, devices, "440 Hz", () => Math.abs(pitchOf(devices, "virtual") - 440) <= 8);
-			keyboards.play("piano", MIDIMessage.noteOn(81));
+			keyboards.play("piano", MIDIMessage.noteOn(81), devices.time);
 			frames(session, devices, "880 Hz", () => Math.abs(pitchOf(devices, "virtual") - 880) <= 8);
 			Expect.isNull(system.track); // The song hasn't played yet.
 			session.commands.press("song");

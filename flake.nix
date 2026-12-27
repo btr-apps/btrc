@@ -105,6 +105,7 @@
           buildInputs = [ (appleSdk pkgs) ];
         } // lib.optionalAttrs pkgs.stdenv.isLinux {
           buildInputs = [ pkgs.alsa-lib pkgs.pipewire ];
+          LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.alsa-lib pkgs.pipewire ];
           SDKROOT = soundRoot pkgs;
           NIX_CFLAGS_COMPILE = "-idirafter ${soundRoot pkgs}/include";
           # For the tests that need clang beside gcc. As a package it would take the name `cc`.
