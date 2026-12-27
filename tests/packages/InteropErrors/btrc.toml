@@ -5,6 +5,7 @@ stdlib = ["Library.Core", "Library.Interop.Apple", "Library.Interop.Posix"]
 
 [[native.bindings]]
 module = "InteropErrors.Unix"
+os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = ["dirent.h", "unistd.h"]
 symbols = ["getpid", "opendir", "usleep"]
@@ -21,3 +22,7 @@ symbols = ["NSRecursiveLock.lock"]
 [[platform.modules]]
 os = ["macos"]
 modules = ["AppleErrors.btrc"]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["PosixErrors.btrc", "UnixErrors.btrc"]
