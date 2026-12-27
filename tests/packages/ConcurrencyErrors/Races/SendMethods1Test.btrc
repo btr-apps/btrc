@@ -1,0 +1,522 @@
+//! Objects with `@send` methods in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Counter {
+	public i64 n = 0;
+	public string name = "a";
+	public Counter? next = null;
+	public Vector<i64> list = [1];
+	public void add() {
+		self.n += 1;
+	}
+}
+
+class Slot<T> {
+	private T held;
+	public Slot(T held) {
+		self.held = held;
+	}
+	@send public T get() {
+		return self.held;
+	}
+	@send public void set(T held) {
+		self.held = held;
+	}
+}
+
+class Holds {
+	MemoryRange<u8> all;
+	i64 at = 0;
+	public Holds(MemoryRange<u8> all) {
+		self.all = all;
+	}
+	public void put() {
+		self.at += 1;
+		self.all[0] += 1;
+	}
+}
+
+void anObjectOfItsOwnWritesToARangeThatItWasGiven() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(64);
+	VoidTask t = spawn(() => {
+		Holds h = Holds(b);
+		h.put();
+	});
+	b.fill(2); // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void theSameThroughAVariableThatGetsTheRangeInALoop() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(64);
+	VoidTask t = spawn(() => {
+		MemoryRange<u8> w = MemoryRange.allocate<u8>(1);
+		for (i64 i = 0; i < 2; i += 1) {
+			Holds h = Holds(w);
+			h.put();
+			w = b;
+		}
+	});
+	b.fill(2); // 2: error E0136: this can't be used here: another thread uses 'b' until 't' is joined, and it writes to it
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Keeps {
+	public MemoryRange<u8>? all = null;
+	i64 at = 0;
+	public void put() {
+		self.at += 1;
+		MemoryRange<u8>? a = self.all;
+		if (a != null) {
+			a[0] += 1;
+		}
+	}
+}
+
+void theSameThroughAField() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(64);
+	VoidTask t = spawn(() => {
+		Keeps k = Keeps();
+		k.all = b.sliceTo(8); // 9: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		k.put();
+	});
+	b.fill(2);
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void theSameThroughAList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(64);
+	VoidTask t = spawn(() => {
+		Vector<MemoryRange<u8>> each = [b];
+		Keeps k = Keeps();
+		k.all = each[0]; // 9: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		k.put();
+	});
+	b.fill(2);
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Ends {
+	private Counter c;
+	public Ends(Counter c) {
+		self.c = c;
+	}
+	~Ends() {
+		self.c.n += 1;
+	}
+}
+
+class Outer {
+	public Ends e;
+	public Outer(Ends e) {
+		self.e = e;
+	}
+}
+
+void aDestructorOfAFieldOfANewObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask t = spawn(() => {
+		Outer e = Outer(Ends(counter)); // 3: error E0136: closure in 'aDestructorOfAFieldOfANewObject' forbids 'sharedMut', reached a write to an object via aDestructorOfAFieldOfANewObject > Outer > Ends > Ends.~: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	});
+	i64 n = counter.n;
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class Outer2 {
+	public Ends? e = null;
+}
+
+void aDestructorOfAFieldThatIsSetLater() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask t = spawn(() => {
+		Outer2 e = Outer2();
+		e.e = Ends(counter); // 7: error E0136: closure in 'aDestructorOfAFieldThatIsSetLater' forbids 'sharedMut', reached a write to an object via aDestructorOfAFieldThatIsSetLater > Ends > Ends.~: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	});
+	i64 n = counter.n;
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void aDestructorOfAnObjectInANewList() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	VoidTask t = spawn(() => {
+		Vector<Ends> all = [Ends(counter)]; // 3: error E0136: closure in 'aDestructorOfAnObjectInANewList' forbids 'sharedMut', reached a write to an object via aDestructorOfAnObjectInANewList > Vector > Storage > Ends > Ends.~: another thread can use 'counter' too, so leave that to an Atomic, or to @send code
+	});
+	i64 n = counter.n;
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+void mainEndsTheObjectWhileATaskReads() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Outer? e = Outer(Ends(counter));
+	VoidTask t = spawn(() => {
+		i64 n = counter.n;
+	});
+	e = null; // 4: error E0136: 'mainEndsTheObjectWhileATaskReads' reaches a write to an object via mainEndsTheObjectWhileATaskReads > Outer > Ends > Ends.~: another thread uses 'counter' until 't' is joined
+	t.join();
+	Console.print(counter.n + list.length);
+}
+
+class S {
+	public static i64 t = 0;
+}
+
+class Mine {
+	public i64 n = S.t;
+}
+
+void staticReadInAFieldsDefaultClass() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Mine m = Mine(); // 12: error E0136: closure in 'staticReadInAFieldsDefaultClass' forbids 'sharedMut', reached 'sharedMut' via staticReadInAFieldsDefaultClass > Mine.Mine > Mine
+		Atomic<i64> a = Atomic<i64>(m.n);
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+struct Mine2 {
+	public i64 n = S.t;
+}
+
+void staticReadInAFieldsDefaultStruct() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Mine2 m = Mine2(); // 13: error E0136: closure in 'staticReadInAFieldsDefaultStruct' forbids 'sharedMut', reached 'sharedMut' via staticReadInAFieldsDefaultStruct > Mine2.Mine2
+		Atomic<i64> a = Atomic<i64>(m.n);
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class S2 {
+	public static i64 t = 0;
+	public static i64 up() {
+		S2.t += 1;
+		return S2.t;
+	}
+}
+
+struct Mine3 {
+	public i64 n = S2.up();
+}
+
+void staticWriteInAStructsDefault() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Mine3 m = Mine3(); // 13: error E0136: closure in 'staticWriteInAStructsDefault' forbids 'sharedMut', reached 'sharedMut' via staticWriteInAStructsDefault > Mine3.Mine3 > S2.up
+		Atomic<i64> a = Atomic<i64>(m.n);
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+i64 f(i64 a = S.t) {
+	return a;
+}
+
+void staticInADefaultArgument() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		i64 k = f(); // 11: error E0136: closure in 'staticInADefaultArgument' forbids 'sharedMut', reached 'sharedMut' via staticInADefaultArgument > f
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class S3 {
+	public static i64 t = 0;
+	public static i64 up() {
+		S3.t += 1;
+		return S3.t;
+	}
+}
+
+struct Two {
+	public i64 a = 0;
+	public i64 b = S3.up();
+}
+
+void staticInANamedStructArgumentDefault() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(() => {
+		Two t = Two(a = 1); // 11: error E0136: closure in 'staticInANamedStructArgumentDefault' forbids 'sharedMut', reached 'sharedMut' via staticInANamedStructArgumentDefault > Two.Two > S3.up
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class Problem implements IError {
+	public i64 n = 0;
+	@send public string message() {
+		return "m";
+	}
+}
+
+class Keeper {
+	private Problem problem = Problem();
+	@send public void fail() {
+		throw self.problem;
+	}
+}
+
+void thrownSharedObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Keeper k = Keeper();
+	spawn(() => {
+		try {
+			k.fail();
+		} catch (Problem p) {
+			p.n += 1; // 8: error E0136: a write to an object isn't allowed here: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	try {
+		k.fail();
+	} catch (Problem p) {
+		counter.n = p.n;
+	}
+	Console.print(counter.n + list.length);
+}
+
+class Problem2 implements IError {
+	public Vector<i64> list = [];
+	@send public string message() {
+		return "m";
+	}
+}
+
+void thrownSharedObjectAListInIt() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Keeper k = Keeper();
+	spawn(() => {
+		try {
+			k.fail();
+		} catch (Problem2 p) {
+			p.list.push(2); // 10: error E0136: closure in 'thrownSharedObjectAListInIt' forbids 'sharedMut', reached a write to an object via thrownSharedObjectAListInIt > Vector.push: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class Base {
+	@send public void poke() {}
+}
+
+class Derived extends Base {
+	public i64 n = 0;
+	public override void poke() { // 23: error E0137: 'poke' must keep effect restriction 'sharedMut' from 'Base'
+		self.n += 1;
+	}
+}
+
+/// Base class with only @send, then a cast by a virtual method.
+void baseClassWithOnlySendThenACastByAVirtualMethod() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Base b = Derived();
+	spawn(() => {
+		b.poke();
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+interface ISource {
+	@send Counter make();
+}
+
+class Source implements ISource {
+	Counter c = Counter();
+	@send public Counter make() {
+		return self.c;
+	}
+}
+
+/// Interface with only @send that returns itself.
+void interfaceWithOnlySendThatReturnsItself() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	ISource s = Source();
+	spawn(() => {
+		s.make().add(); // 11: error E0136: closure in 'interfaceWithOnlySendThatReturnsItself' forbids 'sharedMut', reached a write to an object via interfaceWithOnlySendThatReturnsItself > Counter.add: another thread can use 's' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+interface ISource2 {
+	@send Counter made { get; }
+}
+
+class Source2 implements ISource2 {
+	Counter c = Counter();
+	@send public Counter made { get => self.c; }
+}
+
+/// Interface with a getter @send.
+void interfaceWithAGetterSend() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	ISource2 s = Source2();
+	spawn(() => {
+		s.made.add(); // 9: error E0136: closure in 'interfaceWithAGetterSend' forbids 'sharedMut', reached a write to an object via interfaceWithAGetterSend > Counter.add: another thread can use 's' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class Shelf {
+	Counter c = Counter();
+	@send public void each(Function<void(Counter)> f) {
+		f(self.c); // 3: error E0136: call to '(' can't guarantee avoiding 'sharedMut'
+	}
+}
+
+/// @send method with a callback that gets the object.
+void sendMethodWithACallbackThatGetsTheObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Shelf s = Shelf();
+	spawn(() => {
+		s.each((Counter c) => {
+			c.add();
+		});
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+class Shelf2 {
+	Counter c = Counter();
+	@send public void each(@send Function<void(Counter)> f) {
+		f(self.c);
+	}
+}
+
+/// @send method with an @send callback that gets the object.
+void sendMethodWithAnSendCallbackThatGetsTheObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Shelf2 s = Shelf2();
+	spawn(() => {
+		s.each((Counter c) => {
+			c.add(); // 4: error E0136: closure in 'sendMethodWithAnSendCallbackThatGetsTheObject' forbids 'sharedMut', reached a write to an object via sendMethodWithAnSendCallbackThatGetsTheObject > Counter.add: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+		});
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void run(@send Function<Counter()> make) {
+	spawn(() => {
+		make().add();
+	}).join();
+}
+
+/// @send function value that returns the object.
+void sendFunctionValueThatReturnsTheObject() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	run(() => counter); // 2: error E0148: this task's value isn't its own, because this function has 'counter' too: join the task here, or have it make the value
+	Console.print(counter.n + list.length);
+}
+
+class Holds2 {
+	public Function<void()> f;
+	public Holds2(Function<void()> f) {
+		self.f = f;
+	}
+}
+
+void functionValueInAClassField() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Holds2 h = Holds2(() => {
+		counter.add();
+	});
+	spawn(() => {
+		h.f(); // 3: error E0136: call to '(' isn't allowed here: another thread can use 'h' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
+
+void aClosureVariableGivenToSpawn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Function<void()> f = () => {
+		counter.add();
+	};
+	spawn(f).join(); // 2: error E0106: no 'spawn' takes (Function<void()>)
+	Console.print(counter.n + list.length);
+}
+
+void aVarClosureGivenToSpawn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	var f = () => {
+		counter.add();
+	};
+	spawn(f).join(); // 2: error E0106: no 'spawn' takes (Function<void()>)
+	Console.print(counter.n + list.length);
+}
+
+void aBoundMethodGivenToSpawn() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	spawn(counter.add).join(); // 2: error E0106: no 'spawn' takes (Function<void()>)
+	Console.print(counter.n + list.length);
+}
+
+/// A non-send closure in a @send variable.
+void aNonSendClosureInASendVariable() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Function<void()> f = () => {
+		counter.add();
+	};
+	@send Function<void()> g = f; // 29: error E0103: expected @send Function<void()>, found Function<void()>
+	spawn(g).join();
+	Console.print(counter.n + list.length);
+}
+
+T id<T>(T x) {
+	return x;
+}
+
+void aNonSendClosureThroughAGeneric() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Function<void()> f = () => {
+		counter.add();
+	};
+	spawn(id(f)).join(); // 2: error E0106: no 'spawn' takes (Function<void()>)
+	Console.print(counter.n + list.length);
+}
+
+void aListOfClosures() {
+	Counter counter = Counter();
+	Vector<i64> list = [1];
+	Vector<Function<void()>> all = [() => {
+		counter.add();
+	}];
+	spawn(() => {
+		all[0](); // 9: error E0136: call to '(' isn't allowed here: another thread can use 'all' too, so leave that to an Atomic, or to @send code
+	}).join();
+	Console.print(counter.n + list.length);
+}
