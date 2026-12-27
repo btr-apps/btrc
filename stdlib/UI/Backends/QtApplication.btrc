@@ -58,7 +58,7 @@ public class QtApplication implements IUIApplication {
 		if (!hasQtDisplay()) {
 			throw StateError("this session has no display for a window");
 		}
-		Qt qt = startQt();
+		Qt qt = startQt(OLDEST_QT);
 		QApplication application = makeQApplication(qt);
 		QTranslator words = speakForPerson(qt);
 		QGuiApplication.setQuitOnLastWindowClosed(qt, false);
@@ -67,8 +67,14 @@ public class QtApplication implements IUIApplication {
 		self.given.begin(qt, (menu) => {
 			@weak(self)?.showBar(menu);
 		});
-		QAccessibilityHints? wishes = QGuiApplication.styleHints(qt)?.accessibility();
-		Vector<QtConnection> heard = wishes == null ? [] : [wishes.onContrastPreferenceChanged((_wish) => self.takeWish()), wishes.onMotionPreferenceChanged((_wish) => self.takeWish())];
+		Vector<QtConnection> heard = [];
+		QAccessibilityHints? wishes = wishesOf(qt);
+		if (wishes != null) {
+			heard.push(wishes.onContrastPreferenceChanged((_wish) => self.takeWish()));
+			if (RawLibrary.has(RawFunction.QAccessibilityHints_motionPreference)) {
+				heard.push(wishes.onMotionPreferenceChanged((_wish) => self.takeWish()));
+			}
+		}
 		QtWaker waker = qt.waker;
 		qt.whenWoken(() => self.takeWork());
 		MainThread.wakeWith(() => waker.wake());

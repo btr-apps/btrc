@@ -165,7 +165,7 @@ class QtSpeech {
 				QtMemory memory = qt.memory;
 				return QtWords4(memory.word(at + ANSWER), memory.word(at + ANSWER + 8), memory.word(at + ANSWER + 16), memory.word(at + ANSWER + 24));
 			}));
-			u64 address = addressOfQtAnswerCall(code.call, 0, 0);
+			u64 address = addressOfQtAnswerCall(code.call, 0).w1;
 			QtKeptCode kept = code;
 			return (kept, address);
 		});
