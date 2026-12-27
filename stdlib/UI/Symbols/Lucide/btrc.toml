@@ -1,0 +1,6 @@
+# Icons from github.com/lucide-icons/lucide, ISC, copyright Lucide contributors. Some come from Feather, MIT, copyright Cole Bemis, as the
+# licence says. It comes with every app that has them.
+[package]
+name = "Library.UI.Symbols.Lucide"
+stdlib = ["Library.UI", "Library.UI.Symbols"]
+files = ["LICENSE.txt"]

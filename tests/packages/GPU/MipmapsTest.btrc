@@ -1,0 +1,175 @@
+//! `generateMipmaps` makes the same levels on every device, for each kind of texture, whether passes can draw to it or not.
+//!
+//! The software device's levels are the measure: a texel is a linear sample of the level above at its own center.
+
+import Library.Core.Bytes.{Bits, Bytes};
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.GPU.{Backend, CommandEncoder, Device, Format, PipelineDesc, Queue, RenderPassDesc, Settings};
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+/// How far a value of 1.0 can be off: filters count in steps of 1/256, and formats of 8 bits round once more. In the dark, a small
+/// step of light is a larger one of sRGB.
+const f32 CLOSE = 0.0125;
+const f32 CLOSE_SRGB = 0.02;
+
+/// Some value from 0 to 255 for a place in a texture.
+u8 valueAt(i64 x, i64 y, i64 layer, i64 channel) {
+	return u8((x * 37 + y * 91 + layer * 53 + channel * 17 + x * y * 13) & 255);
+}
+
+/// Fills the first level, has the device make the others, and returns those as numbers up to 1.
+Vector<f32> levels(GPUDevice dev, GPUTextureDesc desc) {
+	Vector<f32> found = [];
+	bool isHalf = desc.format == GPUFormat.RGBA16Float;
+	i64 texel = bytesPerPixel(desc.format);
+	i64 channels = isHalf ? 4 : texel;
+	i64 row = Math.alignUp(i64(desc.width) * texel, 256);
+	GPUTexture tex = dev.createTextureWithDesc(desc);
+	try {
+		GPUBuffer from = dev.createBuffer(row * i64(desc.height), BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		try {
+			for (i32 layer = 0; layer < desc.depthOrArrayLayers; layer += 1) {
+				MemoryRange<u8> bytes = MemoryRange.allocate<u8>(from.byteLength);
+				for (i64 y = 0; y < i64(desc.height); y += 1) {
+					for (i64 x = 0; x < i64(desc.width); x += 1) {
+						for (i64 c = 0; c < channels; c += 1) {
+							u8 value = valueAt(x, y, i64(layer), c);
+							if (isHalf) {
+								Bytes.writeU16LE(bytes, y * row + (x * 4 + c) * 2, Bits.f32ToF16Bits(f32(value) / 255.0));
+							} else {
+								bytes[y * row + x * texel + c] = value;
+							}
+						}
+					}
+				}
+				from.writeBytes(0, bytes);
+				GPUCommandEncoder copy = dev.createCommandEncoder();
+				copy.copyBufferToTexture(BufferRows(from.id, 0, row), TextureRegion(tex.id, 0, 0, desc.width, desc.height, 0, layer));
+				dev.queue.submit(copy.finish());
+				dev.queue.waitIdle(); // the next layer is written over these bytes
+			}
+			GPUCommandEncoder make = dev.createCommandEncoder();
+			make.generateMipmaps(tex.id);
+			dev.queue.submit(make.finish());
+			for (i32 mip = 1; mip < desc.mipLevels; mip += 1) {
+				i32 layers = desc.dimension == GPUTextureDimension.D3 ? Math.max(1, desc.depthOrArrayLayers >> mip) : desc.depthOrArrayLayers;
+				for (i32 layer = 0; layer < layers; layer += 1) {
+					MemoryRange<u8> bytes = tex.readMipBytes(mip, layer);
+					i64 pitch = tex.mipRowPitch(mip);
+					for (i64 y = 0; y < i64(Math.max(1, desc.height >> mip)); y += 1) {
+						for (i64 at = 0; at < i64(Math.max(1, desc.width >> mip)) * channels; at += 1) {
+							found.push(isHalf ? Bits.f16BitsToF32(Bytes.readU16LE(bytes, y * pitch + at * 2)) : f32(bytes[y * pitch + at]) / 255.0);
+						}
+					}
+				}
+			}
+		} finally {
+			from.close();
+		}
+	} finally {
+		tex.close();
+	}
+	return found;
+}
+
+void compare(GPUDevice dev, GPUDevice software, string what, GPUTextureDesc desc) {
+	Vector<f32> own = levels(dev, desc);
+	Vector<f32> right = levels(software, desc);
+	f32 most = 0.0;
+	for (i64 i = 0; i < right.length; i += 1) {
+		most = Math.max(most, Math.abs(own[i] - right[i]));
+	}
+	string name = f"{webgpuFormatName(desc.format)} {what}{(desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0 ? ", which can be drawn to" : ""}";
+	Expect.equal(right.length, countOf(desc), name);
+	Expect.equal(own.length, right.length, name);
+	Expect.lessOrEqual(most, desc.format == GPUFormat.RGBA8UnormSRGB ? CLOSE_SRGB : CLOSE, name);
+}
+
+/// How many numbers the levels after the first have.
+i64 countOf(GPUTextureDesc desc) {
+	i64 count = 0;
+	bool isVolume = desc.dimension == GPUTextureDimension.D3;
+	for (i64 mip = 1; mip < i64(desc.mipLevels); mip += 1) {
+		i64 layers = isVolume ? Math.max(1, i64(desc.depthOrArrayLayers) >> mip) : i64(desc.depthOrArrayLayers);
+		count += Math.max(1, i64(desc.width) >> mip) * Math.max(1, i64(desc.height) >> mip) * layers * i64(channelCount(desc.format));
+	}
+	return count;
+}
+
+/// Compares every kind of texture with this usage.
+void comparesAll(GPUDevice dev, GPUDevice software, u32 usage) {
+	// Metal doesn't say how it weighs the texels of an odd side.
+	bool odd = dev.adapterInfo.kind != GPUBackendKind.Metal;
+	Expect.equal(dev.formatSupport(GPUFormat.RGBA8Unorm).usages & usage, usage);
+	for format in [GPUFormat.RGBA8Unorm, GPUFormat.RGBA8UnormSRGB, GPUFormat.R8Unorm, GPUFormat.RGBA16Float] {
+		compare(dev, software, "even", GPUTextureDesc(64, 16, format, usage, mipLevels = 7));
+		compare(dev, software, "odd", odd ? GPUTextureDesc(45, 23, format, usage, mipLevels = 6) : GPUTextureDesc(64, 32, format, usage, mipLevels = 7));
+	}
+	compare(dev, software, "array", GPUTextureDesc(32, 16, GPUFormat.RGBA8Unorm, usage, GPUTextureDimension.D2Array, 6, 5));
+	compare(dev, software, "cube", GPUTextureDesc(16, 16, GPUFormat.RGBA8Unorm, usage, GPUTextureDimension.Cube, 5, 6));
+	compare(dev, software, "volume", GPUTextureDesc(16, 8, GPUFormat.RGBA8Unorm, usage, GPUTextureDimension.D3, 5, 8));
+	// The smaller one goes where the larger one was drawn, and only a part of the levels is there.
+	compare(dev, software, "part", GPUTextureDesc(12, 12, GPUFormat.RGBA8Unorm, usage, mipLevels = 2));
+}
+
+const u32 COPIED = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
+
+/// Two textures in the same commands, the larger one last, and a texture whose levels are read by the commands that made them.
+void again(GPUDevice dev) {
+	u32 usage = COPIED;
+	GPUFormat format = dev.formatSupport(GPUFormat.BGRA8Unorm).canFilter ? GPUFormat.BGRA8Unorm : GPUFormat.RGBA8Unorm;
+	GPUTexture small = dev.createTexture(8, 8, format, usage, 4);
+	try {
+		GPUTexture large = dev.createTexture(128, 128, format, usage, 8);
+		try {
+			GPUBuffer ones = dev.createBuffer(128 * 512, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+			try {
+				GPUBuffer seen = dev.createBuffer(512, BUFFER_USAGE_COPY_DST);
+				try {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(ones.byteLength);
+					bytes.fill(200);
+					ones.writeBytes(0, bytes);
+					GPUCommandEncoder encoder = dev.createCommandEncoder();
+					encoder.copyBufferToTexture(BufferRows(ones.id, 0, 512), TextureRegion(small.id, 0, 0, 8, 8));
+					encoder.copyBufferToTexture(BufferRows(ones.id, 0, 512), TextureRegion(large.id, 0, 0, 128, 128));
+					encoder.generateMipmaps(small.id);
+					encoder.generateMipmaps(large.id);
+					encoder.copyTextureToBuffer(TextureRegion(small.id, 0, 0, 1, 1, 3), BufferRows(seen.id, 0, 256));
+					encoder.copyTextureToBuffer(TextureRegion(large.id, 0, 0, 1, 1, 7), BufferRows(seen.id, 256, 256));
+					dev.queue.submit(encoder.finish());
+					MemoryRange<u8> read = seen.readBytes(0, 512);
+					Expect.equalItems([read[0], read[3], read[256], read[259]], [200, 200, 200, 200]);
+				} finally {
+					seen.close();
+				}
+			} finally {
+				ones.close();
+			}
+		} finally {
+			large.close();
+		}
+	} finally {
+		small.close();
+	}
+}
+
+@test(timeoutMs = 60000) void theLevelsAreThoseOfTheSoftwareDevice() {
+	Test.needs(TestNeed.GPU);
+	onBoth((device, software) => {
+		comparesAll(device, software, COPIED);
+	});
+}
+
+@test(timeoutMs = 60000) void theLevelsOfATextureThatCanBeDrawnToAreThoseOfTheSoftwareDevice() {
+	Test.needs(TestNeed.GPU);
+	onBoth((device, software) => {
+		comparesAll(device, software, COPIED | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET);
+	});
+}
+
+@test void twoTexturesInTheSameCommandsHaveTheirOwnLevels() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU(again);
+}

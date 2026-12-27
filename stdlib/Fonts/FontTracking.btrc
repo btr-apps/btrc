@@ -1,0 +1,65 @@
+//! FontTracking: how much room the maker of a font wants between any two letters at each size.
+
+import Library.Fonts.FontPart;
+
+const i64 MOST_TRACKS = 64;
+const i64 MOST_SIZES = 256;
+
+/// The spacing at one size of a text, in units of the font.
+struct SizeSpacing {
+	const f64 size;
+	const f64 units;
+}
+
+/// The table `trak`, which fonts of Apple have: small letters stand farther apart than large ones.
+class FontTracking {
+	/// One unit of the font, as part of the text's size.
+	private const f64 unit;
+	/// From the smallest size on.
+	private const Vector<SizeSpacing> steps = [];
+
+	/// Reads `table`, in a font one unit of which is `unit`. Without the table there is no such spacing.
+	FontTracking(FontPart? table, f64 unit) {
+		self.unit = unit;
+		if (table == null || table.u16At(6) == 0) {
+			return;
+		}
+		// The spacing in a line. A column of letters has its own after this.
+		i64 start = table.u16At(6);
+		i64 tracks = table.u16At(start);
+		i64 sizes = table.u16At(start + 2);
+		i64 sizesAt = table.u32At(start + 4);
+		if (tracks > MOST_TRACKS || sizes > MOST_SIZES) {
+			throw FormatError("it has too many sizes for the room between letters");
+		}
+		table.require(sizesAt, sizes, 4);
+		for (i64 i = 0; i < tracks; i += 1) {
+			// The others are tighter and looser ones for those who ask for that.
+			if (table.i32At(start + 8 + i * 8) == 0) {
+				i64 valuesAt = table.u16At(start + 14 + i * 8);
+				table.require(valuesAt, sizes, 2);
+				for (i64 j = 0; j < sizes; j += 1) {
+					self.steps.push(SizeSpacing(f64(table.i32At(sizesAt + j * 4)) / 65536.0, f64(table.i16At(valuesAt + j * 2))));
+				}
+				return;
+			}
+		}
+	}
+
+	/// The spacing for a text of `size` points, as part of the size. Between two sizes it goes evenly from one to the other, in whole units of the
+	/// font as Core Text computes it.
+	f64 at(f64 size) {
+		for (i64 i = 0; i < self.steps.length; i += 1) {
+			SizeSpacing step = self.steps[i];
+			if (size <= step.size) {
+				if (i == 0) {
+					return step.units * self.unit;
+				}
+				SizeSpacing before = self.steps[i - 1];
+				f64 units = step.size > before.size ? f64(i64(Math.lerp(before.units, step.units, (size - before.size) / (step.size - before.size)))) : step.units;
+				return units * self.unit;
+			}
+		}
+		return self.steps.isEmpty ? 0.0 : self.steps[self.steps.length - 1].units * self.unit;
+	}
+}

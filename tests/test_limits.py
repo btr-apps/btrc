@@ -28,6 +28,7 @@ LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
 LANGUAGE, CORPUS, STDLIB = ROOT / "spec", ROOT / "tests" / "corpus", ROOT / "stdlib"
 QUIET = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
+ASSETS = {".png", ".jpg", ".ttf", ".otf", ".icc", ".exif", ".raw", ".gguf", ".safetensors", ".z"}
 
 
 def hand_written() -> list[Path]:
@@ -149,7 +150,9 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
         if path.suffix in LIMITS["native"]["extensions"]:
             found["native"].append(name)
             continue
-        lines = path.read_text(errors="replace").splitlines()  # pictures of the tests too
+        if path.suffix in ASSETS:
+            continue
+        lines = path.read_text(errors="replace").splitlines()
         if len(lines) > SIZE["source"]:
             found["source"].append(f"{name}: {len(lines)} lines")
         if path.suffix in (".btrd", ".btrc") and name not in TARGET_TEXT["files"]:

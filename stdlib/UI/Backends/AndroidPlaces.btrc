@@ -1,0 +1,84 @@
+//! AndroidPlaces: where the view of each node is, in the window and in the view around it.
+
+import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.{Point, Rect};
+import Library.UI.Android.RawAndroid;
+import Library.UI.Backends.{AndroidControls, AndroidFades, AndroidLook, AndroidPeers, AndroidSheets};
+import Library.UI.ControlCatalog;
+import Library.UI.View.View;
+
+class AndroidPlaces {
+	private const HandleMap<View, NodePeer> peers;
+	const HandleMap<View, NodePlace> all = HandleMap<View, NodePlace>();
+	const ViewFrames frames = ViewFrames();
+	private const AndroidSheets sheets;
+
+	AndroidPlaces(HandleMap<View, NodePeer> peers, AndroidSheets sheets) {
+		self.peers = peers;
+		self.sheets = sheets;
+	}
+
+	Rect? rectOf(Handle<View> handle) {
+		NodePlace? place = self.all[handle];
+		return place == null ? null : place.rect;
+	}
+
+	/// The point of the window at which the coordinates of the views in `parent` begin.
+	Point originIn(Handle<View> parent) {
+		Rect rect = self.rectOf(parent) || Rect();
+		ScrollPeer? scroll = self.peers[parent].scroll;
+		return scroll == null ? Point(rect.x, rect.y) : Point(rect.x + scroll.covered.left - (scroll.across.shown - scroll.across.start), rect.y + scroll.covered.top - (scroll.down.shown - scroll.down.start));
+	}
+
+	/// Puts the view of `handle` at `rect` of a window that is `height` pixels high, in the view of `parent`. Android isn't told what it
+	/// knows. A view that only moves isn't laid out again.
+	void put(Handle<View> handle, NodePeer peer, Handle<View> parent, Rect node, f64 height, AndroidLook look) {
+		f64 density = look.density;
+		Rect? before = self.all[handle].frame;
+		Point shift = self.all[handle].shift || Point();
+		if (self.sheets.place(handle, node, height, look.view.largeCorner, density)) {
+			self.all[handle] = NodePlace(parent, node, null, shift);
+			return;
+		}
+		Point origin = self.originIn(parent);
+		f64 left = pixelOf(node.x - origin.x, density);
+		f64 top = pixelOf(node.y - origin.y, density);
+		f64 bottom = pixelOf(node.bottom - origin.y, density);
+		Rect frame = Rect(left, top, pixelOf(node.right + roomAfter(self.peers, self.all, handle, peer.kind, look) - origin.x, density) - left, bottom - top);
+		self.all[handle] = NodePlace(parent, node, frame, shift);
+		// Android gives the window's own view its place.
+		if (peer.kind != ControlKind.Window && before != frame) {
+			self.frames.give(handle, peer.view, before, frame);
+		}
+	}
+
+	/// Keeps what is in the scroll view `node` at its place in the window, after that has scrolled or is covered by something else.
+	void putContent(Handle<View> node, ScrollPeer scroll, f64 height, AndroidLook look) {
+		for child in scroll.children {
+			NodePeer? shown = self.peers[child];
+			Rect? rect = self.rectOf(child);
+			if (shown != null && rect != null) {
+				self.put(child, shown, node, rect, height, look);
+			}
+		}
+	}
+
+	/// Shows the view of `handle` `by` points beside its place. Android moves it with all that is in it, and lays nothing out for that.
+	void shift(Handle<View> handle, Point by, f64 density) {
+		NodePeer? peer = self.peers[handle];
+		NodePlace? known = self.all[handle];
+		if (peer == null || known == null) {
+			return;
+		}
+		self.all[handle] = NodePlace(known.parent, known.rect, known.frame, by);
+		if (!self.sheets.has(handle)) {
+			View_setTranslationX(peer.view, f32(by.x * density));
+			View_setTranslationY(peer.view, f32(by.y * density));
+		}
+	}
+
+	void clear() {
+		self.all.clear();
+		self.frames.clear();
+	}
+}

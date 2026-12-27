@@ -1,0 +1,98 @@
+//! Textures that a compute function writes: `WriteTexture2D<rgba16float>` and `store`.
+
+import Library.GPU.{CommandEncoder, Device, Format, Queue, ShaderCalls};
+import Library.Core.Bytes.Bytes;
+import Library.Core.MemoryRange;
+import Library.Testing.{Expect, Test};
+import GPUTests.Devices;
+
+/// The place of each texel, scaled. The groups reach over the edges, and those places write nothing.
+@gpu(compute, workgroup = [8, 8, 1]) void places(WriteTexture2D<rgba16float> output, f32 scale) {
+	u32x2 at = GPU.globalId().xy;
+	u32x2 all = size(output);
+	if (at.x < all.x && at.y < all.y) {
+		store(output, at, f32x4(f32(at.x) * scale, f32(at.y), f32(all.x), -0.5));
+	}
+}
+
+@gpu(compute, workgroup = [4, 4, 1]) void copies(Texture2D<f32> input, WriteTexture2D<rgba8unorm> bytes, WriteTexture2D<rgba32float> floats) {
+	u32x2 at = GPU.globalId().xy;
+	if (at.x < size(bytes).x && at.y < size(bytes).y) {
+		f32x4 color = load(input, at, 0);
+		store(bytes, at, color * 0.25);
+		store(floats, at, color);
+	}
+}
+
+const i32 WIDE = 13;
+const i32 HIGH = 5;
+
+GPUTexture target(GPUDevice device, GPUFormat format) {
+	return device.createTexture(WIDE, HIGH, format, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_SRC);
+}
+
+void fill(GPUDevice device, GPUTexture first, GPUTexture bytes, GPUTexture floats) {
+	ShaderCalls shaders = ShaderCalls(device);
+	try {
+		GPUCommandEncoder encoder = device.createCommandEncoder();
+		encoder.beginComputePass();
+		shaders.dispatch(encoder, GPU.call(places, first.argument(), 0.25), WIDE, HIGH);
+		encoder.endComputePass();
+		encoder.beginComputePass();
+		shaders.dispatch(encoder, GPU.call(copies, first.argument(), bytes.argument(), floats.argument()), WIDE, HIGH);
+		encoder.endComputePass();
+		device.queue.submit(encoder.finish());
+		device.queue.waitIdle();
+		MemoryRange<u8> small = bytes.readMipBytes(0, 0);
+		MemoryRange<u8> large = floats.readMipBytes(0, 0);
+		i64 row = bytes.mipRowPitch(0);
+		i64 wideRow = floats.mipRowPitch(0);
+		i64[3] columns = [0, 2, 12];
+		Vector<string> found = [];
+		for at in columns {
+			i64 b = row * 3 + at * 4;
+			i64 f = wideRow * 3 + at * 16;
+			found.push(f"{small[b]} {small[b + 1]} {small[b + 2]} {small[b + 3]}, {Bytes.readF32LE(large, f)} {Bytes.readF32LE(large, f + 4)} {Bytes.readF32LE(large, f + 8)} {Bytes.readF32LE(large, f + 12)}");
+		}
+		// The place in the row, the row, the size and -0.5, of which the bytes have a quarter: 0.5 is byte 32, and more than 1 is byte 255.
+		Expect.equalItems(found, ["0 191 255 0, 0 3 13 -0.5", "32 191 255 0, 0.5 3 13 -0.5", "191 191 255 0, 3 3 13 -0.5"]);
+		// The function writes texels of rgba16float, and this texture has others.
+		Expect.throws(() => {
+			GPUCommandEncoder wrong = device.createCommandEncoder();
+			wrong.beginComputePass();
+			shaders.dispatch(wrong, GPU.call(places, bytes.argument(), 0.25), WIDE, HIGH);
+			wrong.endComputePass();
+			device.queue.submit(wrong.finish());
+		}, "rgba16float");
+	} finally {
+		shaders.clear();
+	}
+}
+
+void stores(GPUDevice device) {
+	GPUTexture first = target(device, GPUFormat.RGBA16Float);
+	try {
+		GPUTexture bytes = target(device, GPUFormat.RGBA8Unorm);
+		try {
+			GPUTexture floats = target(device, GPUFormat.RGBA32Float);
+			try {
+				fill(device, first, bytes, floats);
+			} finally {
+				floats.close();
+			}
+		} finally {
+			bytes.close();
+		}
+	} finally {
+		first.close();
+	}
+}
+
+@test void theSoftwareDeviceStoresTexels() {
+	onSoftware(stores);
+}
+
+@test void theGPUStoresTheSameTexels() {
+	Test.needs(TestNeed.GPU);
+	onOwnGPU(stores);
+}

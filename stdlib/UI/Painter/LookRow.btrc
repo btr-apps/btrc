@@ -1,0 +1,243 @@
+//! LookRow: how a part looks at one moment, as the numbers that the painter reads.
+//!
+//! A row is 76 vectors of four `f32`, in one order, so whatever moves a look can take it as a plain list of numbers. Those that
+//! move together lie together:
+//!
+//! | Vectors | What they are |
+//! | --- | --- |
+//! | 0 to 12 | the colors of the ground, of what's over it, and of the four lines, and the ground's third color |
+//! | 13 to 16 | the colors of the text and of the icons |
+//! | 17 to 38 | the form: corners, gradients, widths, sizes, the material |
+//! | 39 | the whole part: how much of it is seen, its size, and how far it is from its place |
+//! | 40 to 71 | the shadows |
+//! | 72 to 75 | what doesn't move, most of it whole numbers: a move takes that of the look that it goes to |
+//!
+//! All colors are the stored numbers of sRGB from 0 to 1, multiplied by their alpha. So between two looks each number can be mixed
+//! by itself, and a color that comes from nothing never turns gray on its way. All lengths are in points.
+
+/// The first vector of each block, and how many a row has.
+public const i64 LOOK_COLORS = 0;
+public const i64 LOOK_TEXT = 13;
+public const i64 LOOK_FORM = 17;
+public const i64 LOOK_WHOLE = 39;
+public const i64 LOOK_DEPTH = 40;
+public const i64 LOOK_CHOICES = 72;
+public const i64 LOOK_VECTORS = 76;
+
+/// How many shadows a look can have outside of its box, and inside.
+public const i64 LOOK_SHADOWS = 12;
+public const i64 LOOK_INNER_SHADOWS = 4;
+
+/// The four lines along the outline, from below to above.
+public const u32 LINE_EDGE = 0;
+public const u32 LINE_SECOND = 1;
+public const u32 LINE_INNER_RING = 2;
+public const u32 LINE_RING = 3;
+
+/// How the colors of a paint lie: the first one everywhere, along a line across the box, around the pointer, along a line as a band that is `to`
+/// in the middle and `from` on both sides, or around the middle of the box in the direction of a clock.
+public const u32 PAINT_FLAT = 0;
+public const u32 PAINT_LINE = 1;
+public const u32 PAINT_POINTER = 2;
+public const u32 PAINT_BAND = 3;
+public const u32 PAINT_AROUND = 4;
+
+/// What a paint does with what's under it, in the same order as `Blend`.
+public const u32 BLEND_OVER = 0;
+public const u32 BLEND_ADD = 1;
+public const u32 BLEND_TAKE = 2;
+public const u32 BLEND_LUMINOSITY = 3;
+public const u32 BLEND_HUE = 4;
+
+/// Which part of the outline a line follows, in the same order as `EdgeSpan`, with left and right in place of start and end.
+public const u32 SPAN_ALL = 0;
+public const u32 SPAN_TOP = 1;
+public const u32 SPAN_BOTTOM = 2;
+public const u32 SPAN_LEFT = 3;
+public const u32 SPAN_RIGHT = 4;
+public const u32 SPAN_SIDES = 5;
+public const u32 SPAN_NO_BOTTOM = 6;
+public const u32 SPAN_NO_TOP = 7;
+/// A line along a share of the circle in the box, and not along its outline.
+public const u32 SPAN_ARC = 8;
+/// Spokes that end at the circle in the box. Each has a color of its own on the way from the first color of the paint to the second.
+public const u32 SPAN_SPOKES = 9;
+
+/// The two colors of a paint. A flat one has the same color twice.
+public struct PaintColors {
+	public f32x4 from = f32x4(0.0);
+	public f32x4 to = f32x4(0.0);
+}
+
+/// Where the two colors of a paint lie, so that any two gradients can be mixed: one that is 3 points long, and one from side to
+/// side.
+///
+/// `from` is at `size * startShare + startPoints`, counted from the side that the line comes from, where `size` is the length of
+/// the box along the line, from corner to corner as in CSS. `to` is at `size * endShare + endPoints`. Around the pointer,
+/// `startPoints` and `endPoints` are two radii.
+public struct PaintLine {
+	/// Where the line goes: `(1, 0)` is to the right and `(0, 1)` is down. Its length doesn't matter.
+	public f32x2 along = f32x2(0.0, 1.0);
+	public f32 startShare = 0.0;
+	public f32 startPoints = 0.0;
+	public f32 endShare = 1.0;
+	public f32 endPoints = 0.0;
+	/// Where the ground's third color lies between the two others, from 0 to 1, or 0 for a paint of two colors.
+	public f32 middleAt = 0.0;
+	/// Keeps the line at two whole vectors.
+	public f32 unused = 0.0;
+}
+
+/// The form of a line along the outline.
+public struct EdgeForm {
+	/// A line that is wider than 0 gets one pixel at least.
+	public f32 width = 0.0;
+	/// How far the outer side of the line stands out from the box: 0 for a line just inside of it, and `width` plus the gap for one
+	/// outside.
+	public f32 outer = 0.0;
+	/// How much shorter a line on one side of the box is at each of its ends, which are round then. With `SPAN_ARC` it's how much of the circle the
+	/// line follows, from 0 to 1, and with `SPAN_SPOKES` how many there are, each as long as `width`.
+	public f32 inset = 0.0;
+	/// Keeps the form at a whole vector.
+	public f32 unused = 0.0;
+}
+
+/// One shadow. All zeros is none, so one that only the other look has grows out of nothing, as in CSS.
+public struct ShadowRow {
+	public f32x4 color = f32x4(0.0);
+	/// How far it lies to the right and down.
+	public f32x2 offset = f32x2(0.0);
+	/// Twice the standard deviation of the Gaussian blur, as in CSS.
+	public f32 blur = 0.0;
+	/// How much larger than the box it is on each side. For a shadow inside, how much smaller the place without a shadow is.
+	public f32 spread = 0.0;
+}
+
+/// All that a part can look like, in 1,216 bytes.
+public struct LookRow {
+	public PaintColors ground;
+	/// On top of the ground: a tint or a light.
+	public PaintColors over;
+	/// By the `LINE_` numbers.
+	public PaintColors[4] edges;
+	/// The ground's third color. `groundLine` says where it lies.
+	public f32x4 groundMiddle;
+
+	public PaintColors text;
+	public PaintColors icon;
+
+	/// Upper left, upper right, lower right and lower left.
+	public f32x4 corners;
+	public PaintLine groundLine;
+	public PaintLine overLine;
+	public PaintLine[4] edgeLines;
+	public PaintLine textLine;
+	public EdgeForm[4] edgeForms;
+	/// How much wider and higher than its part the box is. Less than 0 is smaller.
+	public f32x2 larger;
+	/// The size of what's on the box, around the middle of the part.
+	public f32 contentScale;
+	/// From 0 for a corner that is a quarter of a circle to 1 for Apple's continuous one.
+	public f32 smooth;
+	/// How near the part's partner has to come before both melt into one glass. 0 is never.
+	public f32 melts;
+	/// The material of the ground: the standard deviation of the blur of what's behind, how strong its colors are and how strong the grain is.
+	/// A look with a glass has numbers of its own in the table of glasses, and `blur` and `saturation` say how much of its softness and of its
+	/// color the part has, from 0 to 1.
+	public f32 blur;
+	public f32 saturation;
+	/// For a glass: how much of its bending the part has, and how much of its light, its shadow and its line.
+	public f32 bend;
+	public f32 light;
+	public f32 noise;
+	/// How blurred the whole part is, with all that's in it.
+	public f32 softness;
+	/// How far the box swings to each side as a wave that runs along it. At 0 it's straight. The box itself is only as high as the
+	/// line is thick, and has no edge while it swings.
+	public f32 waveHeight;
+
+	public f32 opacity;
+	/// The size of the whole part around its middle.
+	public f32 size;
+	/// How far it is from its place.
+	public f32x2 shift;
+
+	/// The shadows outside of the box, the first one on top of the others as in CSS, and those inside.
+	public ShadowRow[12] shadows;
+	public ShadowRow[4] innerShadows;
+
+	/// A `PAINT_` number, and a `BLEND_` number times 256.
+	public u32 groundPaint;
+	public u32 overPaint;
+	public u32 textPaint;
+	public u32 iconPaint;
+	/// The same for the lines, and a `SPAN_` number times 65,536.
+	public u32[4] edgePaints;
+	/// How many shadows there are. In a move it's the larger number of both looks.
+	public u32 shadowCount;
+	public u32 innerShadowCount;
+	/// 1 if the ground is a material, which shows what's behind it.
+	public u32 isMaterial;
+	/// The row in the table of outlines for a box that is no box, or 0.
+	public u32 shape;
+	/// The row of a glass in the table of glasses, or 0 for a material that only blurs.
+	public u32 glass;
+	/// How long a wave is, and how many go by in a second.
+	public f32 waveLength;
+	public f32 waveSpeed;
+	/// Keeps the block at whole vectors.
+	public u32 unused;
+}
+
+/// The look of nothing: no color and no line, in its own size and seen fully. What a look doesn't have stays as it is here.
+public LookRow plainLook() {
+	return LookRow(
+		ground = PaintColors(),
+		over = PaintColors(),
+		edges = [PaintColors(); 4],
+		groundMiddle = f32x4(0.0),
+		text = PaintColors(),
+		icon = PaintColors(),
+		corners = f32x4(0.0),
+		groundLine = PaintLine(),
+		overLine = PaintLine(),
+		edgeLines = [PaintLine(); 4],
+		textLine = PaintLine(),
+		edgeForms = [EdgeForm(); 4],
+		larger = f32x2(0.0),
+		contentScale = 1.0,
+		smooth = 0.0,
+		melts = 0.0,
+		blur = 0.0,
+		saturation = 1.0,
+		bend = 0.0,
+		light = 0.0,
+		noise = 0.0,
+		softness = 0.0,
+		waveHeight = 0.0,
+		opacity = 1.0,
+		size = 1.0,
+		shift = f32x2(0.0),
+		shadows = [ShadowRow(); 12],
+		innerShadows = [ShadowRow(); 4],
+		groundPaint = PAINT_FLAT,
+		overPaint = PAINT_FLAT,
+		textPaint = PAINT_FLAT,
+		iconPaint = PAINT_FLAT,
+		edgePaints = [PAINT_FLAT; 4],
+		shadowCount = 0,
+		innerShadowCount = 0,
+		isMaterial = 0,
+		shape = 0,
+		glass = 0,
+		waveLength = 40.0,
+		waveSpeed = 0.0,
+		unused = 0,
+	);
+}
+
+/// How many directions an outline in the table of outlines has, and how many vectors that takes. Each number is the distance from
+/// the middle of the box, where 1 is half of its shorter side. The first direction goes to the right, and the next ones go
+/// clockwise. An outline that turns into another one has a row that is written in each frame, as a look has.
+public const i64 SHAPE_DIRECTIONS = 360;
+public const i64 SHAPE_VECTORS = 90;

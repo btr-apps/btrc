@@ -16,8 +16,7 @@ import Library.UI.Layout.{EdgeRoom, FormLook, TextMeasurer, ViewLook};
 import Library.UI.Question;
 import Library.UI.RawDom;
 import Library.UI.Services.{Menu, WebMenu};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, TextParts, ValueText, ViewportScroll, ViewTree};
 import Library.UI.View.View;
 
@@ -60,7 +59,6 @@ class DomBackend implements IUIBackend, IUIQuestions {
 	ThemeMode themeMode { get; private set; }
 	private ThemeMode systemTheme;
 	/// Whether the session knows that the person wants less motion.
-	private bool wasStill;
 	/// Where the menu opens that is asked for now, or null for one that a key opens.
 	private Point? menuPoint = null;
 	/// The menu that opened last.
@@ -79,7 +77,6 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		Node_appendChild(Document_body(Window_document()), ruler);
 		DomLook look = DomLook(ruler);
 		self.look = look;
-		self.wasStill = look.isStill;
 		self.measurer = DomTextMeasurer(look, ruler, (node) => {
 			DomBackend? live = @weak(self);
 			return live == null ? null : live.elementOf(node);
@@ -124,8 +121,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 	public ITextMeasurer texts { get => self.measurer; }
 	public FormLook formLook { get => self.look.form; }
 	public ViewLook viewLook { get => self.look.view; }
-	public bool reducesMotion { get => self.look.isStill; }
-	public bool hasHighContrast { get => themeOfPage() == ThemeMode.HighContrast; }
+	public Person person { get => Person(moreContrast = themeOfPage() == ThemeMode.HighContrast, lessMotion = self.look.isStill, textSize = self.look.textScale); }
 	Element root { get => self.window.root; }
 
 	public Color colorOf(Ink ink) {
@@ -187,11 +183,7 @@ class DomBackend implements IUIBackend, IUIQuestions {
 		}
 		// The jobs that waited for a picture don't have to when nobody sees the page any more.
 		self.jobs.goOn();
-		bool isStill = self.look.isStill;
-		if (isStill != self.wasStill) {
-			self.wasStill = isStill;
-			session.readColorsAgain();
-		}
+		session.followPerson();
 		ThemeMode theme = themeOfPage();
 		if (theme != self.systemTheme) {
 			self.systemTheme = theme;

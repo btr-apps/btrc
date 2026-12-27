@@ -1,0 +1,133 @@
+//! A button that gets other words takes other room, and what stands beside it gives way on the move that the theme has for that.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Math.Curve;
+import Library.Image.Color;
+import Library.Testing.Expect;
+import Library.UI.{ControlCatalog, FrameBuffer, Person, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Themes.{DrawnTheme, Look, Move, Paint, Part};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+/// Red buttons on black, which take a second for another width.
+class RedButtons extends DrawnTheme {
+	private const Move second = Move.along(1.0, Curve.through([(0.0, 0.0), (1.0, 1.0)], CurveShape.Linear));
+
+	public RedButtons() {
+		super();
+	}
+
+	public override Look window(Part part) {
+		return Look.on(Paint.flat(Color.black), Paint.flat(Color.black), 0.0);
+	}
+
+	public override Look button(Part part) {
+		Paint red = Paint.flat(Color(255, 0, 0, 255));
+		return Look.on(red, red, 0.0);
+	}
+
+	public override Move move(Change change, Piece piece, Part part, f64 distance) {
+		return change == Change.Room ? self.second : Move.none();
+	}
+}
+
+/// Two buttons side by side in a window, and where a person sees their edges.
+class TwoButtons {
+	const DrawnBackend backend;
+	const UISession session;
+	private const Handle<View> first;
+
+	TwoButtons(Person person = Person()) {
+		DrawnBackend backend = DrawnBackend(RedButtons(), 400.0, 80.0, 1.0, ThemeMode.Light, person);
+		UISession session = UISession.withBackend(backend, 400.0, 80.0, 60.0, backend, ThemeMode.Light);
+		self.backend = backend;
+		self.session = session;
+		backend.attachSession(session);
+		UI.window("Tools", 400.0, 80.0).body(UI.column([UI.row([UI.label("")], gap = 10.0).id("tools")]).pad(10.0)).mount(session.host);
+		Handle<View> row = session.tree.findByTag("tools");
+		self.first = session.host.createChild(row, ControlKind.Button, "first");
+		session.tree.setTitle(self.first, "Go");
+		session.tree.setTitle(session.host.createChild(row, ControlKind.Button, "second"), "Stop");
+		session.sync();
+	}
+
+	void rename(string title) {
+		self.session.tree.setTitle(self.first, title);
+		self.session.sync();
+	}
+
+	/// Goes on by `seconds`, and returns where the red begins and ends in the row of pixels through the middle of the buttons.
+	Vector<i64> edgesAfter(f64 seconds) {
+		self.backend.advance(seconds);
+		FrameBuffer frame = FrameBuffer();
+		self.backend.captureFrame(frame);
+		Vector<i64> edges = [];
+		i64 line = 20 * frame.width;
+		for (i64 x = 1; x < frame.width; x += 1) {
+			bool wasRed = frame.pixels()[(line + x - 1) * 4] > 127;
+			if ((frame.pixels()[(line + x) * 4] > 127) != wasRed) {
+				edges.push(x);
+			}
+		}
+		return edges;
+	}
+}
+
+/// Expects the edges `seen` where `wanted` has them, but for the rounding of a pixel.
+void compareEdges(Vector<i64> seen, Vector<i64> wanted) {
+	Expect.equal(seen.length, wanted.length);
+	for (i64 i = 0; i < wanted.length; i += 1) {
+		Expect.near(f64(seen[i]), f64(wanted[i]), 1.0);
+	}
+}
+
+@test void theNeighborOfAButtonWithOtherWordsGivesWayWithIt() {
+	TwoButtons shown = TwoButtons();
+	try {
+		Vector<i64> before = shown.edgesAfter(0.0);
+		Expect.equal(before.length, 4);
+		shown.rename("Go on until it is dark");
+		// Nothing has jumped.
+		compareEdges(shown.edgesAfter(0.0), before);
+		Vector<i64> half = shown.edgesAfter(0.5);
+		Vector<i64> after = shown.edgesAfter(0.6);
+		f64 wider = f64(after[1] - before[1]);
+		Expect.isTrue(wider > 40.0, f"{wider} points wider");
+		Expect.equal(half[0], before[0]);
+		Expect.near(f64(half[1] - before[1]), wider / 2.0, 1.0);
+		// The gap between them stays, and the second one keeps its width.
+		Expect.near(f64(half[2] - half[1]), f64(before[2] - before[1]), 1.0);
+		Expect.near(f64(half[3] - half[2]), f64(before[3] - before[2]), 1.0);
+		Expect.equal(after[2] - after[1], before[2] - before[1]);
+		Expect.isFalse(shown.backend.advance(0.1), "all of it rests");
+	} finally {
+		shown.session.close();
+	}
+}
+
+@test void otherWordsOnTheWayGoOnFromWhereTheButtonsAreSeen() {
+	TwoButtons shown = TwoButtons();
+	try {
+		Vector<i64> before = shown.edgesAfter(0.0);
+		shown.rename("Go on until it is dark");
+		Vector<i64> half = shown.edgesAfter(0.5);
+		shown.rename("Go");
+		compareEdges(shown.edgesAfter(0.0), half);
+		compareEdges(shown.edgesAfter(1.1), before);
+	} finally {
+		shown.session.close();
+	}
+}
+
+@test void nobodyGivesWaySlowlyForAPersonWhoWantsLessMotion() {
+	TwoButtons shown = TwoButtons(Person(lessMotion = true));
+	try {
+		shown.edgesAfter(0.0);
+		shown.rename("Go on until it is dark");
+		Vector<i64> now = shown.edgesAfter(0.0);
+		compareEdges(shown.edgesAfter(1.1), now);
+	} finally {
+		shown.session.close();
+	}
+}

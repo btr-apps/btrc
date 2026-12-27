@@ -1,0 +1,112 @@
+//! The fonts that Windows has for its own controls, read out of the system while the app runs. Nothing of them is in an app.
+
+import Library.Fonts.FontFamily;
+import Library.Interop.Windows.WideString;
+import Library.UI.Win32.RawWin32;
+
+const string VARIABLE = "Segoe UI Variable";
+/// What GDI calls the variable one at its usual size. The file behind that name has all sizes and weights.
+const string VARIABLE_FACE = "Segoe UI Variable Text";
+const string PLAIN = "Segoe UI";
+/// GDI has no name of its own for the bold one: it's the usual name, and a weight.
+const string BOLD_FACE = "Segoe UI Bold";
+const i32 USUAL_WEIGHT = 400;
+const i32 BOLD_WEIGHT = 700;
+const i32 ANY_HEIGHT = -32;
+const u32 DEFAULT_CHARSET = 1;
+/// Room for the longest name that GDI has, with the NUL at its end.
+const i64 FACE_UNITS = 32;
+const u32 WHOLE_FILE = 0;
+const u32 GDI_ERROR = 0xFFFFFFFF;
+/// The axis for the size counts in points of print, of which an inch has 72, and a text's size in those of Windows, which has 96.
+const f64 PRINT_POINTS = 0.75;
+const f64 LEAST_SIZE = 8.0;
+const f64 MOST_SIZE = 36.0;
+
+/// The family of a theme for this system, with files that `readInstalledFont` can read, or null if there is none. Windows 11 has the variable
+/// font. The plain one has a file for each weight, and every Windows has it.
+public FontFamily? installedFamily(string? _onApple, string? onWindows, string? _onAndroid, string? _onLinux) {
+	if (onWindows == VARIABLE && hasFace(VARIABLE_FACE)) {
+		return FontFamily(VARIABLE, [FontSource(VARIABLE_FACE, leastCut = LEAST_SIZE / PRINT_POINTS, mostCut = MOST_SIZE / PRINT_POINTS)]);
+	}
+	if (onWindows == PLAIN && hasFace(PLAIN)) {
+		return FontFamily(PLAIN, [
+			FontSource("Segoe UI Light", weight = 300.0), FontSource(PLAIN, weight = 400.0), FontSource("Segoe UI Semibold", weight = 600.0),
+			FontSource(BOLD_FACE, weight = 700.0),
+		]);
+	}
+	return null;
+}
+
+/// The font `file` of a family from `installedFamily` as a TrueType file. It copies up to some megabytes, so it's work for the background.
+public MemoryRange<u8> readInstalledFont(string file) {
+	ChosenFace face = ChosenFace(file);
+	try {
+		if (!face.isThere) {
+			throw FormatError(f"this system has no {file}");
+		}
+		return face.bytes();
+	} finally {
+		face.close();
+	}
+}
+
+/// Where the axes of `file` are for a text of `weight` with the letters for the size `cut`.
+public Vector<(string, f64)> installedAxes(string _file, f64 weight, f64 cut) {
+	return [("wght", weight), ("opsz", cut * PRINT_POINTS)];
+}
+
+bool hasFace(string name) {
+	ChosenFace face = ChosenFace(name);
+	try {
+		return face.isThere;
+	} finally {
+		face.close();
+	}
+}
+
+/// A font that GDI has for one name. For a name that it doesn't know it takes another font, and `isThere` is false.
+class ChosenFace {
+	private const string name;
+	private const HDC context;
+	private const Win32Font font;
+	private const Win32Object? before;
+
+	ChosenFace(string file) {
+		string name = file == BOLD_FACE ? PLAIN : file;
+		self.name = name;
+		self.context = CreateCompatibleDC(null);
+		self.font = CreateFontW(ANY_HEIGHT, 0, 0, 0, file == BOLD_FACE ? BOLD_WEIGHT : USUAL_WEIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, utf8ToWideNullTerminated(name));
+		self.before = chooseFont(self.context, self.font);
+	}
+
+	bool isThere {
+		get {
+			MemoryRange<u16> units = MemoryRange.allocate<u16>(FACE_UNITS);
+			i32 count = GetTextFaceW(self.context, units);
+			return count > 0 && wideToUTF8(units.sliceTo(i64(count))) == self.name;
+		}
+	}
+
+	/// Its whole file.
+	MemoryRange<u8> bytes() {
+		u32 length = lengthOfFont(self.context, WHOLE_FILE, 0, 0);
+		if (length == GDI_ERROR || length == 0) {
+			throw FormatError(f"{self.name} has no file that can be read");
+		}
+		MemoryRange<u8> file = MemoryRange.allocate<u8>(i64(length));
+		if (GetFontData(self.context, WHOLE_FILE, 0, file) != length) {
+			throw FormatError(f"{self.name} couldn't be read to its end");
+		}
+		return file;
+	}
+
+	void close() {
+		Win32Object? before = self.before;
+		if (before != null) {
+			putBack(self.context, before);
+		}
+		deleteFont(self.font);
+		DeleteDC(self.context);
+	}
+}

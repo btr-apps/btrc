@@ -1,0 +1,36 @@
+//! ThemeGalleryApp: opens the gallery with all themes. With a folder as its argument it writes the pictures there instead, one for each part, and
+//! shows no window.
+
+import Library.Image.PNGCodec;
+import Library.System.File;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa};
+import Library.UI.Themes.Gallery.{PartStates, ThemeGallery};
+import Library.UI.View.UI;
+
+Vector<GalleryTheme> allThemes() {
+	return [
+		GalleryTheme("Cupertino", () => Cupertino()), GalleryTheme("Design District", () => DesignDistrict()), GalleryTheme("Dogpatch", () => Dogpatch()),
+		GalleryTheme("Mountain View", () => MountainView()), GalleryTheme("Redmond", () => Redmond()), GalleryTheme("San Jose", () => SanJose()),
+		GalleryTheme("SoMa", () => SoMa())
+	];
+}
+
+void write(string folder) {
+	for each in allThemes() {
+		DrawnTheme theme = each.make();
+		for mode in [ThemeMode.Light, ThemeMode.Dark, ThemeMode.HighContrast] {
+			for piece in allPieces() {
+				File.writeBytes(f"{folder}/{each.name} {wordFor(mode)} {wordFor(piece)}.png", PNGCodec.encode(lineOf(theme, piece, mode)));
+			}
+		}
+	}
+}
+
+void main(Vector<string> args) {
+	if (args.length > 1) {
+		write(args[1]);
+		return;
+	}
+	UI.run((commands) => [ThemeGallery.window(commands, allThemes())]);
+}

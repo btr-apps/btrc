@@ -1,18 +1,27 @@
 //! The app that tests/test_ui_android.py uses. The first argument says what it does: "controls" uses settings above a list with as many
-//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a file, "brought" reads the
-//! files that the app brings, "touches" has a button that fades and a sheet, "keys" has two fields and gets keys that come at once, and "contract" breaks a contract in its window.
+//! rows as the second one says, "count" scrolls such a list and counts what that asks for, "files" has buttons that save and open a
+//! file, "brought" reads the files that the app brings, "title" scrolls a list under the title, "touches" has a button that fades and a
+//! sheet, "keys" has two fields and gets keys that come at once, "questions" has commands that ask before they run, "driver" answers a
+//! question from the program, "back" has an open dialog, "pointers" has a curve, a picture and a list for two fingers and held keys,
+//! "stylus" has the curve and a button for a stylus, and "contract" breaks a contract in its window.
 
 import AndroidUI.{Finger, RawFinger};
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Bytes.ByteStream;
 import Library.Core.Concurrency.{MainQueue, MainReceivers, Task};
+import Library.Core.Data.JSON;
+import Library.Core.Math.Curve;
 import Library.Core.Memory.Runtime;
 import Library.Core.Reactive.{Background, Outline, Selection, State, StateList};
 import Library.Core.Time.Clock;
+import Library.Geometry.{PanZoom, Point, Rect};
 import Library.Interop.Android.{AndroidApp, RawAndroidApp};
 import Library.System.{App, PickedFile};
+import Library.Testing.UI.QuestionCheck;
 import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
 import Library.UI.Motion.Spring;
+import Library.UI.Question;
 import Library.UI.Services.FilePicker;
 import Library.UI.ThemeCatalog;
 import Library.UI.View.{UI, View, Window};
@@ -321,14 +330,14 @@ Window keys(Commands commands) {
 class Ticks implements IKeptByProgram {
 	private const MainQueue<bool> times;
 
-	Ticks(@ui Function<void()> work) {
+	Ticks(@ui Function<void()> work, i64 count = 1000) {
 		MainQueue<bool> times = MainQueue<bool>((_time) => {
 			work();
 		});
 		self.times = times;
 		MainSender<bool> sender = times.sender;
 		VoidTask ticking = spawn(() => {
-			for (i64 i = 0; i < 1000; i += 1) {
+			for (i64 i = 0; i < count; i += 1) {
 				Clock.sleepNanos(5000000);
 				sender.send(true);
 			}
@@ -421,6 +430,41 @@ Window touches(Commands commands) {
 	]));
 }
 
+/// A list below the title of its window, which has another name once the list is scrolled.
+Window titled() {
+	State<string> name = State("Songs");
+	Vector<string> names = [];
+	for (i64 i = 0; i < 1000; i += 1) {
+		names.push(f"Row {i + 1}");
+	}
+	StateList<string> rows = StateList<string>(names);
+	@ui Function<void(Activity, string)> say = (activity, done) => {
+		Finger finger = Finger(activity);
+		string title = name.peek();
+		string seen = string.join(finger.opacitiesOf(title).map((opacity) => f"{opacity}"), " and ");
+		string place = finger.textsWith("Row")[0].top > finger.bottomOf(title) ? "below" : "behind";
+		Console.print(f"> {done}: '{title}' {seen}, the first row begins {place} it, {finger.spoken()[0]} is read first");
+	};
+	MainThread.keep(Steps([
+		(activity) => {
+			say(activity, "at rest");
+			Finger(activity).scroll("Row", 0.5);
+		},
+		(activity) => {
+			say(activity, "scrolled");
+			name.value = "Albums";
+		},
+		(activity) => {
+			say(activity, "renamed");
+			Finger(activity).scroll("Row", 0.0);
+		},
+		(activity) => {
+			say(activity, "back at the top");
+		},
+	]));
+	return UI.window(name.value, 390.0, 800.0).body(UI.column([UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0)).grow()]));
+}
+
 /// Reads files that the app brings and one that it doesn't, all in the background, and the first one also in pieces.
 Window brought() {
 	Vector<string> names = ["files/one.txt", "files/empty.txt", "files/inner/two.txt", "files/none.txt", "files/inner"];
@@ -487,6 +531,160 @@ Window files(Commands commands) {
 	return UI.window("Files", 390.0, 800.0).body(UI.column([UI.button(save), UI.button(open), UI.label(said.value)], 12.0));
 }
 
+/// Four commands. The first asks and destroys something, the second only asks, the third fails, and the fourth has a question with three
+/// answers, another one of which a person gives each time.
+Window questions(Commands commands) {
+	Window window = UI.window("Songs", 390.0, 800.0);
+	State<string> said = State("nothing yet");
+	@ui Function<void(string)> say = (line) => {
+		said.value = line;
+		Console.print(f"> {line}");
+	};
+	Command clear = Command("songs.clear", "Clear Songs", "All songs go.", destructive = true, needsConfirmation = true);
+	commands.register(clear, (_args) => {
+		say("cleared");
+		return JSONValue.Null;
+	});
+	Command send = Command("songs.send", "Send Songs", needsConfirmation = true);
+	commands.register(send, (_args) => {
+		say("sent");
+		return JSONValue.Null;
+	});
+	Command save = commands.action("songs.save", "Save Songs", () => {
+		throw StateError("the disk is full");
+	});
+	QuestionCheck check = QuestionCheck((question) => {
+		@weak(window)?.ask(question);
+	}, (_label) => {});
+	Command leave = commands.action("songs.leave", "Leave Songs", () => {
+		if (check.step()) {
+			// Which button the person presses now.
+			check.step();
+		} else {
+			say(check.said);
+		}
+	});
+	return window.body(UI.column([UI.button(clear), UI.button(send), UI.button(save), UI.button(leave), UI.label(said.value)], 12.0));
+}
+
+/// A question that a driver answers while Android's dialog has the keys. The step after that only comes when the window has them again.
+Window answered() {
+	Window window = UI.window("Songs", 390.0, 800.0);
+	Vector<i64> given = [];
+	Question question = Question("Clear the songs?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Clear", AnswerRole.Destroys)], (place) => {
+		given.push(place);
+	});
+	Vector<@ui Function<void()>> driver = [];
+	// A busy phone can take half a minute until the dialog has the keys.
+	MainThread.keep(Ticks(() => {
+		if (!driver.isEmpty) {
+			driver[0]();
+		}
+	}, 12000));
+	MainThread.keep(Steps([(activity) => {
+		@weak(window)?.ask(question);
+		driver.push(() => {
+			if (!Finger(activity).isSeen) {
+				question.answer(1);
+			}
+		});
+	}, (_activity) => {
+		if (question.isOpen) {
+			throw HiddenError("the driver hasn't answered");
+		}
+		Console.print(f"> driver: {given.length} answers, the first is {given.isEmpty ? -1 : given[0]}");
+	}]));
+	return window.body(UI.label("Songs"));
+}
+
+/// A window with a dialog that is open from the start. A person goes back from that, and the window stays.
+Window covered() {
+	State<bool> isOpen = State(true);
+	return UI.window("Back", 390.0, 800.0).body(UI.column([
+		UI.label(isOpen.value ? "Something" : "Still here"),
+		UI.dialog(UI.label("Go back"), isOpen),
+	]));
+}
+
+/// How large the picture is that two fingers make larger, and the part of the window that shows it.
+const f64 PICTURE = 300.0;
+
+/// How high the curve is in its middle, in percent.
+i64 middleOf(Curve curve) {
+	return i64(Math.round(curve.at(0.5) * 100.0));
+}
+
+Curve straight() {
+	return Curve.through([(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)], CurveShape.Linear);
+}
+
+/// A curve in something that scrolls, a picture and a list. One finger moves the curve and not what is around it, a second one takes that
+/// back, two make the picture larger, and with Shift or Control held a tap selects more than one row.
+Window pointers(Commands commands) {
+	State<Curve> curve = State(straight());
+	State<PanZoom> camera = State(PanZoom());
+	StateList<string> rows = StateList<string>(["Row 1", "Row 2", "Row 3", "Row 4", "Row 5"]);
+	Selection selection = Selection();
+	Command mark = commands.action("pointer.mark", "Mark", () => {
+		Console.print("> shortcut: ran");
+	}, shortcut = "Primary+K");
+	MainThread.keep(Steps([
+		(activity) => {
+			Finger(activity).pull("Tones", 60.0);
+		},
+		(activity) => {
+			Console.print(f"> one finger: the curve is {middleOf(curve.peek()) > 50 ? "higher" : "as it was"}");
+			curve.value = straight();
+			Finger(activity).pinch("Tones", 0.0, 0.3, 60.0);
+		},
+		(activity) => {
+			Console.print(f"> a second finger: the curve is {middleOf(curve.peek()) == 50 ? "as it was" : "higher"}");
+			Finger(activity).pinch("Picture", 0.2, 0.4);
+		},
+		(activity) => {
+			PanZoom now = camera.peek();
+			Point middle = now.toContent(Point(PICTURE / 2.0, PICTURE / 2.0));
+			Console.print(f"> two fingers: {Math.round(now.zoom * 10.0) / 10.0} times as large, around {Math.round(middle.x / 10.0) * 10.0}, {Math.round(middle.y / 10.0) * 10.0}");
+			Finger(activity).press("Row 2");
+		},
+		(activity) => {
+			Finger(activity).press("Row 4", HOLDS_SHIFT);
+		},
+		(activity) => {
+			Console.print(f"> with Shift: {selection.length} selected");
+			Finger(activity).press("Row 3", HOLDS_CTRL);
+		},
+		(activity) => {
+			Console.print(f"> with Control: {selection.length} selected");
+			Finger(activity).pressChord(KEYCODE_K(), HOLDS_CTRL);
+		},
+		(_activity) => {},
+	]));
+	return UI.window("Pointers", 390.0, 800.0).body(UI.column([
+		UI.scroll(UI.column([UI.curveEditor(curve).labeled("Tones").height(140.0), UI.label("Below").height(300.0)])).height(160.0),
+		UI.zoomable(UI.canvas((canvas) => {
+			canvas.fill(canvas.bounds, Ink.Accent);
+		}).labeled("Picture"), Size(PICTURE, PICTURE), camera).size(PICTURE, PICTURE).align(LayoutAlign.Start),
+		UI.items<string>(rows, (row) => UI.label(row.value), ItemLayout.Rows(44.0), selection).grow(),
+		UI.button(mark),
+	], 8.0));
+}
+
+/// A curve and a button that somebody uses with a stylus, and what they have done with it.
+Window forStylus(Commands commands) {
+	State<Curve> curve = State(straight());
+	State<bool> isPressed = State(false);
+	Command press = commands.action("stylus.press", "Press", () => {
+		isPressed.value = true;
+	});
+	return UI.window("Stylus", 390.0, 800.0).body(UI.column([
+		UI.curveEditor(curve).labeled("Tones").height(300.0),
+		UI.label(middleOf(curve.value) > 50 ? "Higher" : "As it was"),
+		UI.button(press),
+		UI.label(isPressed.value ? "Pressed" : "Not pressed"),
+	], 8.0));
+}
+
 @requires(volume >= 0.0) f64 halfOf(f64 volume) {
 	return volume / 2.0;
 }
@@ -510,8 +708,26 @@ void main() {
 		if (part == "touches") {
 			return [touches(commands)];
 		}
+		if (part == "questions") {
+			return [questions(commands)];
+		}
+		if (part == "back") {
+			return [covered()];
+		}
+		if (part == "driver") {
+			return [answered()];
+		}
 		if (part == "keys") {
 			return [keys(commands)];
+		}
+		if (part == "pointers") {
+			return [pointers(commands)];
+		}
+		if (part == "stylus") {
+			return [forStylus(commands)];
+		}
+		if (part == "title") {
+			return [titled()];
 		}
 		if (part == "texts") {
 			return [texts()];

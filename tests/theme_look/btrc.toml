@@ -1,0 +1,4 @@
+# Draws a window with the controls of a theme into pictures, without a display.
+[package]
+name = "ThemeLook"
+stdlib = ["Library.Commands", "Library.Core", "Library.Geometry", "Library.Image", "Library.System", "Library.UI", "Library.UI.Drawn", "Library.UI.Themes"]

@@ -1,0 +1,355 @@
+//! LocaleFormat: formats numbers, percentages, dates and times according to a BCP-47 locale tag.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.String;
+import Library.Core.StringBuilder;
+import Library.Core.Text.Locale;
+import Library.Core.Time.DateTime;
+import Library.Core.Vector;
+
+/// Decimal, grouping and sign symbols for formatting numbers in a locale.
+public struct NumberSymbols {
+	/// Decimal separator (for example `"."` in `en-US` and `de-CH`, `","` in `de-DE` and `fr-FR`).
+	public const string decimal;
+	/// Digit grouping separator (for example `","` in `en-US`, `"."` in `de-DE`, `"'"` in `de-CH`, `"\u{202f}"` in `fr-FR`).
+	public const string grouping;
+	/// Minus sign for negative values.
+	public const string minusSign;
+	/// Number of digits in the rightmost integer group (normally 3).
+	public const i64 primaryGroup;
+	/// Number of digits in subsequent integer groups (3 in Western locales, 2 in South Asian locales such as `en-IN` and `hi-IN`).
+	public const i64 secondaryGroup;
+
+	public NumberSymbols(string decimal, string grouping, string minusSign = "-", i64 primaryGroup = 3, i64 secondaryGroup = 3) {
+		self.decimal = decimal;
+		self.grouping = grouping;
+		self.minusSign = minusSign;
+		self.primaryGroup = primaryGroup;
+		self.secondaryGroup = secondaryGroup;
+	}
+}
+
+/// Ordering of calendar date components.
+public enum DateOrder : u8 { YearMonthDay = 0, DayMonthYear = 1, MonthDayYear = 2 }
+
+/// Verbosity of a formatted calendar date.
+public enum DateStyle : u8 { Short = 0, Medium = 1, Long = 2, ISO = 3 }
+
+/// Date layout and clock conventions for a locale.
+public struct DateSymbols {
+	public const DateOrder order;
+	public const string separator;
+	public const bool padComponents;
+	public const bool uses24Hour;
+
+	public DateSymbols(DateOrder order, string separator, bool padComponents, bool uses24Hour) {
+		self.order = order;
+		self.separator = separator;
+		self.padComponents = padComponents;
+		self.uses24Hour = uses24Hour;
+	}
+}
+
+/// Formats numbers, percentages, dates and times for a BCP-47 locale tag such as `"de-CH"`, `"en-US"`, `"fr-FR"` or `"ja-JP"`.
+public class LocaleFormat {
+	/// Returns the CLDR-aligned number formatting symbols for `locale`.
+	public static NumberSymbols numberSymbols(string locale) {
+		string clean = Locale.normalizeTag(locale);
+		string lang = Locale.languageOf(clean);
+		string region = Locale.regionOf(clean);
+		// Switzerland uses period decimal and apostrophe grouping across German, French, Italian and Romansh.
+		if (region == "CH" || region == "LI") {
+			return NumberSymbols(".", "'");
+		}
+		// South Asian 3+2 grouping (`12,34,567.89`).
+		if (region == "IN" || lang == "hi" || lang == "bn" || lang == "gu" || lang == "kn" || lang == "mr" || lang == "pa" || lang == "ta" || lang == "te") {
+			return NumberSymbols(".", ",", "-", 3, 2);
+		}
+		// Spanish in Mexico, Central America and the US uses period decimal and comma grouping.
+		if (lang == "es" && (region == "MX" || region == "US" || region == "GT" || region == "HN" || region == "NI" || region == "PA" || region == "PR" || region == "DO" || region == "SV")) {
+			return NumberSymbols(".", ",");
+		}
+		// French uses narrow no-break space grouping and comma decimal.
+		if (lang == "fr") {
+			return NumberSymbols(",", "\u{202f}");
+		}
+		// Slavic, Nordic, Baltic and Hungarian locales use no-break space grouping and comma decimal.
+		switch (lang) {
+			case "ru", "uk", "be", "pl", "cs", "sk", "sv", "fi", "nb", "nn", "no", "bg", "et", "lv", "lt", "hu":
+				return NumberSymbols(",", "\u{00a0}");
+			case "de", "nl", "es", "it", "pt", "da", "tr", "el", "vi", "id", "ro", "sl", "sr", "hr", "bs", "is", "ca", "eu", "gl":
+				return NumberSymbols(",", ".");
+			default:
+				return NumberSymbols(".", ",");
+		}
+	}
+
+	/// Formats signed integer `value` using `locale`'s sign and grouping rules.
+	public static string formatInt(i64 value, string locale = "en-US", bool grouping = true) {
+		NumberSymbols symbols = LocaleFormat.numberSymbols(locale);
+		bool negative = value < 0;
+		u64 magnitude = negative ? (u64(0) - u64(value)) : u64(value);
+		string digits = f"{magnitude}";
+		string grouped = grouping ? LocaleFormat.groupDigits(digits, symbols) : digits;
+		return negative ? (symbols.minusSign + grouped) : grouped;
+	}
+
+	/// Formats floating-point `value` with `decimals` fractional digits (clamped to `0..9`), rounded half away from zero.
+	public static string formatFloat(f64 value, i64 decimals = 2, string locale = "en-US", bool grouping = true, bool trimTrailingZeros = false) {
+		NumberSymbols symbols = LocaleFormat.numberSymbols(locale);
+		if (Math.isNaN(value)) {
+			return "NaN";
+		}
+		if (Math.isInfinite(value)) {
+			return value < 0.0 ? (symbols.minusSign + "\u{221e}") : "\u{221e}";
+		}
+		i64 places = Math.clamp(decimals, 0, 9);
+		bool negative = value < 0.0;
+		f64 absVal = negative ? -value : value;
+		if (absVal >= 1000000000000000.0) {
+			string raw = f"{absVal}";
+			string replaced = symbols.decimal == "." ? raw : raw.replace(".", symbols.decimal);
+			return negative ? (symbols.minusSign + replaced) : replaced;
+		}
+		u64 whole = u64(Math.floor(absVal));
+		f64 frac = absVal - f64(whole);
+		u64 scale = LocaleFormat.pow10(places);
+		u64 fracScaled = places == 0 ? u64(Math.floor(frac + 0.5)) : u64(Math.floor(frac * f64(scale) + 0.5));
+		if (places == 0) {
+			whole += fracScaled;
+			fracScaled = 0;
+		} else if (fracScaled >= scale) {
+			whole += 1;
+			fracScaled -= scale;
+		}
+		// Normalize `-0.0` to unsigned zero once rounded.
+		if (whole == 0 && fracScaled == 0) {
+			negative = false;
+		}
+		string wholeText = f"{whole}";
+		string groupedWhole = grouping ? LocaleFormat.groupDigits(wholeText, symbols) : wholeText;
+		StringBuilder out = StringBuilder(groupedWhole.length + places + 4);
+		if (negative) {
+			out.append(symbols.minusSign);
+		}
+		out.append(groupedWhole);
+		if (places > 0) {
+			string fracText = LocaleFormat.padZero(fracScaled, places);
+			if (trimTrailingZeros) {
+				i64 end = fracText.length;
+				while (end > 0 && fracText.byteAt(end - 1) == '0') {
+					end -= 1;
+				}
+				fracText = fracText.slice(0, end);
+			}
+			if (!fracText.isEmpty) {
+				out.append(symbols.decimal);
+				out.append(fracText);
+			}
+		}
+		return out.toString();
+	}
+
+	/// Formats `fraction` (`0.25` -> `"25%"` in `en-US`, `"25\u{202f}%"` in `fr-FR`, `"25\u{00a0}%"` in `de-DE`).
+	public static string formatPercent(f64 fraction, i64 decimals = 0, string locale = "en-US") {
+		string clean = Locale.normalizeTag(locale);
+		string lang = Locale.languageOf(clean);
+		string num = LocaleFormat.formatFloat(fraction * 100.0, decimals, clean, true);
+		if (lang == "fr") {
+			return f"{num}\u{202f}%";
+		}
+		if (lang == "de" || lang == "sv" || lang == "fi" || lang == "nb" || lang == "nn" || lang == "da" || lang == "cs" || lang == "sk" || lang == "ru" || lang == "uk") {
+			return f"{num}\u{00a0}%";
+		}
+		if (lang == "tr") {
+			return f"%{num}";
+		}
+		return f"{num}%";
+	}
+
+	/// Returns the date component ordering, numeric separator and clock convention for `locale`.
+	public static DateSymbols dateSymbols(string locale) {
+		string clean = Locale.normalizeTag(locale);
+		string lang = Locale.languageOf(clean);
+		string region = Locale.regionOf(clean);
+		if (lang == "ja" || lang == "zh" || lang == "ko") {
+			return DateSymbols(DateOrder.YearMonthDay, "/", false, true);
+		}
+		if (lang == "sv" || lang == "lt" || (lang == "en" && region == "CA") || (lang == "fr" && region == "CA")) {
+			return DateSymbols(DateOrder.YearMonthDay, "-", true, lang != "en");
+		}
+		if (lang == "hu") {
+			return DateSymbols(DateOrder.YearMonthDay, ".", true, true);
+		}
+		if (region == "US" || (lang == "en" && region.isEmpty)) {
+			return DateSymbols(DateOrder.MonthDayYear, "/", false, false);
+		}
+		if (lang == "en") {
+			bool is12h = region == "AU" || region == "NZ" || region == "IN" || region == "PH";
+			return DateSymbols(DateOrder.DayMonthYear, "/", true, !is12h);
+		}
+		if (lang == "de" || lang == "ru" || lang == "uk" || lang == "pl" || lang == "cs" || lang == "sk" || lang == "fi" || lang == "nb" || lang == "nn" || lang == "no" || lang == "tr" || lang == "et" || lang == "lv" || lang == "hr" || lang == "sr" || lang == "sl") {
+			return DateSymbols(DateOrder.DayMonthYear, ".", true, true);
+		}
+		if (lang == "nl" || lang == "da") {
+			return DateSymbols(DateOrder.DayMonthYear, "-", true, true);
+		}
+		if (lang == "ar") {
+			bool is12h = region == "SA" || region == "EG" || region == "AE" || region.isEmpty;
+			return DateSymbols(DateOrder.DayMonthYear, "/", false, !is12h);
+		}
+		return DateSymbols(DateOrder.DayMonthYear, "/", true, true);
+	}
+
+	/// Localized month name for `month` (`1..12`), in short or full form.
+	public static string monthName(i64 month, string locale = "en-US", bool shortForm = false) {
+		if (month < 1 || month > 12) {
+			throw InvalidArgumentError("month must be in 1..12");
+		}
+		i64 idx = month - 1;
+		string lang = Locale.languageOf(locale);
+		switch (lang) {
+			case "de":
+				return shortForm ? ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."][idx] : ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"][idx];
+			case "fr":
+				return shortForm ? ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."][idx] : ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"][idx];
+			case "es":
+				return shortForm ? ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"][idx] : ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"][idx];
+			case "it":
+				return shortForm ? ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"][idx] : ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"][idx];
+			case "pt":
+				return shortForm ? ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."][idx] : ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"][idx];
+			case "nl":
+				return shortForm ? ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"][idx] : ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"][idx];
+			case "ru":
+				return shortForm ? ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."][idx] : ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"][idx];
+			case "ar":
+				return ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"][idx];
+			case "ja", "zh":
+				return f"{month}月";
+			case "ko":
+				return f"{month}월";
+			default:
+				return shortForm ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][idx] : ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][idx];
+		}
+	}
+
+	/// Formats the calendar date portion of `date` in `locale` with `style`.
+	public static string formatDate(DateTime date, string locale = "en-US", DateStyle style = DateStyle.Medium) {
+		string clean = Locale.normalizeTag(locale);
+		if (style == DateStyle.ISO) {
+			return f"{LocaleFormat.padZero(u64(Math.abs(date.year)), 4)}-{LocaleFormat.padZero(u64(date.month), 2)}-{LocaleFormat.padZero(u64(date.day), 2)}";
+		}
+		DateSymbols symbols = LocaleFormat.dateSymbols(clean);
+		if (style == DateStyle.Short) {
+			string y = f"{date.year}";
+			string m = symbols.padComponents ? LocaleFormat.padZero(u64(date.month), 2) : f"{date.month}";
+			string d = symbols.padComponents ? LocaleFormat.padZero(u64(date.day), 2) : f"{date.day}";
+			switch (symbols.order) {
+				case DateOrder.YearMonthDay:
+					return f"{y}{symbols.separator}{m}{symbols.separator}{d}";
+				case DateOrder.MonthDayYear:
+					return f"{m}{symbols.separator}{d}{symbols.separator}{y}";
+				case DateOrder.DayMonthYear:
+					return f"{d}{symbols.separator}{m}{symbols.separator}{y}";
+			}
+		}
+		string lang = Locale.languageOf(clean);
+		bool shortMonth = style == DateStyle.Medium;
+		if (lang == "ja" || lang == "zh") {
+			return f"{date.year}年{date.month}月{date.day}日";
+		}
+		if (lang == "ko") {
+			return f"{date.year}년 {date.month}월 {date.day}일";
+		}
+		string monthText = LocaleFormat.monthName(date.month, clean, shortMonth);
+		if (symbols.order == DateOrder.MonthDayYear) {
+			return f"{monthText} {date.day}, {date.year}";
+		}
+		if (lang == "de") {
+			return f"{date.day}. {monthText} {date.year}";
+		}
+		if (lang == "es" && !shortMonth) {
+			return f"{date.day} de {monthText} de {date.year}";
+		}
+		if (lang == "pt" && !shortMonth) {
+			return f"{date.day} de {monthText} de {date.year}";
+		}
+		return f"{date.day} {monthText} {date.year}";
+	}
+
+	/// Formats the wall-clock time portion of `time` in `locale` (12-hour with AM/PM or 24-hour).
+	public static string formatTime(DateTime time, string locale = "en-US", bool includeSeconds = false) {
+		string clean = Locale.normalizeTag(locale);
+		DateSymbols symbols = LocaleFormat.dateSymbols(clean);
+		string min = LocaleFormat.padZero(u64(time.minute), 2);
+		string sec = includeSeconds ? f":{LocaleFormat.padZero(u64(time.second), 2)}" : "";
+		if (symbols.uses24Hour) {
+			return f"{LocaleFormat.padZero(u64(time.hour), 2)}:{min}{sec}";
+		}
+		bool pm = time.hour >= 12;
+		i64 hour12 = time.hour % 12;
+		if (hour12 == 0) {
+			hour12 = 12;
+		}
+		string lang = Locale.languageOf(clean);
+		string period = lang == "ar" ? (pm ? "م" : "ص") : (pm ? "PM" : "AM");
+		return f"{hour12}:{min}{sec} {period}";
+	}
+
+	/// Formats both date and time of `dt` in `locale`.
+	public static string formatDateTime(DateTime dt, string locale = "en-US", DateStyle dateStyle = DateStyle.Medium, bool includeSeconds = false) {
+		string d = LocaleFormat.formatDate(dt, locale, dateStyle);
+		string t = LocaleFormat.formatTime(dt, locale, includeSeconds);
+		if (dateStyle == DateStyle.ISO) {
+			return f"{d} {t}";
+		}
+		return f"{d}, {t}";
+	}
+
+	private static u64 pow10(i64 n) {
+		u64 result = 1;
+		for (i64 i = 0; i < n; i += 1) {
+			result *= 10;
+		}
+		return result;
+	}
+
+	private static string padZero(u64 value, i64 width) {
+		string digits = f"{value}";
+		if (digits.length >= width) {
+			return digits;
+		}
+		StringBuilder sb = StringBuilder(width);
+		for (i64 i = digits.length; i < width; i += 1) {
+			sb.appendByte('0');
+		}
+		sb.append(digits);
+		return sb.toString();
+	}
+
+	private static string groupDigits(string digits, NumberSymbols symbols) {
+		if (symbols.grouping.isEmpty || symbols.primaryGroup <= 0 || digits.length <= symbols.primaryGroup) {
+			return digits;
+		}
+		Vector<string> groups = [];
+		i64 pos = digits.length;
+		i64 groupSize = symbols.primaryGroup;
+		i64 secondary = symbols.secondaryGroup > 0 ? symbols.secondaryGroup : symbols.primaryGroup;
+		while (pos > 0) {
+			i64 start = Math.max(0, pos - groupSize);
+			groups.push(digits.slice(start, pos));
+			pos = start;
+			groupSize = secondary;
+		}
+		StringBuilder sb = StringBuilder(digits.length + groups.length * symbols.grouping.length);
+		for (i64 i = groups.length - 1; i >= 0; i -= 1) {
+			if (i < groups.length - 1) {
+				sb.append(symbols.grouping);
+			}
+			sb.append(groups[i]);
+		}
+		return sb.toString();
+	}
+}

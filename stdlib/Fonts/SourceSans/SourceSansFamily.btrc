@@ -1,0 +1,8 @@
+//! Source Sans 3: a sans serif for the labels of apps, with weights from 200 to 900.
+
+import Library.Fonts.FontFamily;
+
+/// Source Sans 3, a sans serif for the labels of apps, with weights from 200 to 900.
+public FontFamily sourceSans() {
+	return FontFamily("Source Sans 3", [FontSource("Library.Fonts.SourceSans/SourceSans3VF-Upright.ttf")]);
+}

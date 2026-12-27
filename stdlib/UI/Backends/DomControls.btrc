@@ -275,7 +275,7 @@ void showValue(ViewTree tree, Handle<View> node, ControlKind kind, Element eleme
 		HTMLInputElement_setValue(element, f"{tree.valueOf(node)}");
 	} else if (kind == ControlKind.ProgressIndicator) {
 		if (isEndless(tree, node)) {
-			// The browser moves one without a value.
+			// The browser shows one without a value as work that goes on.
 			Element_removeAttribute(element, "value");
 		} else {
 			HTMLProgressElement_setValue(element, tree.progressOf(node));

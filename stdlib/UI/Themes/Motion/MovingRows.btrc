@@ -1,0 +1,332 @@
+//! MovingRows: rows of numbers that move to their ends, each group of a row in its own way.
+
+import Library.Core.MemoryRange;
+import Library.UI.Motion.Spring;
+import Library.UI.Themes.Move;
+import Library.UI.Themes.Motion.MoveTable;
+
+/// A curve that has so little time left, in seconds, is at its end: the times of the frames don't add up exactly.
+const f64 TIME_REST = 1.0e-9;
+
+/// The move that one group of a row is on.
+struct Run {
+	/// Its number in the table, or 0 when the group is at its end.
+	const u8 move = 0;
+	/// How long it's on it, with the delay.
+	const f64 time = 0.0;
+	/// How much of its time a curve takes: less than 1 when it turned around on the way.
+	const f64 share = 1.0;
+}
+
+/// Rows of the same width, in vectors of four numbers. A row belongs to one thing that is drawn, such as a control, and its numbers are what
+/// that looks like. The numbers of a group move together, and another group of the same row can be on another move or at rest.
+///
+/// What moves is how far a number is from its end. A spring takes that and the speed to 0, so another end on the way changes neither where
+/// something is seen nor how fast it goes. A curve takes what was left at its start to 0 in its time, and begins again from where it is.
+/// After `fit` nothing here needs memory.
+public class MovingRows {
+	/// How many vectors a row has.
+	public const i64 width;
+	/// Where each group begins in a row, and the width at last.
+	private const Vector<i64> starts;
+	private const i64 groups;
+	/// How near to its end each vector has to be for its group to rest.
+	private MemoryRange<f32> limits;
+	public const MoveTable table;
+
+	/// The row that goes somewhere next: whoever wants that writes its ends in here, and then calls `go` for each group, or `put`.
+	public MemoryRange<f32x4> next;
+	/// What is seen, and where it goes.
+	private MemoryRange<f32x4> shown = MemoryRange.allocate<f32x4>(0);
+	private MemoryRange<f32x4> ends = MemoryRange.allocate<f32x4>(0);
+	/// How far it was from there at the last frame, or for a curve at its start, and how fast it was on a spring.
+	private MemoryRange<f32x4> away = MemoryRange.allocate<f32x4>(0);
+	private MemoryRange<f32x4> speeds = MemoryRange.allocate<f32x4>(0);
+	/// Where the curve that something is on came from.
+	private MemoryRange<f32x4> origins = MemoryRange.allocate<f32x4>(0);
+	private MemoryRange<Run> runs = MemoryRange.allocate<Run>(0);
+	/// The rows that move, in no order, and whether a row is among them.
+	private MemoryRange<i64> moving = MemoryRange.allocate<i64>(0);
+	private MemoryRange<bool> isListed = MemoryRange.allocate<bool>(0);
+	/// How many rows move.
+	public i64 count { get; private set; } = 0;
+
+	/// Rows whose groups begin at `starts`, which ends with the width of a row. `limits` has a number for each vector.
+	public MovingRows(Vector<i64> starts, MemoryRange<f32> limits, MoveTable table) {
+		self.starts = starts;
+		self.groups = starts.length - 1;
+		self.width = limits.length;
+		self.limits = limits;
+		self.table = table;
+		self.next = MemoryRange.allocate<f32x4>(limits.length);
+	}
+
+	/// How many rows there is room for.
+	public i64 length { get => self.isListed.length; }
+
+	/// Makes room for so many rows. The ones that are there stay.
+	public void fit(i64 rows) {
+		if (rows <= self.length) {
+			return;
+		}
+		self.shown = MovingRows.kept(self.shown, MemoryRange.allocate<f32x4>(rows * self.width));
+		self.ends = MovingRows.kept(self.ends, MemoryRange.allocate<f32x4>(rows * self.width));
+		self.away = MovingRows.kept(self.away, MemoryRange.allocate<f32x4>(rows * self.width));
+		self.speeds = MovingRows.kept(self.speeds, MemoryRange.allocate<f32x4>(rows * self.width));
+		self.origins = MovingRows.kept(self.origins, MemoryRange.allocate<f32x4>(rows * self.width));
+		self.runs = MovingRows.kept(self.runs, MemoryRange.allocate<Run>(rows * self.groups));
+		self.moving = MovingRows.kept(self.moving, MemoryRange.allocate<i64>(rows));
+		self.isListed = MovingRows.kept(self.isListed, MemoryRange.allocate<bool>(rows));
+	}
+
+	/// `larger` with the values of `old` at its start.
+	private static MemoryRange<T> kept<T>(const MemoryRange<T> old, MemoryRange<T> larger) {
+		larger.copyRange(0, old, 0, old.length);
+		return larger;
+	}
+
+	/// What is seen of vector `at` of `row`, and where it goes.
+	@inline public f32x4 shownAt(i64 row, i64 at) {
+		return self.shown[row * self.width + at];
+	}
+
+	@inline public f32x4 endAt(i64 row, i64 at) {
+		return self.ends[row * self.width + at];
+	}
+
+	/// The row that moves in place `place` of them, of `count`.
+	@inline public i64 movingAt(i64 place) {
+		return self.moving[place];
+	}
+
+	/// Whether something in `row` moves, or whether `group` of it does.
+	public bool isMoving(i64 row) {
+		return self.isListed[row];
+	}
+
+	/// Whether `row` isn't at its end yet. One that was only written, or that came to its end in this frame, is.
+	public bool isGoing(i64 row) {
+		for (i64 group = 0; group < self.groups; group += 1) {
+			if (self.isGroupMoving(row, group)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public bool isGroupMoving(i64 row, i64 group) {
+		return self.runs[row * self.groups + group].move != 0;
+	}
+
+	/// Lets vector `at` of `row` be `value`, without a move. The others of its group go on.
+	public void set(i64 row, i64 at, f32x4 value) {
+		self.write(row, at, value);
+		self.list(row);
+	}
+
+	private void write(i64 row, i64 at, f32x4 value) {
+		i64 place = row * self.width + at;
+		self.shown[place] = value;
+		self.ends[place] = value;
+		self.origins[place] = value;
+		self.away[place] = f32x4(0.0);
+		self.speeds[place] = f32x4(0.0);
+	}
+
+	/// Lets vector `at` of `row` be `by` more, with all that is on its way there, as when an angle loses a whole turn.
+	public void shift(i64 row, i64 at, f32x4 by) {
+		i64 place = row * self.width + at;
+		self.shown[place] += by;
+		self.ends[place] += by;
+		self.origins[place] += by;
+		if (by != f32x4(0.0)) {
+			self.list(row);
+		}
+	}
+
+	/// Lets `row` be what `next` has, without a move. It isn't among those that move, so whoever puts it draws it.
+	public void put(i64 row) {
+		for (i64 at = 0; at < self.width; at += 1) {
+			self.write(row, at, self.next[at]);
+		}
+		for (i64 group = 0; group < self.groups; group += 1) {
+			self.runs[row * self.groups + group] = Run();
+		}
+	}
+
+	/// Whether `next` has another end for `group` of `row`.
+	public bool isOther(i64 row, i64 group) {
+		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+			if (self.next[at] != self.ends[row * self.width + at]) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// The largest of all the ways that the numbers of `group` have to go.
+	public f64 distance(i64 row, i64 group) {
+		f32 most = 0.0;
+		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+			most = Math.max(most, largestOf(self.next[at] - self.shown[row * self.width + at]));
+		}
+		return f64(most);
+	}
+
+	/// Lets `group` of `row` go to what `next` has, on the move with the number `number`, from where it's seen now. With 0 it's there at once, and
+	/// among those that move for one frame.
+	public void go(i64 row, i64 group, u8 number) {
+		i64 first = row * self.width;
+		i64 place = row * self.groups + group;
+		if (number == 0) {
+			for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+				self.set(row, at, self.next[at]);
+			}
+			self.runs[place] = Run();
+			return;
+		}
+		Run was = self.runs[place];
+		bool wasOnCurve = was.move != 0 && self.table.moveOf(was.move).spring == null;
+		// What waits first begins standing, and so does what goes along a curve.
+		bool keepsSpeed = self.table.moveOf(number).spring != null && self.table.moveOf(number).delay == 0.0;
+		f32 slope = wasOnCurve && keepsSpeed ? f32(self.table.speedAt(was.move, was.time, was.share)) : f32(0.0);
+		f64 share = wasOnCurve && self.turnsBack(row, group) ? self.shareBack(was) : 1.0;
+		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+			i64 i = first + at;
+			f32x4 speed = wasOnCurve ? self.away[i] * slope : self.speeds[i];
+			self.speeds[i] = keepsSpeed ? speed : f32x4(0.0);
+			self.origins[i] = share < 1.0 ? self.ends[i] : self.shown[i];
+			self.ends[i] = self.next[at];
+			self.away[i] = self.shown[i] - self.next[at];
+		}
+		self.runs[place] = Run(number, 0.0, share);
+		self.list(row);
+	}
+
+	/// Whether `next` has for `group` where its curve came from.
+	private bool turnsBack(i64 row, i64 group) {
+		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+			if (self.next[at] != self.origins[row * self.width + at]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// How much of the time the way back takes from where `run` is: as much as it has gone of the way there. That is how a browser does it
+	/// ("Faster reversing of interrupted transitions" in CSS Transitions Level 1).
+	private f64 shareBack(Run run) {
+		f64 gone = 1.0 - self.table.leftAt(run.move, run.time, run.share);
+		return Math.clamp(Math.abs(gone * run.share + 1.0 - run.share), 0.0, 1.0);
+	}
+
+	private void list(i64 row) {
+		if (!self.isListed[row]) {
+			self.isListed[row] = true;
+			self.moving[self.count] = row;
+			self.count += 1;
+		}
+	}
+
+	/// Takes all rows that move on by `seconds`, after the same `seconds` began in the table. A row that comes to rest with that is still among
+	/// those that move until `endFrame`, so that its last numbers are drawn too.
+	public void tick(f64 seconds) {
+		for (i64 i = 0; i < self.count; i += 1) {
+			i64 row = self.moving[i];
+			for (i64 group = 0; group < self.groups; group += 1) {
+				self.stepGroup(row, group, seconds);
+			}
+		}
+	}
+
+	/// Forgets the rows that have come to rest.
+	public void endFrame() {
+		// The last one takes the place of one that rests, and it was here already.
+		for (i64 i = self.count - 1; i >= 0; i -= 1) {
+			i64 row = self.moving[i];
+			bool isMoving = false;
+			for (i64 group = 0; group < self.groups; group += 1) {
+				isMoving = isMoving || self.isGroupMoving(row, group);
+			}
+			if (!isMoving) {
+				self.isListed[row] = false;
+				self.count -= 1;
+				self.moving[i] = self.moving[self.count];
+			}
+		}
+	}
+
+	/// Lets everything be at its end, as when a person wants no motion any more.
+	public void finish() {
+		for (i64 i = 0; i < self.count; i += 1) {
+			for (i64 group = 0; group < self.groups; group += 1) {
+				self.land(self.moving[i], group);
+			}
+		}
+	}
+
+	private void stepGroup(i64 row, i64 group, f64 seconds) {
+		i64 place = row * self.groups + group;
+		Run run = self.runs[place];
+		if (run.move == 0) {
+			return;
+		}
+		Move move = self.table.moveOf(run.move);
+		f64 time = run.time + seconds;
+		self.runs[place] = Run(run.move, time, run.share);
+		Spring? spring = move.spring;
+		if (spring != null) {
+			f64 late = time - move.delay;
+			if (late > 0.0) {
+				// In the frame in which the delay ends, only what is left of it counts.
+				self.swing(row, group, late < seconds ? spring.step(late) : self.table.stepOf(run.move), f32(spring.seconds / (2.0 * Math.pi())));
+			}
+			return;
+		}
+		if (time + TIME_REST >= move.delay + move.seconds * run.share) {
+			self.land(row, group);
+			return;
+		}
+		f32 left = f32(self.table.leftAt(run.move, time, run.share));
+		for (i64 i = row * self.width + self.starts[group]; i < row * self.width + self.starts[group + 1]; i += 1) {
+			self.shown[i] = self.ends[i] + self.away[i] * left;
+		}
+	}
+
+	/// Moves `group` of `row` by one step of its spring. `pace` is one over the frequency of the spring, which makes a distance of a speed.
+	private void swing(i64 row, i64 group, SpringStep step, f32 pace) {
+		// What the step does to a distance of 1 and to a speed of 1. Everything else is a sum of both.
+		f32 kept = f32(step.away(1.0, 0.0));
+		f32 carried = f32(step.away(0.0, 1.0));
+		f32 pulled = f32(step.speed(1.0, 0.0));
+		f32 slowed = f32(step.speed(0.0, 1.0));
+		bool isThere = true;
+		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+			i64 i = row * self.width + at;
+			f32x4 away = self.away[i];
+			f32x4 speed = self.speeds[i];
+			f32x4 left = away * kept + speed * carried;
+			f32x4 now = away * pulled + speed * slowed;
+			self.away[i] = left;
+			self.speeds[i] = now;
+			self.shown[i] = self.ends[i] + left;
+			isThere = isThere && largestOf(left) + largestOf(now) * pace < self.limits[at];
+		}
+		if (isThere) {
+			self.land(row, group);
+		}
+	}
+
+	/// Lets `group` of `row` be at its end.
+	private void land(i64 row, i64 group) {
+		for (i64 at = self.starts[group]; at < self.starts[group + 1]; at += 1) {
+			self.write(row, at, self.ends[row * self.width + at]);
+		}
+		self.runs[row * self.groups + group] = Run();
+	}
+}
+
+/// The largest of the four numbers, without their signs.
+@inline @realtime f32 largestOf(f32x4 v) {
+	return Math.max(Math.max(Math.abs(v.x), Math.abs(v.y)), Math.max(Math.abs(v.z), Math.abs(v.w)));
+}

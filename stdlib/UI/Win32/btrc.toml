@@ -68,8 +68,8 @@ symbols = [
 	"PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "PostQuitMessage", "GetMessageTime", "GetMessagePos",
 	"ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "InvalidateRect", "ValidateRect", "UpdateWindow", "RedrawWindow", "BeginPaint",
 	"EndPaint", "EnableWindow", "SetFocus", "GetFocus", "GetForegroundWindow", "GetDC", "GetWindowDC", "GetDCEx", "ReleaseDC", "CreateCompatibleDC", "DeleteDC",
-	"CreateDIBSection", "SelectObject", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush",
-	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "AddFontResourceExW", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
+	"CreateDIBSection", "SelectObject", "chooseFont", "putBack", "DeleteObject", "deleteFont", "deleteBrush", "BitBlt", "PrintWindow", "GdiFlush", "CreateSolidBrush",
+	"FillRect", "fillWith", "colorText", "colorGround", "CreateFontW", "AddFontResourceExW", "GetTextFaceW", "GetFontData", "lengthOfFont", "GetSysColor", "DwmSetWindowAttribute", "DwmExtendFrameIntoClientArea",
 	"DwmFlush", "DwmGetCompositionTimingInfo", "SetWindowTheme", "SetWindowThemeAttribute", "MonitorFromWindow", "GetMonitorInfoW", "EnumDisplaySettingsW",
 	"SystemParametersInfoW", "GetKeyState", "MapVirtualKeyW", "SetCapture", "ReleaseCapture", "GetCapture", "GetDoubleClickTime", "GetCursorPos",
 	"SetScrollInfo", "GetScrollInfo", "ShowScrollBar", "GetPointerInfoHistory", "GetPointerPenInfoHistory", "GetMouseMovePointsEx",
@@ -182,6 +182,11 @@ fillWith = { of = "FillRect", status = "none", parameters = { arg0 = "as:u64", a
 colorText = { of = "SetTextColor", status = "none", parameters = { arg0 = "as:u64" } }
 colorGround = { of = "SetBkColor", status = "none", parameters = { arg0 = "as:u64" } }
 CreateFontW = { status = "nullWin", parameters = { arg13 = "wide_text" } }
+chooseFont = { of = "SelectObject", status = "none", result = "nullable_handle:Win32Object", parameters = { arg1 = "handle:Win32Font" } }
+GetTextFaceW = { status = "none", parameters = { arg2 = "buffer:arg1" } }
+GetFontData = { status = "none", parameters = { arg3 = "buffer:arg4" } }
+# Without memory it says how long the font is.
+lengthOfFont = { of = "GetFontData", status = "none", parameters = { arg3 = "null" } }
 DwmSetWindowAttribute = { status = "none", parameters = { arg2 = "raw_buffer" } }
 DwmExtendFrameIntoClientArea = { status = "none" }
 DwmFlush = { status = "none", blocking = "threadWait", thread = "worker" }
@@ -485,7 +490,7 @@ symbols = [
 	"DWriteCreateFactory", "IDWriteFactory_CreateTextFormat", "IDWriteFactory_CreateTextLayout", "IDWriteTextFormat_SetWordWrapping",
 	"IDWriteTextFormat_SetTrimming", "IDWriteTextFormat_SetLineSpacing", "DWRITE_LINE_METRICS", "IDWriteFactory_CreateEllipsisTrimmingSign",
 	"releaseLayout", "IDWriteTextLayout_SetTrimming", "IDWriteTextLayout_SetMaxWidth", "IDWriteTextLayout_SetMaxHeight", "IDWriteTextLayout_GetMetrics",
-	"IDWriteTextLayout_GetLineMetrics", "IDWriteTextLayout_SetTextAlignment", "IDWriteTextLayout_SetTypography", "IDWriteFactory_CreateTypography",
+	"IDWriteTextLayout_GetLineMetrics", "IDWriteTextLayout_HitTestTextPosition", "IDWriteTextLayout_SetTextAlignment", "IDWriteTextLayout_SetTypography", "IDWriteFactory_CreateTypography",
 	"IDWriteTypography_AddFontFeature", "IDWriteFactory_GetSystemFontCollection", "IDWriteFontCollection_FindFamilyName",
 	"IDWriteFontCollection_GetFontFamily", "IDWriteFontFamily_GetFirstMatchingFont", "IDWriteFont_GetWeight",
 	"createFactory5", "IDWriteFactory5_CreateFontSetBuilder", "IDWriteFactory5_CreateFontFileReference", "IDWriteFontSetBuilder1_AddFontFile",
@@ -510,6 +515,7 @@ IDWriteFontCollection_GetFontFamily = { parameters = { arg2 = "out_handle:IDWrit
 IDWriteFontFamily_GetFirstMatchingFont = { parameters = { arg4 = "out_handle:IDWriteFont" } }
 releaseLayout = { of = "IDWriteTextLayout_Release", status = "none" }
 IDWriteTextLayout_GetMetrics = { parameters = { arg1 = "out" } }
+IDWriteTextLayout_HitTestTextPosition = { parameters = { arg3 = "out", arg4 = "out", arg5 = "out" } }
 IDWriteTextLayout_GetLineMetrics = { status = "none", parameters = { arg1 = "nullable_raw_buffer", arg3 = "out" } }
 createFactory5 = { of = "DWriteCreateFactory", parameters = { arg2 = "out_handle:IDWriteFactory5" } }
 IDWriteFactory5_CreateFontSetBuilder = { parameters = { arg1 = "out_handle:IDWriteFontSetBuilder1" } }
@@ -523,7 +529,7 @@ os = ["windows"]
 sdk-header = ["windows.h", "d2d1.h"]
 symbols = [
 	"D2D1CreateFactory", "ID2D1Factory_CreateHwndRenderTarget", "ID2D1Factory_CreateDCRenderTarget", "ID2D1HwndRenderTarget_Resize",
-	"ID2D1DCRenderTarget_BindDC", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
+	"ID2D1DCRenderTarget_BindDC", "bindMemory", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
 	"ID2D1RenderTarget_SetTransform", "ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
 	"ID2D1Bitmap_CopyFromMemory", "ID2D1RenderTarget_SetTextAntialiasMode", "ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle",
 	"ID2D1RenderTarget_DrawRectangle", "ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle",
@@ -534,6 +540,7 @@ symbols = [
 [native.bindings.resources]
 IDWriteTextLayout.module = "Library.UI.Win32.RawDirectWrite"
 HWND.module = "Library.UI.Win32.RawWin32"
+HDC.module = "Library.UI.Win32.RawWin32"
 # Memory that GDI draws in, by its address.
 PixelAddress = { types = ["const void *"], ownership = "borrowed" }
 # What draws into a window or a device context is a render target, and the brush of one color a brush. The header for C doesn't say so.
@@ -545,6 +552,7 @@ D2D1CreateFactory = { parameters = { arg2 = "null", arg3 = "out_handle:ID2D1Fact
 ID2D1Factory_CreateHwndRenderTarget = { parameters = { arg3 = "out_handle:D2DTarget" } }
 ID2D1Factory_CreateDCRenderTarget = { parameters = { arg2 = "out_handle:D2DTarget" } }
 ID2D1DCRenderTarget_BindDC = { parameters = { arg1 = "as:u64", arg2 = "raw_buffer" } }
+bindMemory = { of = "ID2D1DCRenderTarget_BindDC", parameters = { arg2 = "raw_buffer" } }
 ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
 ID2D1Bitmap_CopyFromMemory = { parameters = { arg1 = "null", arg2 = "as:u64" } }
 ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "nullable_raw_buffer" } }

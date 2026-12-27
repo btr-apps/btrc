@@ -1,0 +1,92 @@
+//! Shelves: room for many small pictures of different sizes in the layers of one texture.
+
+/// Shelves have heights in steps of this many pixels, so that pictures of nearly the same height share one.
+const i64 SHELF_STEP = 4;
+
+/// Where a picture begins, in pixels.
+struct ShelfSpot {
+	const i64 layer;
+	const i64 column;
+	const i64 row;
+}
+
+/// A row of pictures in a layer.
+struct Shelf {
+	const i64 layer;
+	const i64 top;
+	const i64 height;
+	i64 used = 0;
+}
+
+/// The shelves of some layers, each `side` by `side` pixels. A picture goes on the lowest shelf that fits it and stays there until all are
+/// cleared.
+class Shelves {
+	const i64 side;
+	i64 layers { get; private set; } = 0;
+	private const Vector<Shelf> shelves = [];
+	/// Up to which row each layer has shelves.
+	private const Vector<i64> filled = [];
+
+	Shelves(i64 side, i64 layers) {
+		self.side = side;
+		self.addLayers(layers);
+	}
+
+	void addLayers(i64 count) {
+		for (i64 each = 0; each < count; each += 1) {
+			self.filled.push(0);
+		}
+		self.layers += count;
+	}
+
+	/// Forgets all pictures and the layers after the first `count`.
+	void keepLayers(i64 count) {
+		self.filled.truncate(count);
+		self.layers = count;
+		self.clear();
+	}
+
+	/// Forgets all pictures.
+	void clear() {
+		self.shelves.clear();
+		for (i64 layer = 0; layer < self.layers; layer += 1) {
+			self.filled[layer] = 0;
+		}
+	}
+
+	/// Room for a picture, or null if there's none left.
+	ShelfSpot? take(i64 width, i64 height) {
+		i64? at = width > self.side || height > self.side ? null : self.shelfFor(width, height);
+		if (at == null) {
+			return null;
+		}
+		Shelf shelf = self.shelves[at];
+		ShelfSpot spot = ShelfSpot(shelf.layer, shelf.used, shelf.top);
+		shelf.used += width;
+		self.shelves[at] = shelf;
+		return spot;
+	}
+
+	/// The number of a shelf with room for a picture: the lowest that is high enough, or a new one. Null if there's no room.
+	private i64? shelfFor(i64 width, i64 height) {
+		i64 best = -1;
+		for (i64 at = 0; at < self.shelves.length; at += 1) {
+			Shelf shelf = self.shelves[at];
+			if (shelf.height >= height && shelf.used + width <= self.side && (best < 0 || shelf.height < self.shelves[best].height)) {
+				best = at;
+			}
+		}
+		i64 step = Math.min((height + SHELF_STEP - 1) / SHELF_STEP * SHELF_STEP, self.side);
+		if (best >= 0 && self.shelves[best].height <= step + SHELF_STEP) {
+			return best;
+		}
+		for (i64 layer = 0; layer < self.layers; layer += 1) {
+			if (self.filled[layer] + step <= self.side) {
+				self.shelves.push(Shelf(layer, self.filled[layer], step));
+				self.filled[layer] += step;
+				return self.shelves.length - 1;
+			}
+		}
+		return best >= 0 ? best : null;
+	}
+}

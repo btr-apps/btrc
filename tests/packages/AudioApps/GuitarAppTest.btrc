@@ -1,0 +1,145 @@
+//! A guitar amplifier that asks for the microphone and records, as an app would write it.
+
+import AudioAppsTests.AppWindows;
+import Library.Audio.AudioReader;
+import Library.Audio.Devices.{AudioBlock, AudioDevice, AudioEngine, AudioFileBytes, AudioPurpose, AudioRecorder, AudioStream, AudioStreamControls, AudioStreamStatus, AudioValue, SoundTape, VirtualAudioBackend};
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Math.ParameterRange;
+import Library.Core.Reactive.State;
+import Library.Testing.{Expect, Test};
+import Library.UI.View.{UI, View};
+
+/// Makes the guitar louder until it's distorted.
+class Amplifier implements IAudioCallback {
+	const Atomic<f64> gain;
+
+	Amplifier(Atomic<f64> gain) {
+		self.gain = gain;
+	}
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		if (inputs.length == 0) {
+			return;
+		}
+		MemoryRange<f32> guitar = inputs[0];
+		f32 gain = f32(self.gain.get());
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			MemoryRange<f32> samples = outputs[c];
+			for (i64 i = 0; i < block.frames && i < samples.length && i < guitar.length; i += 1) {
+				f32 loud = guitar[i] * gain;
+				samples[i] = loud / (1.0 + Math.abs(loud));
+			}
+		}
+	}
+}
+
+/// What the window says about the microphone and the delay.
+string stateOf(AudioEngine audio, AudioStreamControls sound) {
+	AudioStreamStatus now = sound.status;
+	switch (now.state) {
+		case AudioStreamState.Asking:
+			return "Allow this app to record, so that it hears your guitar.";
+		case AudioStreamState.Failed:
+			return audio.microphone == MicrophoneAccess.Refused ? "This app may not record. Allow it in the settings of your system." : now.failure;
+		case AudioStreamState.Running:
+			return f"{now.inputName} to {now.outputName}, {Math.round(now.delay * 10000.0) / 10.0} ms";
+		default:
+			return "";
+	}
+}
+
+/// What the window says about the last take.
+string takeText(AudioRecorder? take) {
+	if (take == null) {
+		return "No take yet";
+	}
+	if (take.failure != "") {
+		return take.failure;
+	}
+	return take.isSaved ? f"Saved {i64(take.seconds)} s" : f"Recording {i64(take.seconds)} s";
+}
+
+/// A window that plays the guitar through an amplifier with the least delay, and records what it plays.
+View guitarView(Commands commands, AudioEngine audio, string folder) {
+	AudioValue gain = AudioValue(4.0, commands);
+	AudioStreamConfig both = AudioStreamConfig(AudioEndpoint(), AudioEndpoint(), purpose = AudioPurpose.Instrument, leastDelay = true);
+	AudioStreamControls sound = audio.open(both, Amplifier(gain.heard));
+	State<AudioRecorder?> take = State(null);
+	State<i64> count = State(0);
+	Command record = commands.action("record", "Record", () => {
+		AudioRecorder? last = take.value;
+		if (last != null && last.isRecording) {
+			last.stop();
+		} else {
+			count.value += 1;
+			take.value = sound.record(f"{folder}/Take {count.value}.wav", RecordedSound.Output);
+		}
+	}, "r");
+	Parameter knob = commands.number("gain", "Gain", 4.0, 1.0, 100.0, taper = Taper.Logarithmic, read = () => gain.value, write = (next) => {
+		gain.value = next;
+	});
+	return UI.column([
+		UI.row([UI.button(commands.action("play", "Play Through", () => sound.toggle(), "space")), UI.button(record)]),
+		UI.label(takeText(take.value)),
+		UI.slider(knob),
+		UI.progress(sound.inputLevel),
+		UI.label(stateOf(audio, sound)),
+	]);
+}
+
+@test(timeoutMs = 120000) void aGuitarAmplifierAsksForTheMicrophoneAndPlaysWithTheLeastDelay() {
+	inFolder((folder) => {
+		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 512);
+		devices.setMicrophoneAccess(MicrophoneAccess.Undecided);
+		devices.setSound("virtual", (channel, seconds) => f32(0.1 * Math.sin(Math.tau() * 220.0 * seconds)));
+		AudioEngine audio = AudioEngine(records = true, connect = () => devices);
+		inWindow((commands) => guitarView(commands, audio, folder), (session) => {
+			session.commands.press("play");
+			frames(session, devices, "the question", () => texts(session).contains("Allow this app"));
+			devices.setMicrophoneAccess(MicrophoneAccess.Refused);
+			frames(session, devices, "the no", () => texts(session).contains("may not record"));
+			devices.setMicrophoneAccess(MicrophoneAccess.Allowed);
+			frames(session, devices, "sound", () => texts(session).contains(" ms"));
+			// The delay has a digit after the point.
+			string said = texts(session);
+			i64 at = said.indexOf("Virtual virtual to Virtual virtual, ");
+			Expect.isTrue(at >= 0 && said.endsWith(" ms"), said);
+			string delay = said.slice(at + "Virtual virtual to Virtual virtual, ".length, said.length - " ms".length);
+			Expect.equal(delay.indexOf("."), delay.length - 2, said);
+			Expect.greaterThan(Expect.notNull(delay.parseF64(), said), 0.0, said);
+			// The first block comes after silence for all the time in which the app could not record.
+			i64 begin = devices.played("virtual", 0).length;
+			frames(session, devices, "the first block", () => devices.played("virtual", 0).length > begin);
+			begin = devices.played("virtual", 0).length;
+			frames(session, devices, "a second of sound", () => devices.played("virtual", 0).length > begin + 48000);
+			f32 loudest = 0.0;
+			for sample in devices.played("virtual", 0) {
+				loudest = Math.max(loudest, sample);
+			}
+			Expect.equal(Math.round(loudest * 100.0), 29.0);
+			Expect.contains(texts(session), "No take yet");
+			session.commands.press("record");
+			// These devices play faster than the clock, so on a busy computer the window can go from 0 s to 2 s.
+			frames(session, devices, "a second on the disk", () => texts(session).contains("Recording ") && !texts(session).contains("Recording 0 s"));
+			session.commands.press("record");
+			frames(session, devices, "the file", () => texts(session).contains("Saved "));
+			IAudioReader reader = openAudio(AudioFileBytes(f"{folder}/Take 1.wav"));
+			MemoryRange<f32> heard = MemoryRange.allocate<f32>(reader.frameCount);
+			reader.read([heard], 0, reader.frameCount);
+			loudest = 0.0;
+			for sample in heard {
+				loudest = Math.max(loudest, sample);
+			}
+			Expect.equal(reader.channels, 2);
+			Expect.equal(Math.round(loudest * 100.0), 29.0);
+			Expect.contains(texts(session), f"Saved {reader.frameCount / 48000} s");
+			// The window says "1 s" from the 48,000th frame on, which is also the end of a part of the file and of a block.
+			Expect.greaterOrEqual(reader.frameCount, 48000);
+			session.commands.press("play");
+			frames(session, devices, "silence", () => !texts(session).contains(" ms"));
+		});
+	});
+}

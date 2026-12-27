@@ -1,0 +1,29 @@
+//! SystemPen in a browser, which draws the text on a canvas in memory.
+
+import Library.Fonts.System.DrawnText;
+import Library.Interop.Web.WebText;
+
+/// Keeps a letter in the form that it has before the next one, although nothing follows.
+const string JOINER = "\u{200D}";
+
+/// Draws texts in the system's font. Every thread can have one.
+public class SystemPen {
+	private const i64 weight;
+
+	public SystemPen(bool isBold) {
+		self.weight = isBold ? 600 : 400;
+	}
+
+	/// `text` in one line that is `points` large, for a screen that has `scale` pixels for each point, or null if it can't be drawn.
+	public DrawnText? draw(string text, f64 points, f64 scale) {
+		f64 pixels = points * scale;
+		string font = f"{self.weight} {pixels}px system-ui, sans-serif";
+		WebText? drawn = drawWebText(text, font, MOST_TEXT_PIXELS);
+		if (drawn == null) {
+			return null;
+		}
+		f64 advance = drawn.advance;
+		Vector<f64>? stops = stopsIn(text, advance, (at) => at == 0 ? 0.0 : widthOfWebText(text.slice(0, at) + JOINER, font));
+		return DrawnText(drawn.width, drawn.height, drawn.left, drawn.top, advance, multiplied(drawn.pixels), stops);
+	}
+}

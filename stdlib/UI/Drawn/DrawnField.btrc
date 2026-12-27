@@ -1,0 +1,162 @@
+//! DrawnField: the field that has the keys, with its caret and what is selected, as far as they are seen.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
+import Library.Fonts.CaretLine;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Drawn.{ControlPieces, ControlTexts, EditedText};
+import Library.UI.Input.TextSpan;
+import Library.UI.ThemeCatalog;
+import Library.UI.Themes.{Appearance, Look, Part, TextSetter, TextStyle};
+import Library.UI.View.View;
+
+/// How soon and how close to the last one a press has to be to count as the next of the same place.
+const i64 NEXT_CLICK_NANOS = 500000000;
+const f64 NEXT_CLICK_REACH = 4.0;
+/// A letter can go a little beyond its place, and so does a caret at the start. Both are seen as far as this beyond the room for the text.
+const f64 OVERHANG = 2.0;
+/// How high a caret and a selection are if a theme says nothing, as part of the text's size. That's the usual height of letters with what goes
+/// below the line.
+const f64 CARET_SHARE = 1.25;
+/// How high the line below letters is that are still composed, and how far it's below the middle of the text, as part of the text's size.
+const f64 MARK_HEIGHT = 1.0;
+const f64 MARK_SHARE = 0.5;
+
+/// A window has at most one, for the field that a person types into. The text is in `edit`. This knows where its letters are in the control: a
+/// text that is longer than the field is scrolled so far that the caret is seen.
+class DrawnField {
+	const Handle<View> node;
+	const EditedText edit;
+	/// Where the caret, the pieces of the selection and the line below composed letters lie in the control. They are 0 wide if there's nothing to
+	/// see.
+	Rect caret = Rect(0.0, 0.0, 0.0, 0.0);
+	const Vector<Rect> selections = [];
+	Rect mark = Rect(0.0, 0.0, 0.0, 0.0);
+	/// The part of the control in which its text is seen.
+	Rect shown = Rect(0.0, 0.0, 0.0, 0.0);
+	/// Whether the press goes on that has placed the caret.
+	bool isSelecting = false;
+	/// Where its letters are, where the first one begins in the control, and how far the text is scrolled.
+	const CaretLine line = CaretLine();
+	private f64 left = 0.0;
+	private f64 scrolled = 0.0;
+	private const Vector<CaretSpan> spans = [];
+	/// For how long the caret has been in its place, in seconds.
+	private f64 rested = 0.0;
+	private i64 clicks = 0;
+	private i64 clickedNanos = 0;
+	private Point clickedAt = Point(0.0, 0.0);
+
+	/// All of `text` is selected, as when a person comes with the Tab key.
+	DrawnField(Handle<View> node, string text, SecretText? secret) {
+		self.node = node;
+		EditedText edit = EditedText(text, secret);
+		edit.selectAll();
+		self.edit = edit;
+		for (i64 i = 0; i < SELECTION_PIECES; i += 1) {
+			self.selections.push(Rect(0.0, 0.0, 0.0, 0.0));
+		}
+	}
+
+	/// The text as it has to be set for the next frame, where `usual` is how the field shows it without the keys, and `state` the control's.
+	ControlText arrange(ControlText usual, Appearance appearance, TextSetter setter, Part state) {
+		Rect area = usual.area;
+		TextStyle style = usual.style;
+		string text = self.edit.text;
+		Room mark = appearance.room(Piece.Caret, state);
+		Room behind = appearance.room(Piece.Selection, state);
+		setter.readLine(style, text, self.line);
+		f64 length = self.line.length;
+		f64 place = self.line.caretAt(self.edit.caret);
+		// The caret has room after the last letter.
+		f64 most = Math.max(0.0, length + mark.width - area.width);
+		f64 free = Math.max(0.0, area.width - mark.width - length);
+		self.scrolled = Math.clamp(Math.clamp(self.scrolled, place + mark.width - area.width, place), 0.0, most);
+		self.left = area.x - self.scrolled + (usual.align == TextAlign.Center ? free * 0.5 : (usual.align == TextAlign.End) != state.isRightToLeft ? free : 0.0);
+		self.shown = Rect(area.x - OVERHANG, area.y, area.width + 2.0 * OVERHANG, area.height);
+		f64 middle = area.y + area.height * 0.5 - style.raised;
+		f64 high = Math.min(area.height, mark.height > 0.0 ? mark.height : style.size * CARET_SHARE);
+		f64 behindHigh = Math.min(area.height, behind.height > 0.0 ? behind.height : style.size * CARET_SHARE);
+		f64 pixels = state.pixelsPerPoint;
+		bool hasCaret = state.isActive && !self.edit.hasSelection;
+		self.caret = Rect(Math.round((self.left + place) * pixels) / pixels, middle - high * 0.5, hasCaret ? mark.width : 0.0, high);
+		self.line.spansOf(self.edit.start, self.edit.end, SELECTION_PIECES, self.spans);
+		for (i64 i = 0; i < SELECTION_PIECES; i += 1) {
+			CaretSpan span = i < self.spans.length ? self.spans[i] : CaretSpan(0.0, 0.0);
+			self.selections[i] = Rect(self.left + span.left, middle - behindHigh * 0.5, span.right - span.left, behindHigh);
+		}
+		CaretSpan marked = self.wholeOf(self.edit.marked);
+		self.mark = Rect(self.left + marked.left, Math.round((middle + style.size * MARK_SHARE) * pixels) / pixels, marked.right - marked.left, MARK_HEIGHT);
+		if (text.isEmpty) {
+			return usual;
+		}
+		// It's all there, however long it is, and cut off at the ends of the field.
+		return ControlText(text, Rect(self.left + self.line.lead, area.y, length + style.size, area.height), style, state.isRightToLeft ? TextAlign.End : TextAlign.Start, usual.at);
+	}
+
+	/// What the letters `span` cover in the line, from the first to the last one, or the place of a caret if there are none.
+	private CaretSpan wholeOf(TextSpan span) {
+		if (span.isEmpty) {
+			f64 at = self.line.caretAt(span.start);
+			return CaretSpan(at, at);
+		}
+		self.line.spansOf(span.start, span.end, 1, self.spans);
+		return self.spans.isEmpty ? CaretSpan(0.0, 0.0) : self.spans[0];
+	}
+
+	/// Where the letters `span` are seen in the control. It's as high as a selection, and has no width for a place between two letters.
+	Rect rectOf(TextSpan span) {
+		CaretSpan inside = self.wholeOf(span.within(self.edit.text.length));
+		f64 from = Math.clamp(self.left + inside.left, self.shown.x, self.shown.right);
+		f64 to = Math.clamp(self.left + inside.right, from, self.shown.right);
+		return Rect(from, self.selections[0].y, to - from, self.selections[0].height);
+	}
+
+	/// The place in the text that is nearest to `x` in the control.
+	i64 placeAt(f64 x) {
+		return self.line.placeAt(x - self.left);
+	}
+
+	/// Takes a press at `at` in the control, `nanos` after the start of the clock. Two in a row take a word, and three take all.
+	void press(Point at, i64 nanos, bool isSelecting) {
+		bool isNext = nanos - self.clickedNanos <= NEXT_CLICK_NANOS && Math.abs(at.x - self.clickedAt.x) <= NEXT_CLICK_REACH && Math.abs(at.y - self.clickedAt.y) <= NEXT_CLICK_REACH;
+		self.clicks = isNext && self.clicks > 0 && self.clicks < 3 ? self.clicks + 1 : 1;
+		self.clickedNanos = nanos;
+		self.clickedAt = at;
+		self.isSelecting = true;
+		self.edit.pressAt(self.placeAt(at.x), self.clicks, isSelecting);
+		self.rest();
+	}
+
+	/// Takes a press at `x` in the control that asks for a menu. `keeps` says whether the field had the keys before, with something selected.
+	void ask(f64 x, bool isApple, bool keeps) {
+		self.edit.askAt(self.placeAt(x), isApple, keeps);
+		self.isSelecting = false;
+		self.rest();
+	}
+
+	/// Hears that the press has moved to `x` in the control. Returns whether something else is selected now.
+	bool drag(f64 x) {
+		i64 start = self.edit.start;
+		i64 end = self.edit.end;
+		self.edit.dragTo(self.placeAt(x));
+		self.rest();
+		return self.edit.start != start || self.edit.end != end;
+	}
+
+	/// Says that the caret has just come to its place, so that it's seen from now on for a whole beat.
+	void rest() {
+		self.rested = 0.0;
+	}
+
+	/// Hears that `seconds` have passed, and returns how many beats of `length` seconds the caret has rested. It's seen at each even one.
+	i64 beatAfter(f64 seconds, f64 length) {
+		self.rested += seconds;
+		return length > 0.0 ? i64(Math.floor(self.rested / length)) : 0;
+	}
+
+	/// In how many seconds the next beat begins, or null if the caret stands still.
+	f64? nextBeat(f64 length) {
+		return length > 0.0 && self.caret.width > 0.0 ? length * (Math.floor(self.rested / length) + 1.0) - self.rested : null;
+	}
+}

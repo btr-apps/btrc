@@ -1,0 +1,204 @@
+//! System: opens URLs and files in the user's apps, reveals files in the file manager, moves files to the OS trash, and keeps the display awake.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.StringBuilder;
+import Library.System.{Directory, Env, File, Path};
+import Library.System.Services.ServicesBackend;
+
+/// An RAII guard that keeps the display from sleeping until `close()` is called or the guard is dropped.
+///
+/// On platforms that do not expose display-sleep inhibition, `isActive` is `false` and `close()` is a no-op.
+public class AwakeGuard {
+	@closes private AwakeToken? token;
+
+	AwakeGuard(@closes AwakeToken? token) {
+		self.token = token;
+	}
+
+	~AwakeGuard() {
+		self.close();
+	}
+
+	/// Whether this guard currently holds an active OS display-awake assertion.
+	@inline @realtime public bool isActive { get => self.token != null; }
+
+	/// Releases the OS display-awake assertion immediately. Safe to call more than once.
+	@closes @noThrow @send public void close() {
+		self.token?.close();
+		self.token = null;
+	}
+}
+
+/// Holds the single toggle assertion managed by `System.keepsAwake(bool)`.
+class AwakeToggleState {
+	@closes AwakeToken? token = null;
+
+	AwakeToggleState() {}
+
+	~AwakeToggleState() {
+		self.close();
+	}
+
+	@send bool activate(string reason) {
+		if (self.token != null) {
+			return true;
+		}
+		self.token?.close();
+		self.token = acquireAwakeToken(reason);
+		return self.token != null;
+	}
+
+	@closes @noThrow @send void close() {
+		self.token?.close();
+		self.token = null;
+	}
+}
+
+/// Cross-platform OS desktop and power services.
+public class System {
+	private static Mutex<AwakeToggleState> awakeState = Mutex<AwakeToggleState>(AwakeToggleState());
+
+	private System() {}
+
+	/// Opens a URL (`https://`, `http://`, `mailto:`, `tel:`, `file://`) or an existing local file or folder in the user's default app.
+	///
+	/// With `BTRC_GUI_BACKGROUND=1`, validates the input (and checks that local paths exist) without launching an external app.
+	@blocking(io) @send public static void open(string address) {
+		if (address.isEmpty) {
+			throw InvalidArgumentError("System.open: address can't be empty");
+		}
+		if (isServiceURL(address)) {
+			validateURL("System.open", address);
+			platformOpenURL(address, Env.getBool("BTRC_GUI_BACKGROUND", false));
+			return;
+		}
+		validatePath("System.open", address);
+		string resolved = requireExistingPath("System.open", address);
+		platformOpenPath(resolved, Env.getBool("BTRC_GUI_BACKGROUND", false));
+	}
+
+	/// Reveals `path` in the system file manager (Finder on macOS, File Explorer on Windows, `org.freedesktop.FileManager1` on Linux).
+	///
+	/// Throws `PlatformError` with `ErrorKind.NotFound` if `path` does not exist, and `ErrorKind.Unsupported` on platforms without a desktop
+	/// file manager. With `BTRC_GUI_BACKGROUND=1`, validates `path` and platform support without opening a file manager window.
+	@blocking(io) @send public static void show(string path) {
+		validatePath("System.show", path);
+		string resolved = requireExistingPath("System.show", path);
+		platformShowPath(resolved, Env.getBool("BTRC_GUI_BACKGROUND", false));
+	}
+
+	/// Moves every file or folder in `paths` into the operating system's trash.
+	///
+	/// Validates all paths before moving any of them. An empty list is a no-op. Throws `PlatformError` with `ErrorKind.NotFound` if any path
+	/// does not exist, and `ErrorKind.Unsupported` on platforms without a system trash.
+	@blocking(io) @send public static void trash(Vector<string> paths) {
+		if (paths.isEmpty) {
+			return;
+		}
+		Vector<string> resolved = [];
+		for each in paths {
+			validatePath("System.trash", each);
+			resolved.push(requireExistingPath("System.trash", each));
+		}
+		platformTrashPaths(resolved);
+	}
+
+	/// Moves a single file or folder into the operating system's trash.
+	@blocking(io) @send public static void trashFile(string path) {
+		System.trash([path]);
+	}
+
+	/// Keeps the display awake while `on` is `true`, and releases the assertion when `on` is `false`.
+	///
+	/// Idempotent and thread-safe. Returns whether an OS display-awake assertion is currently active (`false` when `on` is `false` or the
+	/// current system has no display-sleep inhibition).
+	@blocking(threadWait) @send public static bool keepsAwake(bool on, string reason = "btrc application") {
+		string cleanReason = reason.isEmpty ? "btrc application" : reason;
+		MutexGuard<AwakeToggleState> guard = System.awakeState.lock();
+		if (!on) {
+			guard.value.close();
+			return false;
+		}
+		return guard.value.activate(cleanReason);
+	}
+
+	/// Whether `System.keepsAwake(true)` currently holds an active display-awake assertion.
+	@blocking(threadWait) @send public static bool isKeepingAwake() {
+		MutexGuard<AwakeToggleState> guard = System.awakeState.lock();
+		return guard.value.token != null;
+	}
+
+	/// Acquires a scoped display-awake assertion released on `close()` or when dropped.
+	@blocking(threadWait) @send public static AwakeGuard keepAwake(string reason = "btrc application") {
+		string cleanReason = reason.isEmpty ? "btrc application" : reason;
+		return AwakeGuard(acquireAwakeToken(cleanReason));
+	}
+}
+
+/// Whether `address` begins with a supported external URI scheme.
+@send bool isServiceURL(string address) {
+	for scheme in ["https://", "http://", "mailto:", "tel:", "file://"] {
+		if (address.length > scheme.length && address.slice(0, scheme.length).toLowerASCII() == scheme) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Validates that `address` is a well-formed external URL with no whitespace or control bytes.
+@send void validateURL(string operation, string address) {
+	if (!isServiceURL(address)) {
+		throw InvalidArgumentError(f"{operation}: unsupported URL '{address}'");
+	}
+	for byte in address.toBytes() {
+		if (byte <= 32 || byte == 127) {
+			throw InvalidArgumentError(f"{operation}: URL '{address}' contains whitespace or a control character");
+		}
+	}
+}
+
+/// Rejects empty paths and embedded NUL bytes.
+@send void validatePath(string operation, string path) {
+	if (path.isEmpty) {
+		throw InvalidArgumentError(f"{operation}: path can't be empty");
+	}
+	for (i64 i = 0; i < path.length; i += 1) {
+		if (path.byteAt(i) == 0) {
+			throw InvalidArgumentError(f"{operation}: path contains a NUL byte");
+		}
+	}
+}
+
+/// Verifies that `path` exists as a file or directory and returns an absolute path when possible.
+@send string requireExistingPath(string operation, string path) {
+	if (!File.exists(path)) {
+		throw PlatformError(operation, path = path, kind = ErrorKind.NotFound, detail = "no such file or folder");
+	}
+	if (Path.isAbsolute(path)) {
+		return path;
+	}
+	return Path.join(Directory.current(), path);
+}
+
+/// Percent-encodes a POSIX path while preserving `/` and RFC 3986 unreserved characters.
+@send string percentEncodePath(string path) {
+	MemoryRange<u8> bytes = path.toBytes();
+	StringBuilder out = StringBuilder(bytes.length);
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		u8 b = bytes[i];
+		bool unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '.' || b == '_' || b == '~';
+		if (unreserved) {
+			out.appendByte(b);
+		} else {
+			out.append("%");
+			out.append(Hex.encode(bytes.subrange(i, 1)).toUpperASCII());
+		}
+	}
+	return out.toString();
+}
+
+/// Builds a `file://` URI for an absolute local path.
+@send string pathToFileURI(string absolutePath) {
+	return "file://" + percentEncodePath(absolutePath);
+}

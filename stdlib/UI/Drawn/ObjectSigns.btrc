@@ -1,0 +1,137 @@
+//! ObjectSigns: the icons of a window that are small lit things, each for its place in a control.
+
+import Library.Core.Collections.Handle;
+import Library.UI.Drawn.DrawnObjects;
+import Library.UI.Painter.DrawList;
+import Library.UI.Themes.{Glyph, Part};
+import Library.UI.View.View;
+
+/// A control has fewer icons than this.
+const i64 SIGNS_OF_NODE = 4096;
+
+/// The icon of one place in a control, and whether the control still has it.
+struct AskedSign {
+	const Handle<View> node;
+	const i64 at;
+	bool isAsked = true;
+	/// Whether it shows an outline only until the GPU is ready.
+	bool isWaiting = false;
+
+	i64 key { get => self.node.slot * SIGNS_OF_NODE + self.at; }
+}
+
+/// Which icons of a window are objects now.
+///
+/// A control says `begin`, asks `spotOf` for each of its icons, and says `finish`.
+class ObjectSigns {
+	private const DrawList list;
+	/// What draws them, or null in a window that shows only outlines. They are on the GPU, so they belong to the window's `DrawnScreen`, or for a
+	/// painter on the CPU to whoever has called `DrawnBackend.copyObjects`.
+	@weak private DrawnObjects? objects = null;
+	@weak private CopiedObjects? copied = null;
+	private const Vector<AskedSign> asked = [];
+
+	ObjectSigns(DrawList list) {
+		self.list = list;
+	}
+
+	void use(DrawnObjects objects) {
+		self.objects = objects;
+	}
+
+	/// The same for a painter on the CPU, which gets a copy of each picture.
+	void copyFrom(CopiedObjects copied) {
+		self.copied = copied;
+		self.objects = copied.objects;
+	}
+
+	void begin(Handle<View> node) {
+		for (i64 i = 0; i < self.asked.length; i += 1) {
+			AskedSign sign = self.asked[i];
+			sign.isAsked = sign.isAsked && sign.node != node;
+			self.asked[i] = sign;
+		}
+	}
+
+	/// The picture of `glyph` at the place `at` of `node`, whose state is `part`, or null if it's drawn as an outline, as when the GPU has no memory
+	/// for pictures.
+	ObjectSpot? spotOf(Handle<View> node, i64 at, Glyph glyph, Part part, bool isStill) {
+		if (glyph.form != GlyphForm.Object || glyph.model == null) {
+			return null;
+		}
+		DrawnObjects? objects = self.objects;
+		if (objects == null) {
+			return null;
+		}
+		AskedSign sign = AskedSign(node, at);
+		ObjectSpot? spot = objects.show(sign.key, glyph, f64(self.list.pixelsPerPoint), part.isDark, part.isOn, part.isHovered || part.isPressed, isStill);
+		sign.isWaiting = spot == null && objects.isPreparing;
+		i64 known = self.placeOf(sign.key);
+		if (known >= 0) {
+			self.asked[known] = sign;
+		} else if (spot != null || sign.isWaiting) {
+			self.asked.push(sign);
+		}
+		return spot;
+	}
+
+	private i64 placeOf(i64 key) {
+		for (i64 i = 0; i < self.asked.length; i += 1) {
+			if (self.asked[i].key == key) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Gives back what no control has asked for any more.
+	void finish() {
+		for (i64 i = self.asked.length - 1; i >= 0; i -= 1) {
+			if (!self.asked[i].isAsked) {
+				self.objects?.hide(self.asked[i].key);
+				self.asked.swapRemove(i);
+			}
+		}
+	}
+
+	/// Hears that `node` is gone or shows no icon now.
+	void end(Handle<View> node) {
+		if (!self.asked.isEmpty) {
+			self.begin(node);
+			self.finish();
+		}
+	}
+
+	/// Lets `seconds` pass, and returns whether a picture has to be drawn again or the GPU still gets ready for the first one.
+	bool advance(f64 seconds) {
+		DrawnObjects? objects = self.objects;
+		return objects != null && (objects.advance(seconds) || objects.isPreparing);
+	}
+
+	/// Whether an outline is seen that becomes an object as soon as the GPU is ready.
+	bool isPreparing {
+		get {
+			DrawnObjects? objects = self.objects;
+			return objects != null && objects.isPreparing;
+		}
+	}
+
+	/// Draws them and copies them for the painter on the CPU.
+	void copy() {
+		self.copied?.draw();
+	}
+
+	/// Makes one of the things that the GPU needs, between two frames. When all are there, it adds the slots of the controls that wait for them
+	/// to `waiting`.
+	void prepare(Vector<i64> waiting) {
+		DrawnObjects? objects = self.objects;
+		if (objects == null || !objects.prepare()) {
+			return;
+		}
+		for sign in self.asked {
+			if (sign.isWaiting) {
+				waiting.push(sign.node.slot);
+			}
+		}
+	}
+}

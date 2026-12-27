@@ -1,0 +1,6 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(binding = 0) buffer Out { vec4 found; };
+layout(binding = 16) uniform texture2D from;
+layout(binding = 32) uniform samplerShadow how;
+void main() { found = vec4(textureLod(sampler2DShadow(from, how), vec3(0.5), 0.0)); }

@@ -1,0 +1,41 @@
+//! The devices that the tests of GPUs run on: this system's own one, and the software device, whose results are the measure.
+//!
+//! `VK_DRIVER_FILES` chooses the driver of Vulkan, so a second run of this package with Mesa's lavapipe tests that one too.
+
+import Library.GPU.{Device, NativeDevice, SoftwareBackend};
+import GPUTests.OtherGPUs;
+
+/// Runs `body` with Metal, Vulkan or Direct3D 12, whichever this system has.
+void onOwnGPU(Function<void(GPUDevice)> body) {
+	GPUDevice device = openNativeDevice();
+	try {
+		body(device);
+	} finally {
+		device.close();
+	}
+}
+
+/// Runs `body` with a software device that has everything that `Library.GPU` knows, also what few GPUs have.
+void onSoftware(Function<void(GPUDevice)> body) {
+	GPUDevice device = GPUDevice.create(SoftwareBackend());
+	try {
+		body(device);
+	} finally {
+		device.close();
+	}
+}
+
+/// Runs `body` with each GPU that computes: the system's own one, and CUDA where it is.
+void onEachGPU(Function<void(GPUDevice)> body) {
+	onOwnGPU(body);
+	onOtherGPUs(body);
+}
+
+/// Runs `body` with this system's own GPU and the software device.
+void onBoth(Function<void(GPUDevice, GPUDevice)> body) {
+	onOwnGPU((device) => {
+		onSoftware((software) => {
+			body(device, software);
+		});
+	});
+}

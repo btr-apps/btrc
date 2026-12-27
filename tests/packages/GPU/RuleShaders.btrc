@@ -1,0 +1,363 @@
+//! The shaders and the canvas of the tests that compare what each device draws and refuses with what WebGPU says.
+
+import GPUTests.WrittenShaders;
+import Library.Core.Bytes.Bytes;
+import Library.GPU.{Backend, CommandEncoder, Device, Features, Format, NativeDevice, PipelineDesc, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareCompute, SoftwareRaster};
+import Library.System.File;
+import Library.Testing.Test;
+
+const i32 N = 8;
+const u32 DRAWN = TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC;
+const u32 COPIED = BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST;
+const u32 COPY_BOTH = TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST;
+
+/// The shaders of one device.
+class RuleShaders {
+	/// Attributes: 0 = corner, 1 = column, 2 = shade.
+	ShaderModule pulled;
+	/// No buffers: a column of width 1 for each instance, and the vertex number / 16 as shade.
+	ShaderModule numbered;
+	ShaderModule shaded;
+	/// Copies the words of buffer 0 to buffer 1.
+	ShaderModule copy;
+	/// Writes texture 0 from texture 1.
+	ShaderModule paint;
+	/// A copy with 65536 x 4 invocations in a workgroup.
+	ShaderModule wide;
+	/// One column, whose number is in the push constants of slot 0.
+	ShaderModule placed;
+	/// The shade in the push constants of slot 0.
+	ShaderModule tinted;
+	/// The sum of two colors in the push constants of slot 0.
+	ShaderModule mixed;
+
+	RuleShaders(ShaderModule pulled, ShaderModule numbered, ShaderModule shaded, ShaderModule copy, ShaderModule paint, ShaderModule wide, ShaderModule placed, ShaderModule tinted, ShaderModule mixed) {
+		self.pulled = pulled;
+		self.numbered = numbered;
+		self.shaded = shaded;
+		self.copy = copy;
+		self.paint = paint;
+		self.wide = wide;
+		self.placed = placed;
+		self.tinted = tinted;
+		self.mixed = mixed;
+	}
+}
+
+const i32 WIDE_X = 256;
+const i32 WIDE_Y = 256;
+const i32 WIDE_Z = 64;
+
+Vector<ShaderBindingInfo> copyBindings() {
+	return [ShaderBindingInfo(0, ShaderBindingKind.StorageBuffer, readOnly = true), ShaderBindingInfo(1, ShaderBindingKind.StorageBuffer)];
+}
+
+Vector<ShaderBindingInfo> paintBindings() {
+	return [
+		ShaderBindingInfo(0, ShaderBindingKind.StorageTexture, texture = ShaderTextureShape(GPUTextureDimension.D2, ShaderNumberKind.Float, false, GPUFormat.RGBA8Unorm)),
+		ShaderBindingInfo(1, ShaderBindingKind.SampledTexture, readOnly = true, texture = ShaderTextureShape(GPUTextureDimension.D2)),
+	];
+}
+
+Vector<ShaderBindingInfo> mixedBindings() {
+	return [ShaderBindingInfo(0, ShaderBindingKind.UniformBuffer, readOnly = true, byteSize = 32)];
+}
+
+/// The attributes that `pulled` reads.
+Vector<ShaderVariable> pulledInputs() {
+	return [ShaderVariable(0), ShaderVariable(1), ShaderVariable(2)];
+}
+
+/// Prints the class of the error that `run` throws.
+void wrong(string name, Function<void()> run) {
+	try {
+		run();
+		Console.print(f"{name}: no error");
+	} catch (IndexError e) {
+		Console.print(f"{name}: IndexError");
+	} catch (InvalidArgumentError e) {
+		Console.print(f"{name}: InvalidArgumentError");
+	} catch (StateError e) {
+		Console.print(f"{name}: StateError");
+	} catch (Error e) {
+		Console.print(f"{name}: {e.message()}");
+	}
+}
+
+MemoryRange<u8> floats(Vector<f32> values) {
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(values.length * 4);
+	for (i64 i = 0; i < values.length; i += 1) {
+		Bytes.writeF32LE(bytes, i * 4, values[i]);
+	}
+	return bytes;
+}
+
+/// The N x N pixels of `tex`, as one hexadecimal digit for `channel` of each.
+string picture(GPUTexture tex, i64 channel = 0) {
+	MemoryRange<u8> raw = tex.readMipBytes(0, 0);
+	i64 pitch = tex.mipRowPitch(0);
+	string digits = "0123456789abcdef";
+	StringBuilder out = StringBuilder();
+	for (i64 y = 0; y < i64(N); y += 1) {
+		if (y > 0) {
+			out.append("/");
+		}
+		for (i64 x = 0; x < i64(N); x += 1) {
+			i64 digit = i64(raw[y * pitch + x * 4 + channel]) * 15 / 255;
+			out.append(digits.slice(digit, digit + 1));
+		}
+	}
+	return out.toString();
+}
+
+VertexAttributeDesc attribute(i32 at, VertexFormat format) {
+	return VertexAttributeDesc(at, at, 0, format);
+}
+
+GPURenderPipeline pulledPipeline(GPUDevice dev, RuleShaders k, GPUTopology topology, i32 rate, ColorTargetState? target = null, DepthStencilState? depth = null) {
+	return dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded, colorTargets = [target || ColorTargetState()], depthStencil = depth, vertexLayouts = [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 4, VertexStepMode.PerInstance, stepRate = rate)], vertexAttributes = [attribute(0, VertexFormat.Float2), attribute(1, VertexFormat.Float), attribute(2, VertexFormat.Float)], topology = topology, label = "pulled"));
+}
+
+/// Two triangles over one column, x from 0 to 1.
+Vector<f32> columnCorners() {
+	return [0.0, -1.0, 1.0, -1.0, 0.0, 1.0, 0.0, 1.0, 1.0, -1.0, 1.0, 1.0];
+}
+
+/// What the scenes draw into, and a pass over it.
+class Canvas {
+	GPUDevice dev;
+	GPUTexture color;
+	GPUBuffer corners;
+	GPUBuffer columns;
+	GPUBuffer shades;
+
+	Canvas(GPUDevice dev) {
+		self.dev = dev;
+		self.color = dev.createTexture(N, N, GPUFormat.RGBA8Unorm, DRAWN);
+		self.corners = dev.createBuffer(256, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
+		self.columns = dev.createBuffer(256, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
+		self.shades = dev.createBuffer(256, BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST);
+		self.corners.writeBytes(0, floats(columnCorners()));
+		self.columns.writeBytes(0, floats([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]));
+		self.shades.writeBytes(0, floats([0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0, 1.0]));
+	}
+
+	GPUCommandEncoder begin() {
+		GPUCommandEncoder enc = self.dev.createCommandEncoder();
+		enc.beginRenderPass(ColorAttachmentDesc(self.color.id));
+		return enc;
+	}
+
+	void bind(GPUCommandEncoder enc) {
+		enc.setVertexBuffer(0, self.corners.id);
+		enc.setVertexBuffer(1, self.columns.id);
+		enc.setVertexBuffer(2, self.shades.id);
+	}
+
+	void end(GPUCommandEncoder enc) {
+		enc.endRenderPass();
+		self.dev.queue.submit(enc.finish());
+	}
+
+	void close() {
+		self.shades.close();
+		self.columns.close();
+		self.corners.close();
+		self.color.close();
+	}
+}
+
+void emptyPass(GPUDevice dev, RenderPassDesc desc) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginRenderPassWithDesc(desc);
+	enc.endRenderPass();
+	dev.queue.submit(enc.finish());
+}
+
+void paintTexture(GPUDevice dev, GPUComputePipeline paint, GPUTexture? to, GPUTexture? from) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginComputePass();
+	enc.setComputePipeline(paint.id);
+	if (to != null) {
+		enc.bindTexture(0, to.id);
+	}
+	if (from != null) {
+		enc.bindTexture(1, from.id);
+	}
+	enc.dispatch(1);
+	enc.endComputePass();
+	dev.queue.submit(enc.finish());
+}
+
+void copyBytes(GPUDevice dev, GPUBuffer src, i64 from, GPUBuffer dst, i64 to, i64 count) {
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.copyBufferToBuffer(src.id, from, dst.id, to, count);
+	dev.queue.submit(enc.finish());
+}
+
+void drawWith(Canvas c, GPURenderPipeline pipe, Function<void(GPUCommandEncoder)> with) {
+	GPUCommandEncoder enc = c.begin();
+	enc.setRenderPipeline(pipe.id);
+	with(enc);
+	c.end(enc);
+}
+
+GPULimits smallLimits() {
+	return GPULimits(
+		maxBufferBytes = 4096, maxTextureDimension2D = 64,
+		maxColorAttachmentBytesPerSample = 16, maxStorageBufferBindingBytes = 1024,
+	);
+}
+
+void pipelineWith(GPUDevice dev, RuleShaders k, Vector<VertexBufferLayoutDesc> layouts, Vector<VertexAttributeDesc> attributes, Vector<ColorTargetState> targets, GPUTopology topology = GPUTopology.TriangleList, DepthStencilState? depth = null) {
+	dev.createRenderPipeline(RenderPipelineDesc(k.pulled, k.shaded, colorTargets = targets, depthStencil = depth, vertexLayouts = layouts, vertexAttributes = attributes, topology = topology, label = "wrong")).close();
+}
+
+/// The vertex buffers and attributes that `pulled` reads.
+Vector<VertexBufferLayoutDesc> pulledLayouts() {
+	return [VertexBufferLayoutDesc(0, 8), VertexBufferLayoutDesc(1, 4, VertexStepMode.PerInstance), VertexBufferLayoutDesc(2, 4, VertexStepMode.PerInstance)];
+}
+
+Vector<VertexAttributeDesc> pulledAttributes(VertexFormat corner = VertexFormat.Float2, VertexFormat column = VertexFormat.Float) {
+	return [attribute(0, corner), attribute(1, column), attribute(2, VertexFormat.Float)];
+}
+
+ColorAttachmentDesc cleared(GPUTexture to, f32 shade) {
+	return ColorAttachmentDesc(to.id, clearColor = f64x4(shade, 0.0, 0.0, 1.0));
+}
+
+const i32 LARGEST = 2147483647;
+
+/// Compares what a device says that it can with what it does.
+void promised(string name, bool can, Function<void()> run) {
+	bool did = true;
+	try {
+		run();
+	} catch (InvalidArgumentError e) {
+		did = false;
+	}
+	if (did != can) {
+		Console.print(f"{name}: {can} was promised, and {did} is true");
+	}
+}
+
+/// The software device, and the shaders written for the CPU.
+GPUDevice openSoftware(GPULimits limits = GPULimits()) {
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerVertexShader("pulled", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		f32x4 corner = inp.attribute(0);
+		out.position = f32x4((corner.x + inp.attribute(1).x) / 4.0 - 1.0, corner.y, 0.5, 1.0);
+		out.setVarying(0, inp.attribute(2));
+	});
+	sw.registerVertexShader("numbered", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		i32 corner = inp.vertexId % 6;
+		f32 x = corner == 1 || corner == 4 || corner == 5 ? 1.0 : 0.0;
+		f32 y = corner == 2 || corner == 3 || corner == 5 ? 1.0 : -1.0;
+		out.position = f32x4((x + f32(inp.instanceId)) / 4.0 - 1.0, y, 0.5, 1.0);
+		f32 shade = f32(inp.vertexId / 6 + 1) * 0.4;
+		out.setVarying(0, f32x4(shade, 0.0, 0.0, 0.0));
+	});
+	sw.registerVertexShader("placed", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		i32 corner = inp.vertexId;
+		f32 x = corner == 1 || corner == 4 || corner == 5 ? 1.0 : 0.0;
+		f32 y = corner == 2 || corner == 3 || corner == 5 ? 1.0 : -1.0;
+		out.position = f32x4((x + inp.readBufferF32(0, 0)) / 4.0 - 1.0, y, 0.5, 1.0);
+	});
+	sw.registerPixelShader("tinted", (SoftwareFragmentInput inp) => {
+		inp.emit(f32x4(inp.readBufferF32(0, 0), 0.0, 0.0, 1.0));
+	});
+	sw.registerPixelShader("mixed", (SoftwareFragmentInput inp) => {
+		inp.emit(f32x4(inp.readBufferF32(0, 0) + inp.readBufferF32(0, 16), 0.0, 0.0, 1.0));
+	});
+	sw.registerPixelShader("shaded", (SoftwareFragmentInput inp) => {
+		inp.emit(f32x4(inp.varying(0).x, 0.0, 0.0, 0.6));
+	});
+	sw.registerComputeShader("copyWords", (SoftwareComputeContext ctx) => {
+		i64 at = i64(ctx.globalIdX) * 4;
+		ctx.writeBufferU32(1, at, ctx.readBufferU32(0, at));
+	});
+	sw.registerComputeShader("paint", (SoftwareComputeContext ctx) => {
+		i32 x = i32(ctx.globalIdX);
+		ctx.storeTexel2D(0, x, 0, ctx.loadTexel2D(1, x, 0));
+	});
+	return GPUDevice.create(sw, limits);
+}
+
+ShaderModule software(string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
+	Vector<ShaderVariable>? outputs = stage == GPUShaderStage.Pixel ? [ShaderVariable(0)] : null;
+	return ShaderModule(ShaderFormat.Software, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs));
+}
+
+RuleShaders softwareShaders() {
+	return RuleShaders(
+		software("pulled", GPUShaderStage.Vertex, inputs = pulledInputs()), software("numbered", GPUShaderStage.Vertex), software("shaded", GPUShaderStage.Pixel),
+		software("copyWords", GPUShaderStage.Compute, copyBindings()), software("paint", GPUShaderStage.Compute, paintBindings()),
+		software("copyWords", GPUShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
+		software("placed", GPUShaderStage.Vertex), software("tinted", GPUShaderStage.Pixel), software("mixed", GPUShaderStage.Pixel, mixedBindings()),
+	);
+}
+
+/// The shaders for this computer's GPU, written by hand: in Metal's language, and as SPIR-V that glslang made of the HLSL
+/// in `WrittenShaders`, from which Vulkan's backend reads what each one binds.
+RuleShaders writtenShaders(GPUBackendKind kind) {
+	return RuleShaders(
+		written(kind, "pulled", GPUShaderStage.Vertex, inputs = pulledInputs()), written(kind, "numbered", GPUShaderStage.Vertex), written(kind, "shaded", GPUShaderStage.Pixel),
+		written(kind, "copyWords", GPUShaderStage.Compute, copyBindings()), written(kind, "paint", GPUShaderStage.Compute, paintBindings()),
+		written(kind, "copyWords", GPUShaderStage.Compute, copyBindings(), WIDE_X, WIDE_Y, WIDE_Z),
+		written(kind, "placed", GPUShaderStage.Vertex), written(kind, "tinted", GPUShaderStage.Pixel), written(kind, "mixed", GPUShaderStage.Pixel, mixedBindings()),
+	);
+}
+
+ShaderModule written(GPUBackendKind kind, string name, GPUShaderStage stage, Vector<ShaderBindingInfo> bindings = [], i32 x = 1, i32 y = 1, i32 z = 1, Vector<ShaderVariable>? inputs = null) {
+	if (kind == GPUBackendKind.Vulkan) {
+		return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"data/Rules/{name}.spv"), x, y, z);
+	}
+	Vector<ShaderVariable>? outputs = stage == GPUShaderStage.Pixel ? [ShaderVariable(0)] : null;
+	return ShaderModule(ShaderFormat.MSL, ShaderReflection(name, stage, workgroupX = x, workgroupY = y, workgroupZ = z, bindings = bindings, inputs = inputs, outputs = outputs), rulesInMetal());
+}
+
+/// In SPIR-V a shader that takes a uniform buffer has another declaration than one that takes push constants. Elsewhere one does both.
+ShaderModule withUniformBuffer(GPUBackendKind kind, string name, GPUShaderStage stage) {
+	return written(kind, kind == GPUBackendKind.Vulkan ? f"{name}Uniform" : name, stage);
+}
+
+/// Runs `body` with two software devices, the second one with the small limits of a program. It prints `lines`.
+void withSoftwareRules(Vector<string> lines, Function<void(GPUDevice, GPUDevice, RuleShaders)> body) {
+	Test.prints(lines);
+	GPUDevice dev = openSoftware();
+	try {
+		GPUDevice other = openSoftware(smallLimits());
+		try {
+			body(dev, other, softwareShaders());
+		} finally {
+			other.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+/// The same with Metal or Vulkan. tests/test_stdlib_gpu_rules.py does it with Direct3D 12, whose debug layer looks on there.
+void withGPURules(Vector<string> lines, Function<void(GPUDevice, GPUDevice, RuleShaders)> body) {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.POSIX);
+	Test.prints(lines);
+	GPUDevice dev = openNativeDevice();
+	try {
+		GPUDevice other = openNativeDevice(smallLimits());
+		try {
+			body(dev, other, writtenShaders(dev.adapterInfo.kind));
+		} finally {
+			other.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+/// Eight equal rows of a picture.
+string eight(string row) {
+	Vector<string> rows = [];
+	rows.resize(8, row);
+	return string.join(rows, "/");
+}

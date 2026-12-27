@@ -694,6 +694,8 @@ class VulkanSwapchain implements IGPUSwapchain {
 		self.state.requireAcquired(frame);
 	}
 
+	public void showWithWindow(bool _isOn) {}
+
 	public void cancel(SwapchainFrame frame) {
 		self.state.cancel(frame);
 	}

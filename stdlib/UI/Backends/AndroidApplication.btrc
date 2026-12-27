@@ -54,7 +54,7 @@ i32 numberIn(Activity activity, string name) {
 	return told != null ? Intent_getIntExtra(told, name, 0) : 0;
 }
 
-class AndroidApplication implements IUIApplication {
+public class AndroidApplication implements IUIApplication {
 	private const Vector<AndroidPlace> places = [];
 	private const AndroidServices system = AndroidServices();
 	private Function<void()>? open = null;
@@ -68,7 +68,7 @@ class AndroidApplication implements IUIApplication {
 	private i32 activities = 0;
 	private i32 windows = 0;
 
-	AndroidApplication() {}
+	public AndroidApplication() {}
 
 	public IUIServices services { get => self.system; }
 	public bool isApple { get => false; }

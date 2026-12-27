@@ -1,0 +1,112 @@
+//! What Vulkan's device reads from SPIR-V that other compilers made, and what it says if textures, samplers or limits don't fit it.
+//!
+//! The modules in data/SPIRV are those of the GLSL beside them, compiled with glslang 16.6 (`glslang -V`). bent.frag.spv is shade.frag
+//! without its `Flat` decorations, which no compiler leaves out.
+
+import GPUTests.Devices;
+import Library.GPU.{Backend, CommandEncoder, Device, Format, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderModule};
+import Library.System.File;
+import Library.Testing.{Expect, Test};
+
+const string FINE = "";
+
+ShaderModule compiled(string name, GPUShaderStage stage = GPUShaderStage.Compute) {
+	return ShaderModule.fromSPIRV("main", stage, File.readBytes(f"data/SPIRV/{name}.spv"));
+}
+
+/// The message of the error that a wrong argument ends with, or "".
+string refused(Function<void()> run) {
+	try {
+		run();
+		return FINE;
+	} catch (InvalidArgumentError error) {
+		return error.message();
+	}
+}
+
+SamplerDesc sharply() {
+	return SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
+}
+
+/// Runs the shader `name` with a texture of `format` and a sampler.
+void look(GPUDevice device, string name, GPUFormat format, SamplerDesc how) {
+	GPUComputePipeline pipeline = device.createComputePipeline(compiled(name));
+	try {
+		GPUBuffer found = device.createBuffer(16, BUFFER_USAGE_STORAGE);
+		try {
+			GPUTexture from = device.createTexture(4, 4, format, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET);
+			try {
+				GPUSampler sampler = device.createSampler(how);
+				try {
+					GPUSampler sharp = device.createSampler(sharply());
+					try {
+						GPUCommandEncoder encoder = device.createCommandEncoder();
+						encoder.beginComputePass();
+						encoder.setComputePipeline(pipeline.id);
+						encoder.bindBuffer(0, found.id);
+						encoder.bindTexture(0, from.id);
+						if (how.compareOp == null && name != "compare.comp") {
+							encoder.bindSampler(0, sharp.id);
+							encoder.dispatch(1);
+						}
+						// Only the sampler is new.
+						encoder.bindSampler(0, sampler.id);
+						encoder.dispatch(1);
+						encoder.endComputePass();
+						device.queue.submit(encoder.finish());
+					} finally {
+						sharp.close();
+					}
+				} finally {
+					sampler.close();
+				}
+			} finally {
+				from.close();
+			}
+		} finally {
+			found.close();
+		}
+	} finally {
+		pipeline.close();
+	}
+}
+
+@test void aSamplerHasToFitTheTextureAndTheShader() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	onOwnGPU((device) => {
+		SamplerDesc smooth = SamplerDesc();
+		SamplerDesc compared = SamplerDesc(compareOp = GPUCompareOp.Less);
+		Expect.equal(refused(() => look(device, "look.comp", GPUFormat.RGBA8Unorm, smooth)), FINE);
+		Expect.equal(refused(() => look(device, "count.comp", GPUFormat.RGBA32Uint, sharply())), FINE);
+		Expect.equal(refused(() => look(device, "count.comp", GPUFormat.RGBA32Uint, smooth)), "this device can't filter rgba32uint, the format of texture 0 of the shader 'main': give its sampler 0 the filters GPUFilterMode.Nearest (command 7, dispatch)");
+		Expect.equal(refused(() => look(device, "look.comp", GPUFormat.RGBA8Unorm, compared)), "the shader's sampler 0 has a compareOp, and the shader reads plain texels with it (command 5, dispatch)");
+		Expect.equal(refused(() => look(device, "compare.comp", GPUFormat.D32Float, compared)), FINE);
+		Expect.equal(refused(() => look(device, "compare.comp", GPUFormat.D32Float, sharply())), "the shader compares with sampler 0, which has no compareOp (command 5, dispatch)");
+		Expect.equal(refused(() => look(device, "compare.comp", GPUFormat.RGBA8Unorm, compared)), "the shader compares depths in its texture 0, and rgba8unorm isn't a depth format (command 5, dispatch)");
+	});
+}
+
+@test void theMemoryThatAWorkgroupSharesHasALimit() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	onOwnGPU((device) => device.createComputePipeline(compiled("share.comp")).close());
+	GPUDevice small = openNativeDevice(GPULimits(maxComputeWorkgroupStorageBytes = 480));
+	try {
+		// 100 numbers of 4 bytes, 3 places of 16, a truth value of 4 and 2 pairs of 16 with 4 more to line up are 488 bytes.
+		Expect.equal(refused(() => small.createComputePipeline(compiled("share.comp")).close()), "the threads of a workgroup share 488 bytes in this shader, and the device allows 480");
+	} finally {
+		small.close();
+	}
+}
+
+@test void wholeNumbersBetweenCornersHaveToBeFlat() {
+	Test.needs(TestNeed.GPU);
+	Test.needs(TestNeed.Linux);
+	onOwnGPU((device) => {
+		string message = refused(() => {
+			device.createRenderPipeline(RenderPipelineDesc(compiled("corner.vert", GPUShaderStage.Vertex), compiled("bent.frag", GPUShaderStage.Pixel))).close();
+		});
+		Expect.equal(message, "the pixel shader reads input 0 as whole numbers, which can't be interpolated: declare it flat");
+	});
+}

@@ -1,0 +1,77 @@
+//! Letters with colors in the texture of the pictures: more of them than there's room for come with the next frame.
+
+import Library.Fonts.{GlyphOutline, LetterPicture};
+import Library.Testing.{Expect, Test};
+import Library.UI.Painter.{GlyphTexture, PictureTexture};
+
+/// How wide and high each of them is. 16 fit into a layer.
+const i64 SIDE = 64;
+
+/// Squares in many colors, as an emoji is.
+class Squares implements IGlyphShapes, IGlyphPictures {
+	public u32 number { get => 4000000000; }
+
+	public Squares() {}
+
+	public void outlineOf(i64 _glyph, GlyphSpace _space) {}
+
+	public LetterPicture? pictureOf(i64 glyph, f64 _pixels) {
+		MemoryRange<u8> colors = MemoryRange.allocate<u8>(SIDE * SIDE * 4);
+		colors.fill(u8(glyph % 200 + 1));
+		return LetterPicture(SIDE, SIDE, 0, -SIDE, colors, true);
+	}
+
+	public f64 startOf(i64 _glyph, i64 letter, i64 count) {
+		return f64(letter) / f64(count);
+	}
+}
+
+/// How many of the first `count` squares have a place in this frame.
+i64 countSeen(GlyphTexture texture, Squares squares, i64 count) {
+	texture.begin();
+	i64 seen = 0;
+	for (i64 glyph = 0; glyph < count; glyph += 1) {
+		seen += texture.spotOf(squares, glyph, 60.0, 0) != null ? 1 : 0;
+	}
+	return seen;
+}
+
+@test void theNextFrameHasRoomForWhatDidNotFit() {
+	PictureTexture pictures = PictureTexture(3);
+	i64 other = pictures.takeLayers(1);
+	GlyphTexture texture = GlyphTexture(1, pictures, 1);
+	Squares squares = Squares();
+	Expect.equal(countSeen(texture, squares, 16), 16);
+	Expect.isFalse(texture.isShort);
+	i64 generation = texture.generation;
+	Expect.equal(countSeen(texture, squares, 40), 16);
+	Expect.isTrue(texture.isShort);
+	Expect.equal(countSeen(texture, squares, 40), 32);
+	Expect.isTrue(texture.generation != generation, "all letters are asked for again");
+	Expect.equal(countSeen(texture, squares, 40), 40);
+	Expect.isFalse(texture.isShort);
+	GlyphSpot last = Expect.notNull(texture.spotOf(squares, 39, 60.0, 2), "the same picture for every quarter");
+	Expect.isTrue(last.hasColors && last.layer != other);
+	Expect.equal(pictures.texelAt(last.column + 5, last.row + 5, last.layer).x, f32(40) / f32(255));
+	// The first one is still where it was, although the texture has grown twice.
+	GlyphSpot first = Expect.notNull(texture.spotOf(squares, 0, 60.0, 0), "the first");
+	Expect.equal(pictures.texelAt(first.column, first.row, first.layer).x, f32(1) / f32(255));
+}
+
+@test void withoutMemoryForMoreTheOldOnesGo() {
+	PictureTexture pictures = PictureTexture(1);
+	GlyphTexture texture = GlyphTexture(1, pictures, 1);
+	Squares squares = Squares();
+	countSeen(texture, squares, 20);
+	Expect.equal(countSeen(texture, squares, 20), 20);
+	Expect.equal(pictures.layers, 2);
+	// A painter says so when the device refuses a larger texture.
+	pictures.shrink(1);
+	Expect.isTrue(texture.isShort, "the next frame has to ask again");
+	Expect.equal(countSeen(texture, squares, 20), 16);
+	Expect.isFalse(texture.isShort, "there will never be more room, so no frame waits for it");
+	Expect.equal(pictures.layers, 1);
+	texture.begin();
+	GlyphSpot another = Expect.notNull(texture.spotOf(squares, 30, 60.0, 0), "the old ones make room for it");
+	Expect.equal(another.layer, 0);
+}

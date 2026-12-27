@@ -454,7 +454,7 @@ class Groups:
 
     def change(self) -> str:
         """What a method for one thread at a time does, for a message."""
-        name = next((function["name"] for function in map(called, self.suppose) if function), "")
+        name = next((fn["name"] for each in self.suppose if isinstance(each, Core) and (fn := called(each))), "")
         return f"'{name}', which doesn't say {self.send.strip()}, changes" if name else "it writes to"
 
     def in_use(self, node: Core, group: set[Local]) -> str:

@@ -1,0 +1,26 @@
+//! An encoder that records a frame like the last one uses the memory of the last one.
+
+import Library.Core.Memory.Runtime;
+import Library.GPU.CommandEncoder;
+import Library.GPU.RenderPassDesc;
+import Library.Testing.Expect;
+
+void record(GPUCommandEncoder enc, GPUCommandBuffer frame, MemoryRange<u8> block) {
+	enc.reset();
+	enc.beginComputePass();
+	enc.setPushConstants(0, SHADER_STAGE_COMPUTE, block);
+	enc.setPushConstants(1, SHADER_STAGE_COMPUTE, block);
+	enc.endComputePass();
+	enc.finishInto(frame);
+}
+
+@test void recordingTheSameCommandsAgainAllocatesNothing() {
+	GPUCommandEncoder enc = GPUCommandEncoder();
+	GPUCommandBuffer frame = GPUCommandBuffer.empty();
+	// Two blocks of the largest allowed size also grow the space for push constants.
+	MemoryRange<u8> block = MemoryRange.allocate<u8>(4096);
+	record(enc, frame, block);
+	i64 before = Runtime.allocationCount();
+	record(enc, frame, block);
+	Expect.equal(Runtime.allocationCount() - before, 0, "allocations of the second time");
+}

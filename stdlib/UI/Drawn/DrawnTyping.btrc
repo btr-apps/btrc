@@ -1,0 +1,319 @@
+//! DrawnTyping: what a person writes in a window whose controls btrc draws: which field has the keys, and what the keyboard, an input method and the
+//! clipboard put into it.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Text.SecretText;
+import Library.Geometry.{Point, Rect};
+import Library.UI.Backends.DrawnWindow;
+import Library.UI.ControlCatalog;
+import Library.UI.Drawn.{DrawnBackend, DrawnControls, DrawnField, DrawnMenu, EditedText};
+import Library.UI.Input.{Keymap, TextSpan};
+import Library.UI.Services.Clipboard;
+import Library.UI.Tree.{ControlHost, FieldParts, Session, ViewTree};
+import Library.UI.View.View;
+
+/// Gives the app what `field` has now.
+void giveText(ControlHost host, DrawnField field) {
+	SecretText? secret = field.edit.secret;
+	if (secret != null) {
+		typeSecret(host, field.node, secret.bytes);
+	} else {
+		host.dispatchSetText(field.node, field.edit.text);
+	}
+}
+
+class DrawnTyping {
+	private const DrawnControls controls;
+	/// The window that this is in.
+	@weak DrawnBackend? window = null;
+	/// The field that has the keys as it was at the last look, or null.
+	private DrawnField? field = null;
+
+	DrawnTyping(DrawnControls controls) {
+		self.controls = controls;
+	}
+
+	/// Whether the field with the keys has a password.
+	bool isSecret { get => self.field.edit.isSecret == true; }
+
+	private UISession? session { get => self.window.openSession; }
+
+	/// Forgets the field `node`, which is gone.
+	void forget(Handle<View> node) {
+		if (self.field.node == node) {
+			self.field = null;
+			self.controls.useField(null);
+			self.window?.guardTyping();
+		}
+	}
+
+	/// The menu that the field `node` at `place` has if the app gives it none, or null for one that can't have the keys. The field gets them, and `at`
+	/// in the window says which word is meant.
+	DrawnMenu? menuOf(UISession session, Handle<View> node, Rect place, Point? at) {
+		ControlHost host = session.host;
+		bool hadKeys = host.focusedHandle == node;
+		// One that is disabled or behind a dialog doesn't get the keys, and has no menu.
+		DrawnField? field = host.setFocus(node) ? self.fieldIn(host) : null;
+		if (field == null || field.node != node) {
+			return null;
+		}
+		self.endComposing();
+		bool isApple = session.isAppleShortcuts;
+		if (at != null) {
+			self.controls.arrangeField(host);
+			field.ask(at.x - place.x, isApple, hadKeys);
+			self.controls.change(node);
+		}
+		bool canCopy = field.edit.hasSelection && !field.edit.isSecret;
+		Vector<EditResult> actions = [EditResult.Cut, EditResult.Copy, EditResult.Paste, EditResult.Moved];
+		Vector<DrawnMenuRow> rows = [
+			DrawnMenuRow("Cut", KeyChord.shown("Primary+X", isApple), isEnabled = canCopy),
+			DrawnMenuRow("Copy", KeyChord.shown("Primary+C", isApple), isEnabled = canCopy),
+			DrawnMenuRow("Paste", KeyChord.shown("Primary+V", isApple)),
+			DrawnMenuRow("Select All", KeyChord.shown("Primary+A", isApple), isEnabled = !field.edit.text.isEmpty, isAfterLine = true),
+		];
+		return DrawnMenu(Handle(), rows, (index) => {
+			@weak(self)?.choose(field, actions[index]);
+		});
+	}
+
+	/// The field that has the keys, or null. When another one gets them, all of its text is selected.
+	DrawnField? fieldIn(ControlHost host) {
+		Handle<View> focused = host.focusedHandle;
+		bool isField = !focused.isNone && controlIsTyped(host.tree.kindOf(focused));
+		DrawnField? field = self.field;
+		// The rows of a menu have the focus in turn, and the field below it keeps the keys and what is selected.
+		if (field != null && (isField && field.node == focused || self.window.hasMenu == true)) {
+			if (self.follow(host, field)) {
+				self.controls.change(field.node);
+			}
+			return field;
+		}
+		if (field == null && !isField) {
+			return null;
+		}
+		DrawnField? now = isField ? DrawnField(focused, host.tree.textOf(focused), host.tree.kindOf(focused) != ControlKind.PasswordField ? null : secretOf(host.tree, focused) || SecretText("".toBytes())) : null;
+		self.field = now;
+		self.controls.useField(now);
+		self.window?.guardTyping();
+		if (field != null && field.edit.isComposing) {
+			// The person has gone on without choosing, so the letters stay as they are.
+			field.edit.endComposing();
+			self.window?.forgetComposing();
+			giveText(host, field);
+			self.session?.finishInput();
+		}
+		return now;
+	}
+
+	/// Brings `field` up to date with what the app has set, and returns whether that is something else. A password that is still composed isn't in the
+	/// app yet.
+	private bool follow(ControlHost host, DrawnField field) {
+		if (!field.edit.isSecret) {
+			string text = host.tree.textOf(field.node);
+			bool isOther = text != field.edit.known;
+			field.edit.follow(text);
+			return isOther;
+		}
+		SecretText? secret = secretOf(host.tree, field.node);
+		if (secret == null || field.edit.isComposing || field.edit.secret == secret) {
+			return false;
+		}
+		field.edit.followSecret(secret);
+		return true;
+	}
+
+	/// Where `at` in the window is in `field`.
+	Point? insideField(ControlHost host, DrawnField field, Point at) {
+		Rect? place = host.layout.frame.rectOf(host.tree, field.node);
+		return place == null ? null : Point(at.x - place.x, at.y - place.y);
+	}
+
+	/// Gives `field` the keys `pressed`, and returns whether they were for its text.
+	bool pressInField(UISession session, DrawnField field, KeyChord pressed) {
+		self.controls.arrangeField(session.host);
+		EditResult result = field.edit.press(pressed, session.isAppleShortcuts, field.line.isFromRightAt(field.edit.caret));
+		if (result == EditResult.None) {
+			return false;
+		}
+		self.finishEdit(session, field, result);
+		return true;
+	}
+
+	/// Takes back what was typed last into the field with the keys, or for `isForward` does it again. False when there's nothing.
+	bool goBack(bool isForward) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null || !field.edit.canGoBack(isForward)) {
+			return false;
+		}
+		self.finishEdit(session, field, field.edit.goBack(isForward));
+		return true;
+	}
+
+	/// Goes on with `result`, which a key or the menu of `field` has had in its text.
+	private void finishEdit(UISession session, DrawnField field, EditResult result) {
+		switch (result) {
+			case EditResult.None, EditResult.Moved:
+				break;
+			case EditResult.Changed:
+				self.tellText(session, field);
+			case EditResult.Copy:
+				Clipboard.writeText(field.edit.selected);
+			case EditResult.Cut:
+				Clipboard.writeText(field.edit.selected);
+				field.edit.type("");
+				self.tellText(session, field);
+			case EditResult.Paste:
+				// The answer can come later, when the person may be in another field already.
+				Clipboard.readText((text) => {
+					if (text != null) {
+						@weak(self)?.paste(field, text);
+					}
+				});
+		}
+		field.rest();
+		self.controls.change(field.node);
+		self.window?.askForFrame();
+	}
+
+	/// The clipboard has a password as a string too, so that one isn't as well hidden as one that is typed.
+	private void paste(DrawnField field, string text) {
+		if (self.field === field) {
+			self.typed(text);
+		}
+	}
+
+	/// Hears that the person has typed `text`, with the keyboard or an input method of the system, and returns whether a field took it. It goes in the
+	/// place of what was composed, or else of what is selected, or of `instead`, as when a letter gets its accent afterwards.
+	bool typed(string text, TextSpan? instead = null) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null || text.isEmpty && instead == null && !field.edit.isComposing) {
+			return false;
+		}
+		field.edit.type(text, instead);
+		self.showTyped(session, field);
+		return true;
+	}
+
+	/// The same for `units` of a password in UTF-16, which the caller wipes.
+	bool typedSecret(const MemoryRange<u16> units, TextSpan? instead) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null || !field.edit.isSecret) {
+			return false;
+		}
+		field.edit.typeSecret(secretFrom(units).bytes, instead);
+		self.showTyped(session, field);
+		return true;
+	}
+
+	/// Hears that an input method composes `letters`, in which `chosen` is selected or has the caret, and returns whether a field took them. The app
+	/// hears of the text when `typed` or `endComposing` comes. Without letters the person has given up.
+	bool compose(string letters, TextSpan chosen, TextSpan? instead = null) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		if (session == null || field == null) {
+			return false;
+		}
+		field.edit.compose(letters, chosen, instead);
+		self.showTyped(session, field);
+		return true;
+	}
+
+	/// Takes what is composed as it is. Whoever has the window lets the input method know if it wasn't the one to say so: `fieldText` has nothing
+	/// marked any more after a press into the field, after another field has the keys and after the app has set the text.
+	void endComposing() {
+		UISession? session = self.session;
+		DrawnField? field = self.field;
+		if (session != null && field != null && field.edit.isComposing) {
+			field.edit.endComposing();
+			self.showTyped(session, field);
+		}
+	}
+
+	/// The field that letters go to, or null while a menu is open.
+	DrawnField? typedInto {
+		get {
+			UISession? session = self.session;
+			return session == null || self.window.hasMenu == true ? null : self.fieldIn(session.host);
+		}
+	}
+
+	private void showTyped(UISession session, DrawnField field) {
+		field.rest();
+		if (!field.edit.isComposing) {
+			self.tellText(session, field);
+		}
+		self.controls.change(field.node);
+		self.window?.askForFrame();
+	}
+
+	/// Selects `span` of that field, or puts its caret there.
+	void select(TextSpan span) {
+		DrawnField? field = self.typedInto;
+		if (field != null) {
+			field.edit.select(span);
+			field.rest();
+			self.controls.change(field.node);
+			self.window?.askForFrame();
+		}
+	}
+
+	/// What the field with the keys has, or null if none has them.
+	FieldText? fieldText {
+		get {
+			DrawnField? field = self.typedInto;
+			return field == null ? null : FieldText(field.edit.text, TextSpan(field.edit.start, field.edit.end), field.edit.marked, field.edit.isSecret);
+		}
+	}
+
+	/// Where the letters `span` of that field are seen in the window, for the list of words that an input method shows beside them. For a place
+	/// between two letters it has no width.
+	Rect? rectOf(TextSpan span) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		Rect? place = session == null || field == null ? null : session.host.layout.frame.rectOf(session.tree, field.node);
+		if (session == null || field == null || place == null) {
+			return null;
+		}
+		self.controls.arrangeField(session.host);
+		Rect inside = field.rectOf(span);
+		return Rect(place.x + inside.x, place.y + inside.y, inside.width, inside.height);
+	}
+
+	/// Before which byte of that field's text `at` in the window is, or null if it isn't in the field.
+	i64? letterAt(Point at) {
+		UISession? session = self.session;
+		DrawnField? field = self.typedInto;
+		Point? inside = session == null || field == null || session.host.hitTest(at.x, at.y) != field.node ? null : self.insideField(session.host, field, at);
+		if (session == null || field == null || inside == null) {
+			return null;
+		}
+		self.controls.arrangeField(session.host);
+		return field.placeAt(inside.x);
+	}
+
+	/// Gives the app the new text of `field`. It can answer with another one, as a field does that takes only digits.
+	private void tellText(UISession session, DrawnField field) {
+		giveText(session.host, field);
+		session.finishInput();
+		self.fieldIn(session.host);
+	}
+
+	/// Does what the person has chosen in the menu of `field`, if it still has the keys. `Moved` stands for selecting all.
+	private void choose(DrawnField field, EditResult action) {
+		UISession? session = self.session;
+		if (session == null || !session.tree.isValid(field.node)) {
+			return;
+		}
+		if (!session.host.setFocus(field.node) || self.fieldIn(session.host) !== field) {
+			return;
+		}
+		if (action == EditResult.Moved) {
+			field.edit.selectAll();
+		}
+		self.finishEdit(session, field, action);
+	}
+}

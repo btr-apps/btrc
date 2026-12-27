@@ -23,8 +23,7 @@ import Library.UI.Input.Keymap;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
 import Library.UI.Services.{FallbackServices, Menu, UIServices};
-import Library.UI.Theme;
-import Library.UI.ThemeCatalog;
+import Library.UI.{Person, Theme, ThemeCatalog};
 import Library.UI.Tree.{ControlHost, Session, ViewTree};
 import Library.UI.View.{UI, View, Window};
 """
@@ -189,8 +188,7 @@ class Told implements IUIBackend {
 	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
 	public FormLook formLook { get => desktopFormLook(); }
 	public ViewLook viewLook { get => ViewLook(); }
-	public bool reducesMotion { get => false; }
-	public bool hasHighContrast { get => false; }
+	public Person person { get => Person(); }
 	public void useTheme(Theme? _theme) {}
 	public void resizeSurface(f64 _width, f64 _height) {}
 	public void setBackingScale(f64 _scale) {}
@@ -252,7 +250,6 @@ void main() {
 	} finally { session.close(); }
 }
 """
-
 WINDOWS = WINDOWS.replace("TOLD", RENEWED[RENEWED.index("class Told"):RENEWED.index("void main()")])
 
 # A phone that can have more windows only while it's unfolded.

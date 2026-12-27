@@ -1,0 +1,150 @@
+//! ThemeLook: one window with the controls that a theme draws, as pictures in the light and in the dark. Its arguments are the folder for the
+//! pictures and the names of the themes, and it says where each control is. At the top of a worktree:
+//!
+//!     PYTHONPATH=engine/python python3 -B -m btrc.cli run tests/theme_look -- <folder> SoMa
+//!
+//! The pictures are `<folder>/SoMa-light.png` and `SoMa-dark.png`. A new theme gets a line in `themeNamed`. A word before
+//! the names asks for something else:
+//!
+//! - `film`: the pictures of a film, in which a person uses some of the controls.
+//! - `pointer`: those of a film in which the pointer goes over the main button and presses it, in `SoMa-pointer-light-10000.png` and so on.
+//! - `words`: the same of a time that counts, a text that says what is going on, and a field that somebody types into.
+//! - `tabs`: the same of the parts of a window, with icons and without.
+//! - `work`: the same of a progress bar, first without a known end and then with one.
+//! - `hover`, `pressed` or `focus`: every control as it looks with the pointer over it, pressed, or reached with Tab, in `SoMa-focus-light.png`.
+//! - `typing`: every field as it looks while somebody types into it, with a caret or with a word that is selected.
+//! - `scripts`: texts in Chinese, Arabic and others, whose letters come from the system.
+//! - `layers`: two menus, a question and a list that lie over the window, in one picture.
+//! - `beside`: some controls, a menu and a question at four pixels a point, in `SoMa-beside-light.png`, to lay beside pictures of an original.
+//! - `contrast`: for a person who wants more contrast, in `SoMa-contrast.png`.
+//! - `large`: with texts one and a half times as large, in `SoMa-large-light.png`.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.{ControlCatalog, FrameBuffer, Person, ThemeCatalog};
+import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Layout.LayoutFrame;
+import Library.UI.Themes.{Cupertino, DesignDistrict, Dogpatch, DrawnTheme, MountainView, Redmond, SanJose, SoMa, TextSetter};
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View, Window};
+import ThemeLook.{Beside, Film, Layers, PointerFilm, Scripts, States};
+
+const f64 WIDTH = 640.0;
+const f64 HEIGHT = 760.0;
+const f64 SCALE = 2.0;
+
+Window controlsOf(Commands commands) {
+	Command save = commands.action("save", "Save", () => {});
+	Command cancel = commands.action("cancel", "Cancel", () => {});
+	Command off = commands.action("off", "Can't be used", () => {}, isEnabled = () => false);
+	Command remove = commands.action("remove", "Delete", () => {}, destructive = true);
+	State<string> name = State("Late Night");
+	State<string> nothing = State("");
+	State<bool> isOn = State(true);
+	State<bool> isOff = State(false);
+	State<f64> volume = State(0.5);
+	Choice order = Choice(commands, "order", "Order", ["Title", "Artist", "Year"]);
+	Choice view = Choice(commands, "view", "View", ["Songs", "Albums", "Artists"]);
+	View buttons = UI.row([UI.button(save).background(Ink.Accent), UI.button(cancel), UI.button(remove), UI.button(off)], gap = 8.0);
+	View fields = UI.row([UI.textField(name, "Name").grow(), UI.searchField(nothing, "Search songs").grow()], gap = 12.0);
+	View choices = UI.row([UI.picker(view, PickerStyle.Segments), UI.picker(order), UI.spacer()], gap = 12.0);
+	View form = UI.form([UI.section("Playback", [UI.toggle(isOn).labeled("Crossfade"), UI.toggle(isOff).labeled("Mono"), UI.slider(volume).labeled("Volume"), UI.textField(name, "Name").labeled("Playlist")])]);
+	return UI.window("Settings", WIDTH, HEIGHT).body(UI.column([
+		UI.label("Library").font(Font.LargeTitle), UI.label("Five scales, one after another.").color(Ink.TextSecondary), buttons, fields, choices,
+		UI.slider(volume), UI.progress(volume.value), form.grow(),
+	], gap = 16.0).pad(24.0));
+}
+
+/// Says where each node is that a person can see, so that another picture can have the same controls at the same places.
+void tellPlaces(UISession session) {
+	LayoutFrame frame = session.host.layout.frame;
+	for (i64 i = 0; i < frame.visibleNodeCount; i += 1) {
+		i64 slot = frame.topoSlotAt(i);
+		Handle<View> node = session.tree.handleAtSlot(slot);
+		if (!node.isNone) {
+			Rect at = frame.rectAtSlot(slot);
+			string title = session.tree.titleOf(node);
+			Console.print(f"place {session.tree.kindOf(node)} {at.x} {at.y} {at.width} {at.height} {title.isEmpty ? session.tree.textOf(node) : title}");
+		}
+	}
+}
+
+DrawnTheme themeNamed(string name) {
+	switch (name) {
+		case "Cupertino":
+			return Cupertino();
+		case "DesignDistrict":
+			return DesignDistrict();
+		case "Redmond":
+			return Redmond();
+		case "Dogpatch":
+			return Dogpatch();
+		case "SanJose":
+			return SanJose();
+		case "SoMa":
+			return SoMa();
+		case "MountainView":
+			return MountainView();
+		default:
+			throw InvalidArgumentError(f"there's no theme '{name}' in themeNamed of tests/theme_look");
+	}
+}
+
+/// Writes `<name>.png`, with every control in the state `state` unless that is empty, or the texts in other scripts for `scripts`.
+void picture(string folder, string theme, string name, ThemeMode mode, string state = "", Person person = Person()) {
+	Commands commands = Commands();
+	TextSetter letters = TextSetter();
+	DrawnBackend backend = DrawnBackend(themeNamed(theme), WIDTH, HEIGHT, SCALE, mode, person, letters = letters);
+	UISession session = UISession.withBackend(backend, WIDTH, HEIGHT, 120.0, backend, mode, SCALE, commands = commands);
+	try {
+		backend.attachSession(session);
+		(state == "scripts" ? scriptsOf(commands, WIDTH, HEIGHT) : controlsOf(commands)).mount(session.host);
+		session.sync();
+		waitForLetters(session, backend, letters);
+		Image image = pictureOfState(session, backend, isState(state) ? state : "", SCALE);
+		File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(image));
+		Console.print(f"{name}: {image.width} by {image.height}");
+		tellPlaces(session);
+	} finally {
+		session.close();
+	}
+}
+
+void main() {
+	Vector<string> words = Runtime.args();
+	if (words.length < 3) {
+		throw InvalidArgumentError("give a folder and the names of the themes");
+	}
+	string folder = words[1];
+	string way = words[2];
+	bool isFilm = way == "film" || way == "words" || way == "tabs" || way == "work";
+	bool isWay = isFilm || isState(way) || way == "pointer" || way == "layers" || way == "beside" || way == "scripts" || way == "contrast" || way == "large";
+	for theme in words.sliceFrom(isWay ? 3 : 2) {
+		if (way == "contrast") {
+			picture(folder, theme, f"{theme}-contrast", ThemeMode.HighContrast, person = Person(moreContrast = true));
+			continue;
+		}
+		for mode in [ThemeMode.Light, ThemeMode.Dark] {
+			string name = mode == ThemeMode.Dark ? "dark" : "light";
+			if (isFilm) {
+				film(folder, f"{theme}-{name}", themeNamed(theme), mode, way);
+			} else if (way == "pointer") {
+				pointerFilm(folder, f"{theme}-pointer-{name}", themeNamed(theme), mode);
+			} else if (way == "layers") {
+				layers(folder, f"{theme}-layers-{name}", themeNamed(theme), mode);
+			} else if (way == "beside") {
+				beside(folder, f"{theme}-beside-{name}", themeNamed(theme), mode);
+			} else {
+				picture(folder, theme, isWay ? f"{theme}-{way}-{name}" : f"{theme}-{name}", mode, isState(way) || way == "scripts" ? way : "", Person(textSize = way == "large" ? 1.5 : 1.0));
+			}
+		}
+		if (!isWay) {
+			picture(folder, theme, f"{theme}-contrast", ThemeMode.HighContrast, person = Person(moreContrast = true));
+		}
+	}
+}

@@ -1,0 +1,87 @@
+//! DrawnScreen: shows a window whose controls btrc draws, with the GPU, in the view that the system has for it.
+
+import Library.GPU.{Backend, CommandEncoder, Device, PipelineDesc};
+import Library.UI.Backends.DrawnWindow;
+import Library.UI.Drawn.{DrawnBackend, DrawnObjects};
+import Library.UI.Painter.{DrawList, GPUPainter, PaintTarget};
+
+/// What the GPU calls the surface of a system.
+GPUWindowKind gpuKindOf(DrawnSurfaceKind kind) {
+	switch (kind) {
+		case DrawnSurfaceKind.MetalLayer:
+			return GPUWindowKind.MetalLayer;
+		case DrawnSurfaceKind.Win32:
+			return GPUWindowKind.Win32;
+		case DrawnSurfaceKind.Wayland:
+			return GPUWindowKind.Wayland;
+		case DrawnSurfaceKind.Xlib:
+			return GPUWindowKind.Xlib;
+		case DrawnSurfaceKind.Android:
+			return GPUWindowKind.Android;
+	}
+}
+
+/// One window on the GPU. After the first frame, a frame makes no object.
+class DrawnScreen {
+	/// The GPU draws on what belongs to it, so it stays as long as this.
+	private const IUIDrawnView view;
+	private const GPUDevice device;
+	private const IGPUSwapchain chain;
+	private const GPUPainter painter;
+	/// The small lit things in the window.
+	const DrawnObjects objects;
+	/// The window, and whether it has closed.
+	@weak DrawnBackend? window = null;
+	bool isEnded = false;
+	/// Records one frame. It's made for the first one and kept.
+	private Function<void(GPUCommandEncoder, SwapchainFrame)>? record = null;
+	/// Whether the last frame had all changes of the list.
+	private bool isWhole = false;
+
+	private DrawnScreen(IUIDrawnView view, GPUDevice device, @closes IGPUSwapchain chain, @closes GPUPainter painter, DrawnObjects objects) {
+		self.view = view;
+		self.device = device;
+		self.chain = chain;
+		self.painter = painter;
+		self.objects = objects;
+	}
+
+	/// Shows `list` in `view`, which is `width` by `height` pixels large.
+	static DrawnScreen open(IUIDrawnView view, GPUDevice device, DrawList list, i32 width, i32 height) {
+		DrawnSurface surface = view.surface;
+		DrawnObjects objects = DrawnObjects(device, list.pictures);
+		IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(width, height, framebufferOnly = true, label = "window"), GPUWindow(gpuKindOf(surface.kind), surface.address, surface.display));
+		GPUPainter? painter = null;
+		try {
+			painter = GPUPainter(device, list);
+		} catch (IError error) {
+			chain.close();
+			throw error;
+		}
+		return DrawnScreen(view, device, chain, painter, objects);
+	}
+
+	/// Shows the list as it is now, `width` by `height` pixels large. False if the GPU still works on all earlier frames or couldn't take every
+	/// change, and then the window needs another frame. With `isResized` the window has just got this size, and a person sees both together.
+	bool draw(i32 width, i32 height, bool isResized) {
+		self.chain.showWithWindow(isResized || self.view.isResizing);
+		if (self.chain.width != width || self.chain.height != height) {
+			self.chain.resize(width, height);
+		}
+		Function<void(GPUCommandEncoder, SwapchainFrame)> record = self.record || (encoder, frame) => {
+			DrawnScreen? screen = @weak(self);
+			if (screen != null) {
+				screen.objects.draw(encoder, screen.painter.pictures);
+				screen.isWhole = screen.painter.draw(encoder, PaintTarget.ofFrame(frame));
+			}
+		};
+		self.record = record;
+		self.isWhole = false;
+		return self.device.queue.drawFrame(self.chain, record) != null && self.isWhole;
+	}
+
+	~DrawnScreen() {
+		self.chain.close();
+		self.painter.close();
+	}
+}

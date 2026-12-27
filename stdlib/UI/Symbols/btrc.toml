@@ -1,0 +1,5 @@
+# The drawings that themes have for the icons of `IconCatalog`. `SymbolSet` is what each set is, and `OwnSymbols` the one that is drawn here. The
+# sets of others are packages below this one, each with its licence, so an app has only the one of its theme.
+[package]
+name = "Library.UI.Symbols"
+stdlib = ["Library.Core", "Library.Fonts", "Library.UI"]

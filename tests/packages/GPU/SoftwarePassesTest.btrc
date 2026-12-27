@@ -1,0 +1,450 @@
+//! The software device: its compute passes, its rasterizer with every kind of target, and its swapchain.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareRaster;
+import Library.Geometry.Rect;
+import Library.Testing.Expect;
+
+bool isAcquired(IGPUSwapchain chain, SwapchainFrame frame) {
+	try {
+		chain.requireAcquired(frame);
+		return true;
+	} catch (StateError err) {
+		return false;
+	}
+}
+
+void pushV(MemoryRange<u8> dst, i64 idx, f32 x, f32 y, f32 z, f32 r, f32 g, f32 b, f32 a, f32 u, f32 v) {
+	i64 o = idx * 36;
+	Bytes.writeF32LE(dst, o + 0, x);
+	Bytes.writeF32LE(dst, o + 4, y);
+	Bytes.writeF32LE(dst, o + 8, z);
+	Bytes.writeF32LE(dst, o + 12, r);
+	Bytes.writeF32LE(dst, o + 16, g);
+	Bytes.writeF32LE(dst, o + 20, b);
+	Bytes.writeF32LE(dst, o + 24, a);
+	Bytes.writeF32LE(dst, o + 28, u);
+	Bytes.writeF32LE(dst, o + 32, v);
+}
+
+/// An encoder and its command buffer are used twice. The second time asks for more invocations than an index can count.
+@test void theSoftwareDeviceComputesAndRefusesTooManyGroups() {
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		// SoftwareCompute + overflow guard.
+		sw.registerComputeShader("mixKernel", (SoftwareComputeContext ctx) => {
+			i32 x = ctx.globalIdX;
+			i32 y = ctx.globalIdY;
+			i64 lin = i64(y * 8 + x);
+			f32 v = ctx.readBufferF32(0, lin * 4);
+			f32x4 px = ctx.loadTexel2D(0, x, y);
+			ctx.sharedFloatTile[i64(ctx.localIdY * 4 + ctx.localIdX)] = v;
+			ctx.writeBufferF32(1, lin * 4, v * 2.0 + px.x);
+			ctx.storeTexel2D(1, x, y, f32x4(Math.clamp01(v * 0.1), px.y, 0.5, 1.0));
+		});
+		GPUComputePipeline cp = dev.createComputePipeline(ShaderModule.fromSoftware("mixKernel", GPUShaderStage.Compute, 4, 4, 1), "mix");
+		try {
+			GPUBuffer inBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+			try {
+				GPUBuffer outBuf = dev.createBuffer(64 * 4, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+				try {
+					GPUTexture srcTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET);
+					try {
+						GPUTexture dstTex = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC);
+						try {
+							MemoryRange<u8> initF = MemoryRange.allocate<u8>(64 * 4);
+							for (i64 i = 0; i < 64; i += 1) {
+								Bytes.writeF32LE(initF, i * 4, f32(i) * 0.25);
+							}
+							inBuf.writeBytes(0, initF);
+							GPUCommandEncoder enc = dev.createCommandEncoder("compute");
+							enc.beginRenderPass(ColorAttachmentDesc(srcTex.id, clearColor = f64x4(1.0, 0.5, 0.0, 1.0)));
+							enc.endRenderPass();
+							enc.beginComputePass();
+							enc.setComputePipeline(cp.id);
+							enc.bindBuffer(0, inBuf.id);
+							enc.bindBuffer(1, outBuf.id);
+							enc.bindTexture(0, srcTex.id);
+							enc.bindTexture(1, dstTex.id);
+							enc.dispatch(2, 2, 1);
+							enc.endComputePass();
+							GPUCommandBuffer reusable = GPUCommandBuffer.empty("reuse");
+							enc.finishInto(reusable);
+							dev.queue.submit(reusable);
+							// Reuse encoder via reset() + finishInto() and test dispatch overflow rejection!
+							enc.reset("overflow");
+							enc.beginComputePass();
+							enc.setComputePipeline(cp.id);
+							enc.dispatch(I32_MAX, 1, 1);
+							enc.endComputePass();
+							enc.finishInto(reusable);
+							bool ovfCaught = false;
+							try {
+								dev.queue.submit(reusable);
+							} catch (InvalidArgumentError e) {
+								ovfCaught = true;
+							}
+							MemoryRange<u8> resBuf = outBuf.readBytes(0, 64 * 4);
+							MemoryRange<u8> resTex = dstTex.readMipBytes(0, 0);
+							bool compOk = ovfCaught && Math.abs(f64(Bytes.readF32LE(resBuf, 0) - 1.0)) < 1e-4 && Math.abs(f64(Bytes.readF32LE(resBuf, 20 * 4) - 11.0)) < 1e-4 && Math.abs(f64(Bytes.readF32LE(resBuf, 63 * 4) - 32.5)) < 1e-4 && resTex[0] == 0 && resTex[1] == 128 && resTex[2] == 128 && resTex[3] == 255;
+							Expect.isTrue(compOk, f"refused {ovfCaught}, {Bytes.readF32LE(resBuf, 0)} {Bytes.readF32LE(resBuf, 20 * 4)} {Bytes.readF32LE(resBuf, 63 * 4)}, pixel {resTex[0]} {resTex[1]} {resTex[2]} {resTex[3]}");
+						} finally {
+							dstTex.close();
+						}
+					} finally {
+						srcTex.close();
+					}
+				} finally {
+					outBuf.close();
+				}
+			} finally {
+				inBuf.close();
+			}
+		} finally {
+			cp.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+/// Points that are no number, infinite or behind the camera draw nothing, and the rest is drawn exactly, in targets of six formats.
+@test void theSoftwareRasterizerDropsWhatHasNoPlaceOnTheTarget() {
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		// SoftwareRasterizer core + integer/16-bit formats + primitive restart + NaN/Inf/w<=0/huge-coord safety.
+		sw.registerVertexShader("mainVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			f32x4 pos = inp.attribute(0);
+			f32x4 col = inp.attribute(1);
+			f32x4 uv = inp.attribute(2);
+			f32x4 ioff = inp.attribute(3);
+			out.position = f32x4(pos.x + ioff.x, pos.y + ioff.y, pos.z, 1.0);
+			out.setVarying(0, col);
+			out.setVarying(1, col);
+			out.setVarying(2, uv);
+		});
+		sw.registerVertexShader("hazardVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+			if (inp.vertexId == 0) {
+				out.position = f32x4(f32(Math.nan()), 0.0, 0.5, 1.0);
+			} else if (inp.vertexId == 1) {
+				out.position = f32x4(1e30, -1e30, 0.5, 1.0);
+			} else if (inp.vertexId == 2) {
+				out.position = f32x4(0.0, 0.0, 0.5, -0.5);
+			} else if (inp.vertexId == 3) {
+				out.position = f32x4(-0.9, 0.9, 0.5, 1.0);
+			} else if (inp.vertexId == 4) {
+				out.position = f32x4(-0.9, 0.1, 0.5, 1.0);
+			} else if (inp.vertexId == 5) {
+				out.position = f32x4(-0.1, 0.9, 0.5, 1.0);
+			} else if (inp.vertexId == 6) {
+				out.position = f32x4(0.1, -0.1, 0.5, 1.0);
+			} else if (inp.vertexId == 7) {
+				out.position = f32x4(0.1, -0.9, 0.5, 1.0);
+			} else {
+				out.position = f32x4(0.9, -0.1, 0.5, 1.0);
+			}
+			out.setVarying(0, f32x4(1.0, 0.0, 0.0, 1.0));
+		});
+		sw.registerPixelShader("texturedFrag", (SoftwareFragmentInput inp) => {
+			f32x4 col = inp.varying(0);
+			f32x4 uv = inp.varying(2);
+			f32x4 t = inp.sampleTexture2D(0, 0, uv.x, uv.y);
+			inp.emit(f32x4(col.x * t.x, col.y * t.y, col.z * t.z, col.w));
+		});
+		sw.registerPixelShader("flatDiscardFrag", (SoftwareFragmentInput inp) => {
+			if (inp.fragCoord.x < 8.0) {
+				inp.discard();
+				return;
+			}
+			inp.emit(inp.varying(1));
+		});
+		sw.registerPixelShader("solidRed", (SoftwareFragmentInput inp) => {
+			inp.emit(inp.varying(0));
+		});
+		sw.registerPixelShader("uintEmit", (SoftwareFragmentInput inp) => {
+			inp.emit(f32x4(123456.0, 0.0, 0.0, 1.0));
+		});
+
+		Vector<VertexBufferLayoutDesc> layouts = [VertexBufferLayoutDesc(0, 36), VertexBufferLayoutDesc(1, 8, VertexStepMode.PerInstance)];
+		Vector<VertexAttributeDesc> attrs = [VertexAttributeDesc(0, 0, 0, VertexFormat.Float3), VertexAttributeDesc(1, 0, 12, VertexFormat.Float4), VertexAttributeDesc(2, 0, 28, VertexFormat.Float2), VertexAttributeDesc(3, 1, 0, VertexFormat.Float2)];
+		GPURenderPipeline quadPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("texturedFrag", GPUShaderStage.Pixel), depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, cullMode = GPUCullMode.Back, label = "quad"));
+		try {
+			GPURenderPipeline flatPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GPUShaderStage.Vertex, flatVaryingMask = 2), ShaderModule.fromSoftware("flatDiscardFrag", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(blendEnabled = true)], depthStencil = DepthStencilState(GPUFormat.D32Float, depthWrite = true), vertexLayouts = layouts, vertexAttributes = attrs, label = "flat"));
+			try {
+				GPURenderPipeline hdrPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("mainVert", GPUShaderStage.Vertex, flatVaryingMask = 2), ShaderModule.fromSoftware("flatDiscardFrag", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.RGBA16Float, blendEnabled = true, srcColorBlend = GPUBlendFactor.One, dstColorBlend = GPUBlendFactor.One, dstAlphaBlend = GPUBlendFactor.One)], vertexLayouts = layouts, vertexAttributes = attrs, label = "hdr"));
+				try {
+					GPURenderPipeline stripPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("solidRed", GPUShaderStage.Pixel), topology = GPUTopology.TriangleStrip, label = "strip"));
+					try {
+						GPURenderPipeline linePipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("solidRed", GPUShaderStage.Pixel), topology = GPUTopology.LineStrip, label = "line"));
+						try {
+							GPURenderPipeline uintPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("hazardVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("uintEmit", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.R32Uint)], label = "uint"));
+							try {
+								GPUTexture colorTex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+								try {
+									GPUTexture depthTex = dev.createTexture(16, 16, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+									try {
+										GPUTexture hdrTex = dev.createTexture(16, 16, GPUFormat.RGBA16Float, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+										try {
+											GPUTexture stripTex = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+											try {
+												GPUTexture uintTex = dev.createTexture(8, 8, GPUFormat.R32Uint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+												try {
+													GPUTexture r16Tex = dev.createTexture(4, 4, GPUFormat.R16Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+													try {
+														GPUTexture s32Tex = dev.createTexture(4, 4, GPUFormat.R32Sint, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+														try {
+															GPUTexture checker = dev.createTexture(2, 2, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+															try {
+																GPUSampler samp = dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest));
+																try {
+																	GPUBuffer texUp = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC);
+																	try {
+																		GPUBuffer vb = dev.createBuffer(12 * 36, BUFFER_USAGE_VERTEX);
+																		try {
+																			GPUBuffer instVb = dev.createBuffer(16, BUFFER_USAGE_VERTEX);
+																			try {
+																				GPUBuffer ib16 = dev.createBuffer(28, BUFFER_USAGE_INDEX);
+																				try {
+																					GPUBuffer ib32 = dev.createBuffer(24, BUFFER_USAGE_INDEX);
+																					try {
+																						MemoryRange<u8> tpx = MemoryRange.allocate<u8>(16);
+																						tpx[0] = 255;
+																						tpx[1] = 255;
+																						tpx[2] = 255;
+																						tpx[3] = 255;
+																						tpx[4] = 255;
+																						tpx[7] = 255;
+																						tpx[9] = 255;
+																						tpx[11] = 255;
+																						tpx[14] = 255;
+																						tpx[15] = 255;
+																						texUp.writeBytes(0, tpx);
+																						MemoryRange<u8> vData = MemoryRange.allocate<u8>(12 * 36);
+																						pushV(vData, 0, -1.0, 1.0, 0.6, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0);
+																						pushV(vData, 1, -1.0, -1.0, 0.6, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0);
+																						pushV(vData, 2, 1.0, -1.0, 0.6, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+																						pushV(vData, 3, 1.0, 1.0, 0.6, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0);
+																						pushV(vData, 4, -1.0, 1.0, 0.2, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0);
+																						pushV(vData, 5, -1.0, -1.0, 0.2, 0.0, 1.0, 0.0, 0.5, 0.0, 1.0);
+																						pushV(vData, 6, 2.0, 0.0, 0.2, 1.0, 1.0, 0.0, 0.5, 1.0, 0.5);
+																						pushV(vData, 7, -0.5, 0.5, 0.1, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0);
+																						pushV(vData, 8, 0.5, 0.5, 0.1, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0);
+																						pushV(vData, 9, 0.0, -0.5, 0.1, 1.0, 0.0, 1.0, 1.0, 0.5, 1.0);
+																						vb.writeBytes(0, vData);
+																						MemoryRange<u8> idx16 = MemoryRange.allocate<u8>(28);
+																						Bytes.writeU16LE(idx16, 0, 0);
+																						Bytes.writeU16LE(idx16, 2, 1);
+																						Bytes.writeU16LE(idx16, 4, 2);
+																						Bytes.writeU16LE(idx16, 6, 0);
+																						Bytes.writeU16LE(idx16, 8, 2);
+																						Bytes.writeU16LE(idx16, 10, 3);
+																						// Strip with primitive restart 0xFFFF separating TL tri (3,4,5) and BR tri (6,7,8): center (8,8) MUST stay black!
+																						Bytes.writeU16LE(idx16, 12, 3);
+																						Bytes.writeU16LE(idx16, 14, 4);
+																						Bytes.writeU16LE(idx16, 16, 5);
+																						Bytes.writeU16LE(idx16, 18, 0xFFFF);
+																						Bytes.writeU16LE(idx16, 20, 6);
+																						Bytes.writeU16LE(idx16, 22, 7);
+																						Bytes.writeU16LE(idx16, 24, 8);
+																						ib16.writeBytes(0, idx16);
+																						MemoryRange<u8> idx32 = MemoryRange.allocate<u8>(24);
+																						Bytes.writeU32LE(idx32, 0, 0);
+																						Bytes.writeU32LE(idx32, 4, 1);
+																						Bytes.writeU32LE(idx32, 8, 2);
+																						Bytes.writeU32LE(idx32, 12, 7);
+																						Bytes.writeU32LE(idx32, 16, 8);
+																						Bytes.writeU32LE(idx32, 20, 9);
+																						ib32.writeBytes(0, idx32);
+
+																						GPUCommandEncoder enc = dev.createCommandEncoder("raster");
+																						enc.copyBufferToTexture(BufferRows(texUp.id, 0, 8), TextureRegion(checker.id, 0, 0, 2, 2));
+																						enc.beginRenderPass(ColorAttachmentDesc(colorTex.id), DepthStencilAttachmentDesc(depthTex.id));
+																						enc.setRenderPipeline(quadPipe.id);
+																						enc.setVertexBuffer(0, vb.id, 0);
+																						enc.setVertexBuffer(1, instVb.id, 0);
+																						enc.bindTexture(0, checker.id);
+																						enc.bindSampler(0, samp.id);
+																						enc.setIndexBuffer(ib16.id, GPUIndexFormat.U16);
+																						enc.drawIndexed(6);
+																						enc.setIndexBuffer(ib32.id);
+																						enc.drawIndexed(3, 1, 3);
+																						enc.setRenderPipeline(flatPipe.id);
+																						enc.setScissor(Rect(0.0, 0.0, 16.0, 12.0));
+																						enc.drawIndexed(3, 1, 0, 4);
+																						enc.endRenderPass();
+																						enc.beginRenderPass(ColorAttachmentDesc(hdrTex.id, clearColor = f64x4(0.0, 0.0, 0.25, 1.0)));
+																						enc.setRenderPipeline(hdrPipe.id);
+																						enc.setVertexBuffer(0, vb.id, 0);
+																						enc.setVertexBuffer(1, instVb.id, 0);
+																						enc.draw(3, 2, 4);
+																						enc.endRenderPass();
+																						// Hazard + primitive restart strip + line strip!
+																						enc.beginRenderPass(ColorAttachmentDesc(stripTex.id));
+																						enc.setRenderPipeline(stripPipe.id);
+																						enc.draw(3, 1, 0); // NaN, 1e30, w=-0.5 -> must safely drop!
+																						enc.setIndexBuffer(ib16.id, GPUIndexFormat.U16, 12);
+																						enc.drawIndexed(7);
+																						enc.setRenderPipeline(linePipe.id);
+																						enc.draw(3, 1, 0); // NaN/Inf/w<=0 line -> must safely drop!
+																						enc.endRenderPass();
+																						// Exact R32Uint + R16Unorm + R32Sint clear/draw!
+																						enc.beginRenderPass(ColorAttachmentDesc(uintTex.id, clearColor = f64x4(777.0, 0.0, 0.0, 1.0)));
+																						enc.setRenderPipeline(uintPipe.id);
+																						enc.draw(3, 1, 3);
+																						enc.endRenderPass();
+																						enc.beginRenderPass(ColorAttachmentDesc(r16Tex.id, clearColor = f64x4(0.5, 0.0, 0.0, 1.0)));
+																						enc.endRenderPass();
+																						enc.beginRenderPass(ColorAttachmentDesc(s32Tex.id, clearColor = f64x4(-42.0, 0.0, 0.0, 1.0)));
+																						enc.endRenderPass();
+																						dev.queue.submit(enc.finish());
+
+																						MemoryRange<u8> cB = colorTex.readMipBytes();
+																						MemoryRange<u8> dB = depthTex.readMipBytes();
+																						MemoryRange<u8> hB = hdrTex.readMipBytes();
+																						MemoryRange<u8> stB = stripTex.readMipBytes();
+																						MemoryRange<u8> uB = uintTex.readMipBytes();
+																						MemoryRange<u8> r16B = r16Tex.readMipBytes();
+																						MemoryRange<u8> s32B = s32Tex.readMipBytes();
+																						i64 cP = colorTex.mipRowPitch(0);
+																						i64 dP = depthTex.mipRowPitch(0);
+																						i64 hP = hdrTex.mipRowPitch(0);
+																						i64 stP = stripTex.mipRowPitch(0);
+																						i64 oTL = 2 * cP + 8;
+																						i64 oBl = 6 * cP + 40;
+																						i64 oSc = 14 * cP + 40;
+																						f32 hdrB = Bits.f16BitsToF32(Bytes.readU16LE(hB, 6 * hP + 84));
+																						u32 uCleared = Bytes.readU32LE(uB, 7 * uintTex.mipRowPitch(0) + 7 * 4);
+																						u32 uDrawn = Bytes.readU32LE(uB, 1 * uintTex.mipRowPitch(0) + 1 * 4);
+																						u16 r16v = Bytes.readU16LE(r16B, 0);
+																						i32 s32v = Bytes.readI32LE(s32B, 0);
+																						bool rasterOk = cB[oTL] == 255 && cB[oTL + 1] == 255 && cB[oTL + 2] == 255 && Math.abs(f64(Bytes.readF32LE(dB, 2 * dP + 8) - 0.6)) < 1e-3 && cB[oBl] >= 127 && cB[oBl] <= 128 && cB[oBl + 1] == 0 && cB[oBl + 2] >= 127 && cB[oBl + 2] <= 128 && Math.abs(f64(Bytes.readF32LE(dB, 6 * dP + 40) - 0.2)) < 1e-3 && cB[oSc] == 0 && cB[oSc + 1] == 0 && cB[oSc + 2] == 255 && Math.abs(f64(hdrB - 2.25)) < 1e-2 && stB[2 * stP + 2 * 4] == 255 && stB[11 * stP + 11 * 4] == 255 && stB[8 * stP + 8 * 4] == 0 && uCleared == 777 && uDrawn == 123456 && r16v >= 32767 && r16v <= 32768 && s32v == -42;
+																						Expect.isTrue(rasterOk, f"{cB[oTL]} {cB[oBl]} {cB[oBl + 2]} {cB[oSc + 2]}, {hdrB}, {stB[2 * stP + 2 * 4]} {stB[8 * stP + 8 * 4]}, {uCleared} {uDrawn} {r16v} {s32v}");
+																					} finally {
+																						ib32.close();
+																					}
+																				} finally {
+																					ib16.close();
+																				}
+																			} finally {
+																				instVb.close();
+																			}
+																		} finally {
+																			vb.close();
+																		}
+																	} finally {
+																		texUp.close();
+																	}
+																} finally {
+																	samp.close();
+																}
+															} finally {
+																checker.close();
+															}
+														} finally {
+															s32Tex.close();
+														}
+													} finally {
+														r16Tex.close();
+													}
+												} finally {
+													uintTex.close();
+												}
+											} finally {
+												stripTex.close();
+											}
+										} finally {
+											hdrTex.close();
+										}
+									} finally {
+										depthTex.close();
+									}
+								} finally {
+									colorTex.close();
+								}
+							} finally {
+								uintPipe.close();
+							}
+						} finally {
+							linePipe.close();
+						}
+					} finally {
+						stripPipe.close();
+					}
+				} finally {
+					hdrPipe.close();
+				}
+			} finally {
+				flatPipe.close();
+			}
+		} finally {
+			quadPipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+/// A wrong fence, a wrong time and a wrong size change nothing.
+@test void aSoftwareSwapchainKeepsItsFrameWhenItRefuses() {
+	SoftwareBackend sw = SoftwareBackend();
+	GPUDevice dev = GPUDevice.create(sw, GPULimits());
+	try {
+		// SoftwareSwapchain acquire -> invalid present rollback -> failed resize rollback -> submitAndPresent -> resize!
+		IGPUSwapchain sc = dev.createSwapchain(SwapchainDesc(16, 16));
+		try {
+			SwapchainFrame? f1 = sc.acquireNextDrawable(0, 1000000);
+			bool scOk = false;
+			if (f1 != null && f1.width == 16 && f1.height == 16 && !f1.textureId.isNone) {
+				bool badFenceKept = false;
+				try {
+					sc.present(f1, 0, 2000000);
+				} catch (InvalidArgumentError e) {
+					badFenceKept = isAcquired(sc, f1);
+				}
+				bool badTimeKept = false;
+				try {
+					sc.present(f1, 1, -5);
+				} catch (InvalidArgumentError e) {
+					badTimeKept = isAcquired(sc, f1);
+				}
+				GPUCommandEncoder sEnc = dev.createCommandEncoder("sc-frame");
+				sEnc.beginRenderPass(ColorAttachmentDesc(f1.textureId, clearColor = f64x4(0.25, 0.5, 0.75, 1.0)));
+				sEnc.endRenderPass();
+				i64 tk = dev.queue.submitAndPresent(sEnc.finish(), sc, f1, 5000000);
+				bool badResizeKept = false;
+				try {
+					sc.resize(999999, 999999);
+				} catch (InvalidArgumentError e) {
+					badResizeKept = sc.width == 16 && sc.height == 16;
+				}
+				sc.resize(32, 24);
+				SwapchainFrame? f2 = sc.acquireNextDrawable(tk, 10000000);
+				if (f2 != null && f2.width == 32 && f2.height == 24) {
+					GPUCommandEncoder clearing = dev.createCommandEncoder();
+					clearing.beginRenderPass(ColorAttachmentDesc(f2.textureId));
+					clearing.endRenderPass();
+					sc.present(f2, dev.queue.submit(clearing.finish()), 14000000);
+					scOk = badFenceKept && badTimeKept && badResizeKept && sc.width == 32 && sc.height == 24;
+				}
+			}
+			Expect.isTrue(scOk, f"{sc.width} x {sc.height}");
+		} finally {
+			sc.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

@@ -1,0 +1,198 @@
+//! NodeLetters: the letters and the icons of one control in their places, for the painter.
+
+import Library.Fonts.{FontFace, GlyphOutline};
+import Library.Geometry.Rect;
+import Library.Image.Color;
+import Library.UI.Drawn.{ControlTexts, DrawnObjects, MovingWords};
+import Library.Core.MemoryRange;
+import Library.UI.Painter.{DrawList, Instance, PictureTexture, WiderLetters};
+import Library.UI.Themes.{Glyph, TextSetter, TextStyle};
+
+/// How far from its place a letter may be drawn, in pixels, before all of them are written again.
+const f64 LETTER_DRIFT = 1.0 / 256.0;
+
+/// An icon in its place in the part `at`, and its picture if it's an object.
+struct PlacedSign {
+	const IGlyphShapes shapes;
+	const Glyph glyph;
+	const f64 x;
+	const f64 y;
+	const i64 at;
+	const ObjectSpot? spot;
+}
+
+/// The place nearest to `at`, counted from `corner` in the window, that is at the edge of a pixel.
+f64 onPixel(f64 corner, f64 at, f64 scale) {
+	return Math.round((corner + at) * scale) / scale - corner;
+}
+
+/// The texts and the icons of one node. A node keeps one and fills it again when something changes, which asks for no memory unless a text is
+/// longer than all before.
+///
+/// Which picture of a letter fits depends on where in a pixel it begins. So the letters are written again when their part has moved by
+/// a part of a pixel, and stay as they are when a list has scrolled by whole ones.
+class NodeLetters {
+	private const Vector<PlacedText> texts = [];
+	/// The part that each text is on, counted from the first of its node.
+	private const Vector<i64> parts = [];
+	/// Whether its letters are wider in brighter colors, and the step that they were written with.
+	private const Vector<bool> areWider = [];
+	private const Vector<u8> steps = [];
+	private i64 count = 0;
+	private const Vector<PlacedSign> signs = [];
+	/// Which of the letters cross over, or null if all are at rest.
+	private WordChange? change = null;
+	/// Of a label: its text, how it was set, its color, how far to the right it began, and since when it has had this text, in seconds.
+	private string words = "";
+	private TextStyle? style = null;
+	private Color color = Color.black;
+	private f64 offset = 0.0;
+	private f64 changedAt = 0.0;
+	/// Where in a pixel the node was when they were written, how many pixels a point had, and which places in the texture counted.
+	private f64 left = 0.0;
+	private f64 top = 0.0;
+	/// How far to the right of their places they were, in points.
+	private f64 lead = 0.0;
+	private f64 scale = 0.0;
+	private i64 generation = -1;
+
+	NodeLetters() {}
+
+	/// How many instances they need at most. A letter without anything to draw needs none.
+	i64 room {
+		get {
+			WordChange? change = self.change;
+			i64 room = self.signs.length + (change == null ? 0 : change.leavingCount);
+			for (i64 i = 0; i < self.count; i += 1) {
+				room += self.texts[i].glyphs.length;
+			}
+			return room;
+		}
+	}
+
+	/// Forgets what is there.
+	void clear() {
+		self.count = 0;
+		self.signs.clear();
+		self.change = null;
+		self.generation = -1;
+	}
+
+	/// Whether the label shows letters in `style`, so that they can cross over to others.
+	bool isSetIn(TextStyle style) {
+		TextStyle? last = self.style;
+		return self.count == 1 && self.texts[0].face != null && last != null && last.isSameAs(style);
+	}
+
+	/// Whether they can cross over to those of `now`, after `seconds` on the clock of the window: it's another text in the same style, and the
+	/// last one has been there long enough to be read.
+	bool canChange(ControlText now, f64 seconds) {
+		return self.isSetIn(now.style) && self.words != now.text && seconds - self.changedAt >= UNREAD_SECONDS;
+	}
+
+	/// Gives `change` the letters that are there, before others come.
+	void begin(WordChange change, i64 slot) {
+		change.begin(slot, self.texts[0], self.offset, self.color, self.steps[0]);
+	}
+
+	void keepFor(WordChange change) {
+		change.keep(self.texts[0], self.offset);
+	}
+
+	/// Remembers how the label shows `text`, which it has just been given, and which letters `change` lets come.
+	void remember(ControlText text, Color color, f64 offset, f64 seconds, WordChange? change) {
+		self.changedAt = self.words == text.text ? self.changedAt : seconds;
+		self.words = text.text;
+		self.style = text.style;
+		self.color = color;
+		self.offset = offset;
+		self.change = change;
+		change?.compare(self.texts[0], offset);
+	}
+
+	/// Adds `text`, which is on the part `at`, whose upper left corner is at `(x, y)` in the control. It has at most `lines` lines.
+	@ui void add(TextSetter setter, ControlText text, i64 at, f64 x, f64 y, i64 lines, bool isRightToLeft) {
+		if (self.count == self.texts.length) {
+			self.texts.push(PlacedText());
+			self.parts.push(0);
+			self.areWider.push(false);
+			self.steps.push(NOT_WIDER);
+		}
+		Rect area = text.area;
+		f64 high = lines == 1 ? text.style.line : setter.measure(text.style, text.text, area.width, lines).height;
+		Rect middle = Rect(area.x - x, area.y - y + (area.height - high) / 2.0, area.width, high);
+		setter.set(text.style, text.text, middle, text.align, lines, self.texts[self.count], isRightToLeft);
+		self.parts[self.count] = at;
+		self.areWider[self.count] = text.style.isWider;
+		self.count += 1;
+	}
+
+	/// Adds `sign`, whose part has its upper left corner at `(x, y)` in the control. With `spot` it's that picture, around the middle of its square.
+	void addSign(IGlyphShapes shapes, ControlSign sign, f64 x, f64 y, ObjectSpot? spot) {
+		self.signs.push(PlacedSign(shapes, sign.glyph, sign.area.x - x, sign.area.y - y + (sign.area.height - sign.glyph.size) / 2.0, sign.at, spot));
+	}
+
+	/// The step of `WiderLetters` for the text `at`, whose node has its first part at `part`. `widerOf` has it for each look.
+	private u8 stepOf(i64 at, DrawList rows, i64 part, const MemoryRange<u8> widerOf) {
+		return self.areWider[at] ? widerOf[i64(rows.partAt(part + self.parts[at]).look)] : NOT_WIDER;
+	}
+
+	/// Whether they have to be written for a node whose corner is at `(x, y)` in the window, `lead` points to the right of their places. The parts of
+	/// the node begin at `part`.
+	bool isOutdated(DrawList rows, i64 part, f64 x, f64 y, f64 lead, const MemoryRange<u8> widerOf) {
+		for (i64 at = 0; at < self.count; at += 1) {
+			if (self.steps[at] != self.stepOf(at, rows, part, widerOf)) {
+				return true;
+			}
+		}
+		f64 scale = f64(rows.pixelsPerPoint);
+		return self.lead != lead || self.generation != rows.glyphs.generation || self.scale != scale || Math.abs(x * scale - Math.floor(x * scale) - self.left) > LETTER_DRIFT
+			|| Math.abs(y * scale - Math.floor(y * scale) - self.top) > LETTER_DRIFT;
+	}
+
+	/// Writes them into `rows` from the instance `first` on, for a node at `(x, y)` in the window whose first part is `part`, and `lead` points to
+	/// the right of their places. The parts are in their places already. Returns how many it has written.
+	i64 write(DrawList rows, i64 first, i64 part, f64 x, f64 y, f64 lead, const MemoryRange<u8> widerOf) {
+		f64 scale = f64(rows.pixelsPerPoint);
+		self.scale = scale;
+		self.lead = lead;
+		self.left = x * scale - Math.floor(x * scale);
+		self.top = y * scale - Math.floor(y * scale);
+		self.generation = rows.glyphs.generation;
+		i64 next = first;
+		WordChange? change = self.change;
+		if (change != null) {
+			next = change.writeLeaving(rows, next, u32(part + self.parts[0] + 2));
+		}
+		for (i64 i = 0; i < self.count; i += 1) {
+			PlacedText text = self.texts[i];
+			FontFace? face = text.face;
+			u8 step = self.stepOf(i, rows, part, widerOf);
+			self.steps[i] = step;
+			if (face == null) {
+				continue;
+			}
+			u32 on = u32(part + self.parts[i]);
+			for (i64 at = 0; at < text.glyphs.length; at += 1) {
+				PlacedGlyph glyph = text.glyphs[at];
+				u32 to = change != null && change.isComing(at) ? on + 1 : on;
+				next += rows.setGlyph(next, to, glyph.shapes || face, i64(glyph.glyph), text.size, f64(glyph.x) + lead, f64(glyph.y), wider = step) ? 1 : 0;
+			}
+		}
+		for sign in self.signs {
+			ObjectSpot? spot = sign.spot;
+			if (spot != null) {
+				DrawnPart around = rows.partAt(part + sign.at);
+				DrawnGroup group = rows.groupAt(i64(around.group));
+				f64 side = sign.glyph.size;
+				f64 left = onPixel(f64(group.offset.x) + f64(around.place.x), sign.x + lead + (side - spot.width) / 2.0, scale);
+				f64 top = onPixel(f64(group.offset.y) + f64(around.place.y), sign.y + (side - spot.height) / 2.0, scale);
+				rows.setPicture(next, u32(part + sign.at), left, top, PictureSpot(i64(spot.layer), 0, 0, i64(Math.round(spot.width * scale)), i64(Math.round(spot.height * scale))));
+				next += 1;
+				continue;
+			}
+			next += rows.setGlyph(next, u32(part + sign.at), sign.shapes, i64(sign.glyph.icon), sign.glyph.size, sign.x + lead, sign.y, isIcon = true) ? 1 : 0;
+		}
+		return next - first;
+	}
+}

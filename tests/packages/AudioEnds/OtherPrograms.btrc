@@ -1,0 +1,31 @@
+//! What this program does when a test starts it again.
+
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.FLACCodec;
+import Library.Core.Bytes.Hex;
+
+/// The variable that says which of them it is.
+const string PROGRAM = "BTRC_TEST_PROGRAM";
+
+/// The marker and the block that every FLAC file begins with. This one promises 3000 blocks of 65,535 frames with eight channels, and
+/// each has 16 bits: 48000 << 44 | 7 << 41 | 15 << 36 | 3000 * 65535 are the last 8 bytes before the checksum, which is zero here.
+const string FLAC_HEAD = "664c6143800000220010ffff0000000000000bb80ef00bb7f44800000000000000000000000000000000";
+
+void runAs(string name) {
+	switch (name) {
+		case "a block of no frames":
+			SignalGraph graph = SignalGraph(48000.0);
+			graph.renderOffline(8, i64(3) - 3);
+		case "a broken FLAC file":
+			MemoryRange<u8> file = MemoryRange.allocate<u8>(100000);
+			file.copyFrom(Hex.decode(FLAC_HEAD));
+			try {
+				FLACCodec.decode(file);
+				Console.print("decoded");
+			} catch (FormatError e) {
+				Console.print("refused");
+			}
+		default:
+			throw InvalidArgumentError(f"there's no program '{name}'");
+	}
+}

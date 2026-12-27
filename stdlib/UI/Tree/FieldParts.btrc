@@ -84,8 +84,13 @@ public bool typeSecret(ControlHost host, Handle<View> node, const MemoryRange<u8
 	return true;
 }
 
-/// The same with a text in UTF-16, as most systems have one. Half of a surrogate pair becomes U+FFFD.
+/// The same with a text in UTF-16, as most systems have one.
 public bool typeSecretUnits(ControlHost host, Handle<View> node, const MemoryRange<u16> units) {
+	return typeSecret(host, node, secretFrom(units).bytes);
+}
+
+/// `units` in UTF-16 as a secret. The caller wipes them. Half of a surrogate pair becomes U+FFFD.
+public SecretText secretFrom(const MemoryRange<u16> units) {
 	// No unit needs more than three bytes.
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(3 * units.length);
 	i64 length = 0;
@@ -101,9 +106,18 @@ public bool typeSecretUnits(ControlHost host, Handle<View> node, const MemoryRan
 		encoded.wipe();
 		length += encoded.length;
 	}
-	bool isNew = typeSecret(host, node, bytes.sliceTo(length));
+	SecretText made = SecretText(bytes.sliceTo(length));
 	bytes.wipe();
-	return isNew;
+	return made;
+}
+
+/// How many characters `bytes` has in UTF-8: as many dots stand for a password.
+public i64 charactersIn(const MemoryRange<u8> bytes) {
+	i64 count = 0;
+	for (i64 at = 0; at < bytes.length; at += 1) {
+		count += (bytes[at] & 0xC0) == 0x80 ? 0 : 1;
+	}
+	return count;
 }
 
 /// `text` in UTF-16, for a system that takes it so. The caller wipes it.

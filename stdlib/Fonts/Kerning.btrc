@@ -1,0 +1,149 @@
+//! Kerning: how much closer or farther than usual two letters stand, such as an A and a V.
+
+import Library.Fonts.{FontPart, FontVariations, LayoutTable};
+
+/// The bits of a value that says how far something moves: the width is the third number in it, and the change of that the third after the four.
+const i64 WIDTH = 0x04;
+const i64 WIDTH_CHANGE = 0x40;
+const i64 CHANGES_WITH_AXES = 0x8000;
+/// More numbers than any font has for pairs of classes.
+const i64 MOST_VALUES = 4194304;
+
+/// Pairs of outlines, or of classes of outlines, and how far apart they are.
+class KerningPart {
+	/// For each outline its row, as the first of two letters, or `NOWHERE`.
+	MemoryRange<u16> rows;
+	/// For each outline its column, as the second of two. Only pairs of classes have columns.
+	MemoryRange<u16>? columns = null;
+	i64 width = 0;
+	/// Where each row starts in `seconds`, and those outlines in order. Only pairs of outlines have these.
+	const Vector<i64> starts = [];
+	const Vector<u16> seconds = [];
+	/// As part of the text's size, row by row.
+	const Vector<f32> values = [];
+
+	/// Reads `part` for a font with `count` outlines, one unit of which is `unit`, with what `changes` says for the axes.
+	KerningPart(FontPart part, i64 count, f32 unit, FontVariations? changes) {
+		i64 first = part.u16At(4);
+		i64 second = part.u16At(6);
+		i64 size = (bitsIn(first, 0xFF) + bitsIn(second, 0xFF)) * 2;
+		self.rows = placesIn(part.from(part.u16At(2)), count);
+		if (part.u16At(0) == 1) {
+			i64 sets = part.u16At(8);
+			part.require(10, sets, 2);
+			for (i64 i = 0; i < sets; i += 1) {
+				self.starts.push(self.seconds.length);
+				FontPart pairs = part.from(part.u16At(10 + i * 2));
+				i64 length = pairs.u16At(0);
+				pairs.require(2, length, 2 + size);
+				if (self.seconds.length + length > MOST_VALUES) {
+					throw FormatError("it has too many pairs of letters");
+				}
+				for (i64 j = 0; j < length; j += 1) {
+					i64 at = 2 + j * (2 + size);
+					self.seconds.push(u16(pairs.u16At(at)));
+					self.values.push(valueAt(pairs, at + 2, first, changes) * unit);
+				}
+			}
+			self.starts.push(self.seconds.length);
+			return;
+		}
+		if (part.u16At(0) != 2) {
+			throw FormatError("pairs of letters have an unknown form");
+		}
+		i64 height = part.u16At(12);
+		i64 width = part.u16At(14);
+		if (height * width > MOST_VALUES) {
+			throw FormatError("it has too many pairs of classes");
+		}
+		part.require(16, height * width, Math.max(1, size));
+		MemoryRange<u16> classes = classesIn(part.from(part.u16At(8)), count);
+		for (i64 glyph = 0; glyph < count; glyph += 1) {
+			if (self.rows[glyph] != NOWHERE) {
+				self.rows[glyph] = i64(classes[glyph]) < height ? classes[glyph] : NOWHERE;
+			}
+		}
+		self.values.reserve(height * width);
+		for (i64 i = 0; i < height * width; i += 1) {
+			self.values.push(valueAt(part, 16 + i * size, first, changes) * unit);
+		}
+		self.columns = classesIn(part.from(part.u16At(10)), count);
+		self.width = width;
+	}
+
+	/// How far the two are apart in addition to usual, or null if this part says nothing about them.
+	f32? between(i64 left, i64 right) {
+		u16 row = self.rows[left];
+		if (row == NOWHERE) {
+			return null;
+		}
+		MemoryRange<u16>? columns = self.columns;
+		if (columns != null) {
+			i64 column = i64(columns[right]);
+			return column < self.width ? self.values[i64(row) * self.width + column] : f32(0.0);
+		}
+		if (i64(row) + 1 >= self.starts.length) {
+			return null;
+		}
+		i64 low = self.starts[i64(row)];
+		i64 end = self.starts[i64(row) + 1];
+		i64 high = end;
+		while (low < high) {
+			i64 middle = (low + high) / 2;
+			if (i64(self.seconds[middle]) < right) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		return low < end && i64(self.seconds[low]) == right ? self.values[low] : null;
+	}
+}
+
+/// What the value at `at` adds to the width of the first letter. `form` says which numbers it has.
+f32 valueAt(FontPart part, i64 at, i64 form, FontVariations? changes) {
+	f32 value = (form & WIDTH) != 0 ? f32(part.i16At(at + bitsIn(form, WIDTH - 1) * 2)) : 0.0;
+	if (changes == null || (form & WIDTH_CHANGE) == 0) {
+		return value;
+	}
+	i64 changeAt = part.u16At(at + bitsIn(form, WIDTH_CHANGE - 1) * 2);
+	if (changeAt == 0 || part.u16At(changeAt + 4) != CHANGES_WITH_AXES) {
+		return value;
+	}
+	return value + changes.changeOf(part.u16At(changeAt), part.u16At(changeAt + 2));
+}
+
+/// All pairs of a font at one setting of its axes.
+class Kerning {
+	private const Vector<Vector<KerningPart>> lookups = [];
+
+	/// Reads `table`, a `GPOS`.
+	Kerning(FontPart? table, i64 count, f32 unit, FontVariations? changes) {
+		if (table == null) {
+			return;
+		}
+		for parts in partsFor(table, "kern", PAIRS, MOVED_BY_ANOTHER) {
+			Vector<KerningPart> read = [];
+			for part in parts {
+				read.push(KerningPart(part, count, unit, changes));
+			}
+			self.lookups.push(read);
+		}
+	}
+
+	/// How far `left` and `right` are apart in addition to usual, as part of the text's size. In each lookup the first part that knows the pair
+	/// counts.
+	f32 between(i64 left, i64 right) {
+		f32 sum = 0.0;
+		for parts in self.lookups {
+			for part in parts {
+				f32? value = part.between(left, right);
+				if (value != null) {
+					sum += value;
+					break;
+				}
+			}
+		}
+		return sum;
+	}
+}

@@ -1,0 +1,936 @@
+//! DrawnBackend: a window whose controls btrc draws itself, in a theme.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Time.Clock;
+import Library.GPU.Device;
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image};
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
+import Library.UI.Backends.{DrawnWindow, UIBackend};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnObjects, DrawnScreen, DrawnScreens, DrawnScroll, DrawnTexts, DrawnThumbs, DrawnTyping};
+import Library.UI.Input.{HeldKeys, Keymap, Pointer, TextSpan};
+import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
+import Library.UI.Painter.SoftwarePainter;
+import Library.UI.Services.Clipboard;
+import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part, TextSetter};
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.View;
+
+const f64 NANOS_IN_A_SECOND = 1.0e9;
+/// How long a window waits between two frames while nobody sees it yet, in seconds.
+const f64 HIDDEN_FRAME = 0.008;
+const string NO_WEB_VIEW = "WebView: a window whose theme draws the controls can't show a web page yet. Open the page in the browser, or give UI.run a Theme that isn't a DrawnTheme, which keeps the system's controls";
+
+/// The menu of a node, as the host has given it.
+struct NodeCommands {
+	const @ui Function<Vector<Command>(Point?)> shown;
+	const Commands commands;
+}
+
+/// The views of one window, drawn in the look of a `DrawnTheme` and the same on every system. It hears of the views as the backend of a
+/// system does, and what each control does with a press or a key is the library's.
+///
+/// ```btrc ignore
+/// DrawnBackend backend = DrawnBackend(SoMa(), 960.0, 640.0);
+/// UISession session = UISession.withBackend(backend, 960.0, 640.0, 120.0, backend, ThemeMode.Light, 2.0);
+/// ```
+///
+/// `UI.run` puts it into a window of the system, with `Theme.windowFor`: then the display asks for each frame, and what a person does comes through
+/// the session. A test does the same with `session.dispatchEvent` or with `pointerDown`, `pointerMove`, `pointerUp`, `menuAsked`, `keyDown` and
+/// `scroll`, and calls `advance` for each frame. A key that isn't for anything becomes a text, as the keyboard and the input methods of the system
+/// make it, and that goes to `typed`, or to `compose` as long as the input method isn't done.
+public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnContent, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
+	private DrawnTheme theme;
+	private ThemeMode mode;
+	private Appearance appearance;
+	private const DrawnControls controls;
+	private const DrawnTexts measurer;
+	private const TextSetter setter;
+	/// The backend of the system that this window is in, or null in a test. It knows the colors that a person has chosen for more contrast.
+	private const IUIBackend? system;
+	private const SoftwarePainter painter = SoftwarePainter();
+	/// Its view in a window of the system, and what draws it there. Both are null in a test. The screen belongs to the `DrawnScreens` of the app.
+	private IUIDrawnView? view = null;
+	@weak private DrawnScreen? screen = null;
+	@weak private DrawnScreens? screens = null;
+	/// Whether the window has the keys of the system.
+	private bool isActive = false;
+	/// Whether the window waits for its letters before a person sees it.
+	private bool isHidden = false;
+	/// When the last frame was seen, and whether something moved in it.
+	private i64 seenAt = 0;
+	private bool isMoving = false;
+	/// Whether the window has another size or scale since the last picture.
+	private bool isResized = false;
+	/// The window's own node, and the one that had the focus in the last frame.
+	private Handle<View> root = Handle();
+	private Handle<View> focusBefore = Handle();
+	@weak private UISession? session = null;
+	private f64 width;
+	private f64 height;
+	private f64 scale;
+	/// Where the pointer is in the window, or null when it's outside or a finger that is lifted.
+	private Point? pointer = null;
+	private bool isFinger = false;
+	/// Whether a view of the app has the press that goes on.
+	private bool hasPress = false;
+	/// The choice of a segmented control that a press began on, or -1.
+	private i64 pressedChoice = -1;
+	/// The view whose thumb the person holds, or none, where the press was, and how far the view had scrolled then.
+	private Handle<View> held = Handle();
+	private Point heldAt = Point(0.0, 0.0);
+	private f64 heldFrom = 0.0;
+	/// The menus of the nodes that have one, by their slots, and the one that is open.
+	private const Map<i64, NodeCommands> menus = {};
+	private DrawnMenu? menu = null;
+	/// Whether the press that opened the menu goes on, and whether the pointer has moved since. Letting go over a row chooses it then.
+	private bool isHeldOpen = false;
+	private bool hasMoved = false;
+	private const DrawnTyping typing;
+	/// Called when the window needs a frame.
+	public @noThrow @ui Function<void()>? onFrameAsked = null;
+
+	/// An app gives all its windows the same `letters`, since those keep the fonts. A window of a real system also names the backend of that
+	/// `system`: without it, a person who wants more contrast gets the theme's colors for that, and not their own.
+	public DrawnBackend(DrawnTheme theme, f64 width, f64 height, f64 scale = 2.0, ThemeMode mode = ThemeMode.Light, Person person = Person(), TextSetter? letters = null, IUIBackend? system = null) {
+		self.theme = theme;
+		self.mode = mode;
+		self.width = width;
+		self.height = height;
+		self.scale = scale;
+		self.system = system;
+		Appearance appearance = Appearance(theme, person, system);
+		self.appearance = appearance;
+		TextSetter setter = letters || TextSetter();
+		self.setter = setter;
+		DrawnControls controls = DrawnControls(appearance, setter);
+		self.controls = controls;
+		self.measurer = DrawnTexts(appearance, setter);
+		self.typing = DrawnTyping(controls);
+		self.typing.window = self;
+	}
+
+	/// Whether the window can be seen: all letters that it shows are there, or can't come. A host opens a window hidden, lays it out, and shows it
+	/// when this is true. If a person saw it before that, all of it would move when the letters come, because they are wider or narrower than
+	/// anybody can know without them. What needs another font later has the nearest weight in the meantime.
+	@ui public bool isReady { get => !self.setter.isWaiting; }
+
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => self.measurer; }
+	/// What the person has chosen in the system now.
+	public Person person {
+		get {
+			IUIBackend? system = self.system;
+			Person now = system != null ? system.person : self.appearance.person;
+			if (now != self.appearance.person) {
+				self.useAppearance(Appearance(self.theme, now, system));
+			}
+			return now;
+		}
+	}
+
+	/// Takes what the person has chosen in the system now.
+	public void usePerson(Person person) {
+		self.useAppearance(Appearance(self.theme, person, self.system));
+		self.session?.followPerson();
+	}
+
+	private void useAppearance(Appearance appearance) {
+		self.appearance = appearance;
+		self.controls.useAppearance(appearance);
+		self.measurer.appearance = appearance;
+	}
+
+	public Color colorOf(Ink ink) {
+		return self.theme.colorOf(ink, self.mode) || themeColor(self.mode, ink);
+	}
+
+	/// Another `DrawnTheme` takes the place of this one. A plain `Theme` can't draw a control, so it changes nothing here.
+	public void useTheme(Theme? theme) {
+		DrawnTheme? drawn = theme as DrawnTheme?;
+		if (drawn != null) {
+			// The frame of the window gets the color that is behind the content.
+			self.system?.useTheme(drawn);
+		}
+		if (drawn != null && drawn !== self.theme) {
+			self.theme = drawn;
+			self.useAppearance(Appearance(drawn, self.appearance.person, self.system));
+		}
+	}
+
+	/// What a theme is asked with for the rooms that belong to no control.
+	private Part anywhere(Place place) {
+		Part part = Part();
+		part.theme = self.theme;
+		part.mode = self.mode;
+		part.place = place;
+		part.isTouched = self.isFinger;
+		part.isRightToLeft = self.appearance.person.direction == Direction.RightToLeft;
+		return part;
+	}
+
+	public FormLook formLook {
+		get {
+			Room row = self.appearance.room(Piece.Row, self.anywhere(Place.Card));
+			Room card = self.appearance.room(Piece.Card, self.anywhere(Place.Window));
+			Room heading = self.appearance.room(Piece.Header, self.anywhere(Place.Card));
+			return FormLook(Insets.uniform(card.padding), row.height, Insets.symmetric(row.padding, 6.0), sectionGap = card.padding, headingFont = Font.Headline, headingGap = heading.gap, headingInset = heading.across, rowGap = row.between);
+		}
+	}
+
+	public ViewLook viewLook {
+		get {
+			Part part = self.anywhere(Place.List);
+			Room row = self.appearance.room(Piece.Row, part);
+			Room bar = self.appearance.room(Piece.Bar, part);
+			Room dialog = self.appearance.room(Piece.Dialog, part);
+			// The shade behind a dialog is a part of the theme, so the window needs no darkness of its own.
+			return ViewLook(padding = dialog.padding, toolbarInsets = Insets.symmetric(bar.padding, 8.0), rowHeight = row.height, rowMargin = row.padding, dimming = 0.0, answersAtEnd = self.theme.answersAtEnd, answersRoom = self.theme.answersRoom);
+		}
+	}
+
+	public void attachSession(UISession? session) {
+		self.session = session;
+		self.measurer.tree = null;
+		if (session != null) {
+			self.measurer.tree = session.tree;
+			TextSetter setter = self.setter;
+			session.host.bindings.add(() => {
+				if (setter.changed.value > 0) {
+					@weak(self)?.followFonts();
+				}
+			});
+		}
+		self.system?.attachSession(session);
+	}
+
+	/// Shows itself in `window` from now on, drawn by one of `screens`.
+	void useWindow(IUIDrawnWindow window, DrawnScreens screens) {
+		IUIDrawnView view = window.openDrawnView(self);
+		self.view = view;
+		try {
+			DrawnScreen screen = screens.open(self, view, self.controls.rows, self.pixelsWide, self.pixelsHigh);
+			self.controls.objects.use(screen.objects);
+			self.screen = screen;
+			self.screens = screens;
+		} catch (IError error) {
+			view.close();
+			self.view = null;
+			throw error;
+		}
+	}
+
+	/// Has `device`, such as `GPUDevice.createSoftware()`, draw the lit objects of the theme for `captureFrame`, as long as the caller keeps the
+	/// result. Without it a picture has their outlines.
+	public CopiedObjects copyObjects(GPUDevice device) {
+		CopiedObjects copied = CopiedObjects(device, self.controls.rows.pictures);
+		self.controls.objects.copyFrom(copied);
+		return copied;
+	}
+
+	public UISession? openSession {
+		get {
+			UISession? session = self.session;
+			return session == null || session.isClosed ? null : session;
+		}
+	}
+
+	private i32 pixelsWide { get => i32(Math.max(1.0, Math.round(self.width * self.scale))); }
+	private i32 pixelsHigh { get => i32(Math.max(1.0, Math.round(self.height * self.scale))); }
+
+	/// Sets all texts again, because a font has come that some of them need.
+	private void followFonts() {
+		self.controls.changeAll();
+		self.session?.measureAgain();
+	}
+
+	@noThrow public void askForFrame() {
+		@noThrow @ui Function<void()>? ask = self.onFrameAsked;
+		if (ask != null) {
+			ask();
+		}
+		if (self.isHidden) {
+			// The display has no signal for a window that nobody sees.
+			self.view?.wakeIn(HIDDEN_FRAME);
+		} else {
+			self.system?.askForFrame();
+		}
+	}
+
+	/// Shows the window once it has its letters and its first picture.
+	public void showWindow() {
+		self.isHidden = true;
+		self.askForFrame();
+	}
+
+	public void closeWindow() {
+		self.system?.closeWindow();
+	}
+
+	public void setActive(bool isActive) {
+		self.isActive = isActive;
+		self.guardTyping();
+		self.askForFrame();
+	}
+
+	/// Has the system keep the keys for this window while a person types a password into it.
+	void guardTyping() {
+		self.view?.guardTyping(self.typing.isSecret && self.isActive);
+	}
+
+	/// Has the frame made that `wakeIn` was for.
+	public void wake() {
+		if (self.isHidden) {
+			self.view?.askToShow();
+		} else {
+			self.askForFrame();
+		}
+	}
+
+	/// Draws the window without a signal of the display: while nobody sees it yet, and when it has another size. While a person pulls at its edge the
+	/// next signal would come after the new edge is seen.
+	public void showNow() {
+		if (self.isHidden) {
+			self.openSession?.showFrame(Clock.monotonicNanos());
+			return;
+		}
+		DrawnScreen? screen = self.screen;
+		if (screen == null || !self.isResized) {
+			return;
+		}
+		self.isResized = false;
+		self.advance(0.0);
+		if (!screen.draw(self.pixelsWide, self.pixelsHigh, isResized = true)) {
+			self.askForFrame();
+		}
+	}
+
+	/// Moves what moves to where it is at `seenAt`, and has the GPU draw it. While nothing moves, the next frame comes with the next beat.
+	public bool showFrame(i64 seenAt) {
+		DrawnScreen? screen = self.screen;
+		IUIDrawnView? view = self.view;
+		UISession? session = self.openSession;
+		if (screen == null || view == null || session == null) {
+			return false;
+		}
+		self.screens?.letEndedGo();
+		// After a rest it's one period of the display, and not the whole rest.
+		f64 seconds = self.isMoving ? Math.max(0.0, f64(seenAt - self.seenAt) / NANOS_IN_A_SECOND) : 1.0 / session.displayRefreshHz;
+		self.seenAt = seenAt;
+		self.isMoving = self.advance(seconds);
+		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		self.isResized = false;
+		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh, isResized = false);
+		self.controls.prepareObjects();
+		if (self.isHidden && isDrawn && self.isReady) {
+			self.isHidden = false;
+			self.system?.showWindow();
+		}
+		Handle<View> focused = session.host.focusedHandle;
+		view.tellReader(focused != self.focusBefore);
+		self.focusBefore = focused;
+		f64? beat = self.nextBeat;
+		if (!self.isMoving && beat != null) {
+			view.wakeIn(beat);
+		}
+		return self.isMoving || !isDrawn;
+	}
+
+	/// Throws for a web view: a page is drawn by the engine of the system, which has no place in this window.
+	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		if (kind == ControlKind.WebView) {
+			throw StateError(NO_WEB_VIEW);
+		}
+		self.root = kind == ControlKind.Window ? handle : self.root;
+		self.controls.begin(handle);
+	}
+
+	public void destroyNativeNode(Handle<View> handle) {
+		if (handle == self.root) {
+			self.root = Handle();
+			if (self.openSession == null) {
+				// The window closes. Its view goes before it does.
+				self.view?.close();
+				self.view = null;
+				DrawnScreen? screen = self.screen;
+				if (screen != null) {
+					self.screens?.end(screen);
+				}
+				self.screen = null;
+			}
+		}
+		self.menus.remove(handle.slot);
+		self.typing.forget(handle);
+		self.controls.end(handle);
+	}
+
+	public void attachChild(Handle<View> _parent, Handle<View> child) {
+		// Where a control stands is something that its look can depend on.
+		self.controls.change(child);
+	}
+
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+
+	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
+		self.controls.change(handle);
+		if (tree.kindOf(handle) == ControlKind.Button && (dirtyMask & (PROP_BIT_TITLE | PROP_BIT_TEXT | PROP_BIT_ICON)) != 0) {
+			self.controls.changeWords(handle);
+		}
+	}
+
+	public void setMenu(Handle<View> handle, @ui Function<Vector<Command>(Point?)>? shown, Commands commands) {
+		if (shown == null) {
+			self.menus.remove(handle.slot);
+		} else {
+			self.menus[handle.slot] = NodeCommands(shown, commands);
+		}
+	}
+
+	public void beginBatchArrange() {}
+
+	public void arrangeNode(Handle<View> handle, f64 x, f64 y, f64 width, f64 height) {
+		self.controls.place(handle, Rect(x, y, width, height));
+	}
+
+	public void shiftNode(Handle<View> handle, f64 x, f64 y) {
+		self.controls.shift(handle, Point(x, y));
+	}
+
+	public void endBatchArrange() {
+		UISession? session = self.session;
+		if (session != null) {
+			self.controls.endPlaces(session.tree);
+		}
+		if (self.isResized && !self.isHidden) {
+			self.view?.askToShow();
+		}
+	}
+
+	public void setThemeMode(ThemeMode mode) {
+		self.system?.setThemeMode(mode);
+		if (mode != self.mode) {
+			self.mode = mode;
+			self.controls.useAppearance(self.appearance);
+		}
+	}
+
+	public void resizeSurface(f64 width, f64 height) {
+		self.system?.resizeSurface(width, height);
+		self.isResized = true;
+		self.width = width;
+		self.height = height;
+	}
+
+	public void setBackingScale(f64 scale) {
+		self.system?.setBackingScale(scale);
+		self.isResized = true;
+		self.scale = scale;
+	}
+
+	/// Does what `event` means for a control that the theme draws, and gives all else to the views.
+	public bool takeEvent(UISyntheticEvent event) {
+		UISession? session = self.openSession;
+		if (session == null) {
+			return false;
+		}
+		switch (event) {
+			case UISyntheticEvent.PointerDown(pointer):
+				return self.pointerDown(pointer);
+			case UISyntheticEvent.PointerMove(pointer):
+				return self.pointerMove(pointer);
+			case UISyntheticEvent.PointerUp(pointer):
+				return self.pointerUp(pointer);
+			case UISyntheticEvent.PointerCancel(_pointer):
+				self.held = Handle();
+				self.hasPress = false;
+				self.pressedChoice = -1;
+				self.askForFrame();
+				return session.giveToViews(event);
+			case UISyntheticEvent.Hover(pointer):
+				if (pointer == null) {
+					self.point(null);
+					return session.giveToViews(event);
+				}
+				return self.pointerMove(pointer);
+			case UISyntheticEvent.Wheel(pointer, x, y, phase):
+				return session.giveToViews(event) || self.turnWheel(pointer, x, y, phase);
+			default:
+				return session.giveToViews(event);
+		}
+	}
+
+	public Rect? placeOfChoice(Handle<View> node, i64 index) {
+		return self.controls.placeOfChoice(node, index);
+	}
+
+	/// Hears where the pointer is, in points from the upper left corner of the window, or that it's nowhere.
+	public void point(Point? at, bool isFinger = false) {
+		self.pointer = at;
+		self.askForFrame();
+		if (isFinger != self.isFinger) {
+			self.isFinger = isFinger;
+			self.measurer.isTouched = isFinger;
+			self.session?.measureAgain();
+		}
+	}
+
+	/// The menu that is open, or null. It can have ended with its window's content.
+	private DrawnMenu? openMenu(ControlHost host) {
+		DrawnMenu? menu = self.menu;
+		if (menu != null && !menu.isOpen(host)) {
+			self.menu = null;
+			self.controls.useMenu(null);
+			return null;
+		}
+		return menu;
+	}
+
+	/// The row of `menu` at `at`, or -1.
+	private i64 rowAt(ControlHost host, DrawnMenu menu, Point at) {
+		return menu.rowOf(host.hitTest(at.x, at.y));
+	}
+
+	private void show(UISession session, DrawnMenu menu, Rect around, f64 least, i64 chosen) {
+		self.menu = menu;
+		self.controls.useMenu(menu);
+		menu.open(session.host, self.appearance, self.setter, self.anywhere(Place.Popover), around, least, self.theme.menuPlace, chosen);
+		session.finishInput();
+	}
+
+	/// Opens the menu of the picker `node`, with its choices.
+	private void openPicker(UISession session, Handle<View> node) {
+		ControlHost host = session.host;
+		Rect? place = host.layout.frame.rectOf(host.tree, node);
+		if (place == null) {
+			return;
+		}
+		i64 chosen = host.tree.selectedIndexOf(node);
+		Vector<DrawnMenuRow> rows = [];
+		for option in host.tree.optionsOf(node) {
+			rows.push(DrawnMenuRow(option, isOn = rows.length == chosen));
+		}
+		DrawnMenu menu = DrawnMenu(node, rows, (index) => {
+			@weak(host)?.dispatchSelect(node, index);
+		});
+		self.show(session, menu, place, place.width, chosen);
+	}
+
+	/// Opens the menu that is meant by a right click at `at`, or by a long press. Without a point it's the one of the control with the focus.
+	/// False if there is none.
+	public bool menuAsked(Point? at) {
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		ControlHost host = session.host;
+		self.openMenu(host)?.close(host);
+		Handle<View> node = at == null ? host.focusedHandle : host.hitTest(at.x, at.y);
+		while (host.tree.isValid(node)) {
+			if (self.menus.has(node.slot)) {
+				return self.openCommandsOf(session, node, at);
+			}
+			Rect? place = controlIsTyped(host.tree.kindOf(node)) ? host.layout.frame.rectOf(host.tree, node) : null;
+			if (place != null) {
+				return self.openFieldMenu(session, node, place, at);
+			}
+			node = host.tree.parentOf(node);
+		}
+		return false;
+	}
+
+	/// Opens the menu that the app has given `node`: at the point `at`, or for null below it. False when nothing is in it now.
+	private bool openCommandsOf(UISession session, Handle<View> node, Point? at) {
+		NodeCommands? own = self.menus[node.slot];
+		Rect? place = session.host.layout.frame.rectOf(session.tree, node);
+		Vector<Command> shown = own == null || place == null ? [] : own.shown(at);
+		if (own == null || place == null || shown.isEmpty) {
+			return false;
+		}
+		Commands commands = own.commands;
+		DrawnMenu menu = DrawnMenu(at == null ? node : Handle(), menuRowsOf(shown, commands, session.isAppleShortcuts), (index) => {
+			commands.press(shown[index].name);
+		});
+		self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
+		return true;
+	}
+
+	/// Opens the menu that a field has if the app gives it none.
+	private bool openFieldMenu(UISession session, Handle<View> node, Rect place, Point? at) {
+		DrawnMenu? menu = self.typing.menuOf(session, node, place, at);
+		if (menu != null) {
+			self.show(session, menu, at == null ? place : Rect(at.x, at.y, 0.0, 0.0), 0.0, -1);
+		}
+		return menu != null;
+	}
+
+	/// Hears that the person presses, and returns whether that was for something.
+	public bool pointerDown(Pointer pointer) {
+		Point at = pointer.at;
+		self.point(at, pointer.kind == PointerKind.Finger);
+		self.controls.pressedAt = at;
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		ControlHost host = session.host;
+		// On a Mac, Control makes the first button the second one.
+		bool isForMenu = pointer.button == MouseButton.Secondary || pointer.button == MouseButton.Primary && pointer.held.ctrl && session.isAppleShortcuts;
+		if (isForMenu || pointer.button != MouseButton.Primary) {
+			return session.giveToViews(UISyntheticEvent.PointerDown(pointer)) || isForMenu && self.menuAsked(at);
+		}
+		self.held = self.isFinger ? Handle() : self.thumbAt(host, at);
+		if (!self.held.isNone) {
+			self.heldAt = at;
+			self.heldFrom = ScrolledView.of(host.tree, self.held, Size(0.0, 0.0)).at;
+			return true;
+		}
+		DrawnMenu? menu = self.openMenu(host);
+		self.isHeldOpen = false;
+		self.hasMoved = true;
+		if (menu != null) {
+			// A press beside a menu closes it and does nothing else.
+			if (host.hitTest(at.x, at.y).isNone || !self.isOnMenu(host, menu, at)) {
+				menu.close(host);
+				session.finishInput();
+			} else {
+				menu.goTo(host, self.rowAt(host, menu, at));
+			}
+			return true;
+		}
+		bool isTaken = session.giveToViews(UISyntheticEvent.PointerDown(pointer));
+		self.hasPress = isTaken;
+		DrawnField? field = self.typing.fieldIn(host);
+		if (field != null && host.hitTest(at.x, at.y) == field.node) {
+			self.endComposing();
+			self.controls.arrangeField(host);
+			Point? inside = self.typing.insideField(host, field, at);
+			if (inside != null) {
+				field.press(inside, pointer.time, pointer.held.shift);
+				self.controls.change(field.node);
+				isTaken = true;
+			}
+		}
+		Handle<View> pressed = session.pressedNode;
+		self.pressedChoice = self.choiceUnder(session, pressed, at);
+		if (!pressed.isNone && host.tree.kindOf(pressed) == ControlKind.Picker) {
+			// It opens while the person still presses, so that one press can open it and choose.
+			self.hasPress = false;
+			session.giveToViews(UISyntheticEvent.PointerCancel(pointer));
+			self.isHeldOpen = true;
+			self.hasMoved = false;
+			self.openPicker(session, pressed);
+			return true;
+		}
+		return isTaken;
+	}
+
+	/// The view whose thumb is at `at`, or none. The room between the thumb and the edge of the view belongs to it. One that isn't seen can't be
+	/// taken.
+	private Handle<View> thumbAt(ControlHost host, Point at) {
+		ViewTree tree = host.tree;
+		Handle<View> node = host.hitTest(at.x, at.y);
+		while (tree.isValid(node)) {
+			Rect? thumb = hasThumb(tree, node) ? self.controls.thumbOf(node) : null;
+			if (thumb != null) {
+				f64 room = self.appearance.room(Piece.ScrollThumb, self.anywhere(Place.Window)).padding;
+				if (at.x >= thumb.x - room && at.y >= thumb.y - room && at.x < thumb.x + thumb.width + room && at.y < thumb.y + thumb.height + room) {
+					return node;
+				}
+			}
+			node = tree.parentOf(node);
+		}
+		return Handle();
+	}
+
+	/// Scrolls the view whose thumb the person holds as far as the pointer at `at` says.
+	private void dragThumb(UISession session, Point at) {
+		ViewTree tree = session.tree;
+		Handle<View> node = self.held;
+		Rect? place = tree.isValid(node) ? session.host.layout.frame.rectOf(tree, node) : null;
+		if (place == null) {
+			self.held = Handle();
+			return;
+		}
+		Size size = Size(place.width, place.height);
+		ScrolledView view = ScrolledView.of(tree, node, size);
+		f64 moved = view.isSideways ? at.x - self.heldAt.x : at.y - self.heldAt.y;
+		f64 to = Math.max(0.0, Math.min(view.most, self.heldFrom + moved * scrolledByThumb(tree, node, size, self.appearance, self.anywhere(Place.Window))));
+		if (to != view.at) {
+			session.giveToViews(UISyntheticEvent.Scroll(node, view.isSideways ? to - view.at : 0.0, view.isSideways ? 0.0 : to - view.at));
+		}
+	}
+
+	/// Hears that the person scrolls at `at`, by so many points of the content, and returns whether something has moved.
+	public bool scroll(Point at, f64 deltaX, f64 deltaY) {
+		return self.turnWheel(Pointer(at), deltaX, deltaY, ScrollPhase.Steps);
+	}
+
+	private bool turnWheel(Pointer pointer, f64 x, f64 y, ScrollPhase phase) {
+		self.point(pointer.at);
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		if (phase == ScrollPhase.Rests) {
+			self.controls.showThumb(self.controls.scroll.restingOn(session, pointer));
+		}
+		return self.controls.scroll.scroll(session, pointer, x, y, phase);
+	}
+
+	private bool isOnMenu(ControlHost host, DrawnMenu menu, Point at) {
+		Rect? place = host.layout.frame.rectOf(host.tree, menu.panel);
+		return place != null && at.x >= place.x && at.y >= place.y && at.x < place.x + place.width && at.y < place.y + place.height;
+	}
+
+	/// Hears that the pointer has moved, pressed or not.
+	public bool pointerMove(Pointer pointer) {
+		Point at = pointer.at;
+		self.point(at, pointer.kind == PointerKind.Finger);
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		if (!self.held.isNone) {
+			self.dragThumb(session, at);
+			return true;
+		}
+		DrawnMenu? menu = self.openMenu(session.host);
+		if (menu != null) {
+			i64 row = self.rowAt(session.host, menu, at);
+			self.hasMoved = self.hasMoved || row >= 0;
+			menu.goTo(session.host, row);
+			return true;
+		}
+		DrawnField? field = self.typing.fieldIn(session.host);
+		if (field != null && field.isSelecting) {
+			self.controls.arrangeField(session.host);
+			Point? inside = self.typing.insideField(session.host, field, at);
+			if (inside != null && !self.isFinger && field.drag(inside.x)) {
+				self.controls.change(field.node);
+			}
+			return true;
+		}
+		Handle<View> under = session.host.hitTest(at.x, at.y);
+		self.view?.usePointer(!under.isNone && controlIsTyped(session.tree.kindOf(under)) && session.tree.isEnabled(under));
+		return session.giveToViews(self.hasPress ? UISyntheticEvent.PointerMove(pointer) : UISyntheticEvent.Hover(pointer));
+	}
+
+	/// Hears that the person lets go.
+	public bool pointerUp(Pointer pointer) {
+		Point at = pointer.at;
+		self.point(at, pointer.kind == PointerKind.Finger);
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		if (!self.held.isNone) {
+			self.held = Handle();
+			return true;
+		}
+		DrawnMenu? menu = self.openMenu(session.host);
+		if (menu != null) {
+			i64 row = self.rowAt(session.host, menu, at);
+			if (row >= 0 && (self.hasMoved || !self.isHeldOpen)) {
+				menu.take(session.host, row);
+				session.finishInput();
+			}
+			self.isHeldOpen = false;
+			return true;
+		}
+		DrawnField? field = self.typing.fieldIn(session.host);
+		if (field != null) {
+			field.isSelecting = false;
+		}
+		Handle<View> pressed = session.pressedNode;
+		i64 choice = self.pressedChoice;
+		self.pressedChoice = -1;
+		self.hasPress = false;
+		bool isTaken = session.giveToViews(UISyntheticEvent.PointerUp(pointer));
+		// As with a button, it only counts if the person lets go where they have pressed.
+		if (choice >= 0 && session.tree.isValid(pressed) && session.host.hitTest(at.x, at.y) == pressed && self.choiceUnder(session, pressed, at) == choice) {
+			session.host.dispatchSelect(pressed, choice);
+			session.finishInput();
+			return true;
+		}
+		return isTaken;
+	}
+
+	/// Hears that the person presses the keys `chord`, such as `"Primary+S"`, and returns whether they were for something.
+	public bool keyDown(string chord, i64 nanos) {
+		KeyChord? pressed = KeyChord.parse(chord);
+		return pressed != null && self.pressKey(pressed, nanos);
+	}
+
+	public bool takeKey(KeyChord pressed) {
+		return self.pressKey(pressed, Clock.monotonicNanos());
+	}
+
+	private bool pressKey(KeyChord pressed, i64 nanos) {
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		self.controls.pressedAt = null;
+		self.askForFrame();
+		ControlHost host = session.host;
+		DrawnMenu? menu = self.openMenu(host);
+		if (menu != null) {
+			menu.press(host, pressed, nanos);
+			session.finishInput();
+			return true;
+		}
+		DrawnField? field = self.typing.fieldIn(host);
+		if (field != null && field.edit.isComposing) {
+			// The arrows and the return key choose a word then, so all keys go to the input method.
+			return false;
+		}
+		if (field != null && self.typing.pressInField(session, field, pressed)) {
+			return true;
+		}
+		Handle<View> focused = host.focusedHandle;
+		bool isOpening = pressed.move == MoveKey.Down || pressed.move == MoveKey.Up || pressed.key == "space";
+		if (!focused.isNone && host.tree.kindOf(focused) == ControlKind.Picker && isOpening && pressed.held(session.isAppleShortcuts) == HeldKeys()) {
+			self.openPicker(session, focused);
+			self.openMenu(host)?.goTo(host, Math.max(0, host.tree.selectedIndexOf(focused)));
+			session.finishInput();
+			return true;
+		}
+		if (pressInControl(session, pressed, self.person.direction == Direction.RightToLeft)) {
+			session.finishInput();
+			return true;
+		}
+		// A letter for a field is no key for the app. The system makes a text of it.
+		return !session.typesInField(pressed) && session.giveKeyToViews(pressed);
+	}
+
+	/// Opens the menu of the control `node`, as a press on it does.
+	public bool openMenuOf(Handle<View> node) {
+		UISession? session = self.openSession;
+		if (session == null || !session.tree.isValid(node)) {
+			return false;
+		}
+		if (session.tree.kindOf(node) == ControlKind.Picker) {
+			self.openPicker(session, node);
+			return true;
+		}
+		return self.openCommandsOf(session, node, null);
+	}
+
+	/// Does `edit` in the field that has the keys, as the menu "Edit" wants it.
+	public bool editText(TextEdit edit) {
+		UISession? session = self.openSession;
+		DrawnField? field = self.typing.typedInto;
+		KeyChord? keys = KeyChord.parse(edit == TextEdit.Cut ? "Primary+X" : edit == TextEdit.Copy ? "Primary+C" : edit == TextEdit.Paste ? "Primary+V" : "Primary+A");
+		return session != null && field != null && keys != null && !field.edit.isComposing && self.typing.pressInField(session, field, keys);
+	}
+
+	public bool isInText { get => false; }
+
+	public bool hasTypedStep(bool isRedo) {
+		return self.typing.typedInto.edit?.canGoBack(isRedo) == true;
+	}
+
+	public bool takeTypedStep(bool isRedo) {
+		return self.typing.goBack(isRedo);
+	}
+
+	public bool typed(string text, TextSpan? instead = null) {
+		return self.typing.typed(text, instead);
+	}
+
+	public bool typedSecret(const MemoryRange<u16> units, TextSpan? instead = null) {
+		return self.typing.typedSecret(units, instead);
+	}
+
+	public bool compose(string letters, TextSpan chosen, TextSpan? instead = null) {
+		return self.typing.compose(letters, chosen, instead);
+	}
+
+	public void endComposing() {
+		self.typing.endComposing();
+	}
+
+	public void select(TextSpan span) {
+		self.typing.select(span);
+	}
+
+	public FieldText? fieldText { get => self.typing.fieldText; }
+
+	public Rect? rectOf(TextSpan span) {
+		return self.typing.rectOf(span);
+	}
+
+	public i64? letterAt(Point at) {
+		return self.typing.letterAt(at);
+	}
+
+	/// Has the input method of the system forget what it composes, because the person has gone on.
+	void forgetComposing() {
+		self.view?.forgetComposing();
+	}
+
+	/// Whether a menu is open, which has the keys then.
+	bool hasMenu {
+		get {
+			UISession? session = self.openSession;
+			return session != null && self.openMenu(session.host) != null;
+		}
+	}
+
+	/// In how many seconds the window needs a frame although nothing moves, because the caret comes or goes. Null if it doesn't.
+	public f64? nextBeat { get => self.controls.nextBeat; }
+
+	private i64 choiceUnder(UISession session, Handle<View> node, Point at) {
+		return self.controls.choiceAt(session.host, node, at);
+	}
+
+	/// Brings all that is drawn up to date for a frame that is seen `seconds` after the last one. Returns whether something still moves, so
+	/// that the window needs another frame.
+	public bool advance(f64 seconds) {
+		UISession? session = self.session;
+		if (session == null) {
+			return false;
+		}
+		ControlHost host = session.host;
+		Point? at = self.pointer;
+		if (at != null) {
+			// The lights in the controls follow it. Without a pointer they go out where it was last.
+			self.controls.rows.pointer = f32x2(f32(at.x), f32(at.y));
+		}
+		self.controls.useScale(self.scale);
+		// Nothing is under a finger before it presses.
+		Handle<View> thumb = !self.held.isNone ? self.held : at == null || self.isFinger ? Handle() : self.thumbAt(host, at);
+		Handle<View> hovered = at == null || self.isFinger || !thumb.isNone ? Handle() : host.pressedBy(host.hitTest(at.x, at.y));
+		DrawnMenu? menu = self.openMenu(host);
+		if (menu != null) {
+			hovered = menu.activeNode;
+		}
+		self.typing.fieldIn(host);
+		i64 hoveredChoice = at == null ? -1 : self.choiceUnder(session, hovered, at);
+		self.controls.useTouch(Touch(hovered, host.pressedBy(session.pressedNode), menu == null ? Handle() : menu.owner, hoveredChoice, self.pressedChoice, thumb, !self.held.isNone, self.isFinger, session.isActive));
+		bool isMoving = self.controls.refresh(host, seconds);
+		self.setter.askSystem();
+		return isMoving;
+	}
+
+	/// It takes only as long as what is at `place` does.
+	public Image pictureAt(Rect place) {
+		self.advance(0.0);
+		f64 left = Math.floor(place.x * self.scale);
+		f64 top = Math.floor(place.y * self.scale);
+		Image picture = Image.allocate(i64(Math.max(1.0, Math.ceil((place.x + place.width) * self.scale) - left)), i64(Math.max(1.0, Math.ceil((place.y + place.height) * self.scale) - top)));
+		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		self.painter.draw(self.controls.rows, picture, f32x2(f32(left / self.scale), f32(top / self.scale)));
+		return picture;
+	}
+
+	/// Draws the window into `into` as it's seen now.
+	public void captureFrame(FrameBuffer into) {
+		self.advance(0.0);
+		self.controls.objects.copy();
+		into.resize(i64(Math.ceil(self.width * self.scale)), i64(Math.ceil(self.height * self.scale)), self.scale);
+		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		self.painter.draw(self.controls.rows, into.surface);
+	}
+}

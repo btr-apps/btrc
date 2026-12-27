@@ -1,0 +1,30 @@
+//! OptionParts: what the options of a segmented control have beside their words: an icon for each, and whether they are the parts of a window.
+
+import Library.Core.Collections.Handle;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.Tree.{NodeStorage, ViewTree};
+import Library.UI.View.View;
+
+/// The icon of the option of `node` at `index`, or `None` when the app gives it none.
+public IconKind optionIconOf(ViewTree tree, Handle<View> node, i64 index) {
+	OptionLook? look = tree.storage.optionLooks[tree.requireSlot(node)];
+	return look != null && index >= 0 && index < look.icons.length ? look.icons[index] : IconKind.None;
+}
+
+/// Whether the options of `node` are the parts of a window, of which it shows the chosen one.
+public bool isTabs(ViewTree tree, Handle<View> node) {
+	OptionLook? look = tree.storage.optionLooks[tree.requireSlot(node)];
+	return look != null && look.isTabs;
+}
+
+/// Says what the options of `node` have beside their words, for `UI.picker`.
+void setOptionLook(ViewTree tree, Handle<View> node, Vector<IconKind> icons, bool isTabs) {
+	i64 slot = tree.requireSlot(node);
+	if (!icons.isEmpty || isTabs) {
+		tree.storage.optionLooks[slot] = OptionLook(icons.clone(), isTabs);
+	} else if (tree.storage.optionLooks.remove(slot) == null) {
+		return;
+	}
+	tree.markDirtySlot(slot, PROP_BIT_OPTIONS | PROP_BIT_LAYOUT);
+}

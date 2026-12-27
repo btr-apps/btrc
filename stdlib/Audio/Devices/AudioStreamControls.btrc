@@ -107,7 +107,7 @@ public class AudioStreamControls {
 		}
 	}
 
-	/// Records the stream into a new WAV or FLAC file, as the end of `path` says, from now until `stop` or the end of the stream. It takes
+	/// Records the stream into a new WAV, FLAC or MP3 file, as the end of `path` says, from now until `stop` or the end of the stream. It takes
 	/// what the inputs hear, or with `RecordedSound.Output` what the callback plays, whenever the stream runs. `channels` chooses some of
 	/// the callback's channels, counted from 0; without it the file has all. A stream can have many recordings at a time, such as one
 	/// for each track. `whenSaved` is called when the file is finished.

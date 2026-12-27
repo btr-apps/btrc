@@ -1,0 +1,21 @@
+//! DrawnPointer: what a press means in a control that has several parts and is drawn here. A system's own control knows that by itself.
+
+import Library.Geometry.Rect;
+import Library.UI.Drawn.PartRows;
+
+/// Which of the `count` parts from the row `first` on is nearest to `x`, counted from the first of them, or -1 if none is within `reach`. `x`
+/// begins at the left edge of their control. The room between two of them belongs to the nearer one. The places that a person sees count, and
+/// asking for them needs no memory.
+i64 nearestPart(PartRows parts, i64 first, i64 count, f64 x, f64 reach) {
+	i64 nearest = -1;
+	f64 least = reach;
+	for (i64 at = 0; at < count; at += 1) {
+		Rect place = parts.places.seenAt(first + at);
+		f64 far = Math.max(0.0, Math.max(place.x - x, x - place.x - place.width));
+		if (far < least || nearest < 0 && far == least) {
+			nearest = at;
+			least = far;
+		}
+	}
+	return nearest;
+}

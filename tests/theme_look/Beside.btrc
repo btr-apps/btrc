@@ -1,0 +1,54 @@
+//! Beside: three windows with few controls, large enough that their edges and letters can be laid beside pictures of an original.
+
+import Library.Commands.{Command, Commands, Parameter};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Geometry.Point;
+import Library.Image.{Image, PNGCodec};
+import Library.System.File;
+import Library.UI.ThemeCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Themes.DrawnTheme;
+import Library.UI.View.{UI, View, Window};
+import ThemeLook.Layers;
+
+const f64 BESIDE_SCALE = 4.0;
+
+Window plainControls(Commands commands) {
+	Command play = commands.action("play", "Play", () => {});
+	Command cancel = commands.action("cancel", "Cancel", () => {});
+	State<bool> isOn = State(true);
+	State<bool> isOff = State(false);
+	State<string> nothing = State("");
+	State<f64> volume = State(0.5);
+	Choice kind = Choice(commands, "kind", "Kind", ["All", "Failed", "Successful"]);
+	return UI.window("Beside", TILE_WIDTH, TILE_HEIGHT).body(UI.column([
+		UI.row([UI.button(play).background(Ink.Accent), UI.button(cancel), UI.toggle(isOn), UI.toggle(isOff)], gap = 24.0),
+		UI.row([UI.picker(kind, PickerStyle.Segments), UI.spacer()]), UI.textField(nothing, "Enter text..."), UI.slider(volume), UI.label("Library"), UI.label("Where should we begin?").font(Font.LargeTitle),
+	], gap = 24.0).pad(24.0));
+}
+
+Window withMenu(Commands commands) {
+	Command next = commands.action("next", "Play next", () => {});
+	Command add = commands.action("add", "Add to playlist", () => {});
+	Command remove = Command("remove", "Delete playlist", "Late Night and its order of songs will be gone.", section = "end", destructive = true, needsConfirmation = true);
+	commands.register(remove, (_arguments) => JSONValue.Null);
+	return UI.window("Menu", TILE_WIDTH, TILE_HEIGHT).body(UI.column([UI.label("Late Night").menu([next, add, remove]), UI.button(remove)], gap = 16.0).pad(24.0));
+}
+
+/// Writes the three of `theme` into `folder` as `name`.png: the controls, the menu with a row under the pointer, and the question.
+void beside(string folder, string name, DrawnTheme theme, ThemeMode mode) {
+	Image image = Image.allocate(3 * i64(TILE_WIDTH * BESIDE_SCALE), i64(TILE_HEIGHT * BESIDE_SCALE));
+	tile(image, 0, theme, mode, plainControls, (_backend, _session) => {}, BESIDE_SCALE);
+	tile(image, 1, theme, mode, withMenu, (backend, _session) => {
+		backend.menuAsked(Point(60.0, 32.0));
+		backend.keyDown("Down", 2000000);
+	}, BESIDE_SCALE);
+	tile(image, 2, theme, mode, withMenu, (backend, session) => {
+		Point at = middleOf(session, "Delete playlist");
+		backend.pointerDown(Pointer(at, 0));
+		backend.pointerUp(Pointer(at, 1000000));
+	}, BESIDE_SCALE);
+	File.writeBytes(f"{folder}/{name}.png", PNGCodec.encode(image));
+	Console.print(f"{name}: {image.width} by {image.height}");
+}
