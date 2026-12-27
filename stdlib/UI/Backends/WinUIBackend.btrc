@@ -209,6 +209,13 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		});
 	}
 
+	/// How wide the label of `node` is, and how wide WinUI draws its text, for a test. Null for anything but a label.
+	public (f64, f64)? textWidths(Handle<View> node) {
+		self.ensureOpen();
+		TextBlock? label = self.peers[node].core as TextBlock?;
+		return label == null ? null : (self.peers[node].frame.width || 0.0, self.views.drawnWidth(label));
+	}
+
 	/// Opens the menu that a click with the right button at this point of the window opens, for a test.
 	public void openMenuAt(Point at) {
 		self.answer((session) => {

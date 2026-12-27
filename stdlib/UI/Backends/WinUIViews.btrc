@@ -243,6 +243,18 @@ class WinUIViews {
 		return found.filter((text) => text.isTextTrimmed).map<string>((text) => text.text);
 	}
 
+	/// How wide `text` is when it has all the room it wants, for a test.
+	f64 drawnWidth(TextBlock text) {
+		f64 given = text.width;
+		text.width = Math.nan();
+		try {
+			text.measure(Size(f32(Math.inf()), f32(Math.inf())));
+			return f64(text.desiredSize.Width);
+		} finally {
+			text.width = given;
+		}
+	}
+
 	/// Each text that `view` draws, with the size of its font, for a test.
 	Vector<(string, f64)> drawnTexts(UIElement view) {
 		Vector<TextBlock> found = [];

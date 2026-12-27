@@ -1,10 +1,12 @@
-//! Main: the window "Own font" with WinUI. DirectWrite says how wide its labels are, and WinUI draws them. A `W` is much wider in the font of Windows
-//! than in Consolas, so WinUI cuts the text off if it hasn't found the app's font.
+//! Main: the window "Own font" with WinUI. DirectWrite says how wide its labels are, and WinUI draws them. In the font of Windows, or in another weight
+//! of the app's, a text would be wider or narrower than its label, so WinUI is asked how wide each is.
 
 import Library.Core.Text.ConsoleOutput;
-import Library.System.{Env, Path};
 import Library.UI.Backends.{WinUI, WinUIApplication, WinUIBackend};
 import UILook.OwnFont;
+
+/// DirectWrite's widths and those of WinUI differ by less than a point.
+const f64 NEAR = 1.0;
 
 i32 main() {
 	ConsoleOutput.useThread();
@@ -12,22 +14,23 @@ i32 main() {
 		Console.print("this machine has no WinUI");
 		return 2;
 	}
-	bringFont(Path.joinAll([Env.get("SystemRoot") || "C:\\Windows", "Fonts", "consola.ttf"]), "Consolas", "Btrcolas");
-	Vector<string> cut = [];
-	Vector<i64> asked = [0];
-	OwnFont window = OwnFont("Btrcolas", (backend, wide) => {
+	bringFont();
+	Vector<string> drawn = [];
+	OwnFont window = OwnFont((backend, labels) => {
 		WinUIBackend? own = backend as WinUIBackend?;
 		if (own != null) {
-			asked[0] += 1;
-			cut.extend(own.cutTexts(wide.handle));
+			for label in labels {
+				var (measured, wanted) = own.textWidths(label.handle) || (0.0, 0.0);
+				drawn.push(f"measured {measured:.1f}, drawn {wanted:.1f}{Math.abs(measured - wanted) < NEAR ? "" : " WRONG"}");
+			}
 		}
 	});
 	WinUIApplication system = WinUIApplication();
 	system.run(() => window.open(system), null, () => {
 		window.close();
 	});
-	bool isRight = window.result == OwnFont.RIGHT && asked[0] == 1 && cut.isEmpty;
-	Console.print(f"{window.result}\nWinUI cuts off: {cut.isEmpty ? "nothing" : string.join(cut, ", ")}");
+	bool isRight = window.result == OwnFont.RIGHT && drawn.length == 3 && !drawn.any((line) => line.endsWith("WRONG"));
+	Console.print(f"{window.result}\n{string.join(drawn, "\n")}");
 	Console.print(isRight ? "the app's font is seen" : "the app's font isn't seen");
 	return isRight ? 0 : 1;
 }

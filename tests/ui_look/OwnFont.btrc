@@ -1,5 +1,5 @@
-//! OwnFont: a window whose theme names a font that only the program brings, which the tests of Qt and of WinUI use. The font is a copy of one of the
-//! system in which every letter is equally wide, with another name. So `i` and `W` show whether the texts have it.
+//! OwnFont: a window whose theme names a font that only the program brings, which the tests of Qt and of WinUI use. In that font every letter is
+//! equally wide, and a bold one is narrower than another. So the widths of three labels show whether they have it.
 
 import Library.Commands.Commands;
 import Library.Core.Concurrency.MainQueue;
@@ -9,70 +9,45 @@ import Library.System.{Directory, File, Path, Process};
 import Library.UI.Backends.UIBackend;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.{UI, View, Window};
-import UILook.LookChecks;
+import UILook.{LookChecks, MadeFont};
 
 /// How long the window gets to show another font.
 const i64 SHOW_MILLIS = 1000;
 /// Two widths that differ by less than this many points are the same.
 const f64 SAME_WIDTH = 0.5;
+const f64 SIZE = 20.0;
 
-/// Puts a copy of the font at `from` among the files that this program brings, with the name `family` in place of `known`, which is as long.
-public void bringFont(string from, string known, string family) {
-	if (known.length != family.length) {
-		throw InvalidArgumentError(f"'{family}' has another length than '{known}'");
-	}
-	MemoryRange<u8> font = File.readBytes(from);
-	i64 changed = 0;
-	// The names in a font are in UTF-16 with the high byte first, and some also with one byte for each letter.
-	for step in [1, 2] {
-		i64 at = 0;
-		while (at + known.length * step <= font.length) {
-			if (!isAt(font, at, known, step)) {
-				at += 1;
-				continue;
-			}
-			for (i64 i = 0; i < family.length; i += 1) {
-				font[at + i * step] = family.byteAt(i);
-			}
-			at += known.length * step;
-			changed += 1;
-		}
-	}
-	if (changed == 0) {
-		throw StateError(f"{from} hasn't got the name '{known}'");
-	}
+/// The family of the font, and how wide its letters are, in thousandths of its size.
+const string FAMILY = "Boxes of btrc";
+const u16 WIDE = 900;
+const u16 WIDE_IN_BOLD = 500;
+
+/// Puts the font among the files that this program brings, a file for each weight. An app does that with `files` in its btrc.toml.
+public void bringFont() {
 	string folder = Path.join(Path.parent(Process.executablePath()), "Files");
 	Directory.createAll(folder);
-	File.writeBytes(Path.join(folder, "own.ttf"), font);
-}
-
-bool isAt(MemoryRange<u8> font, i64 at, string name, i64 step) {
-	for (i64 i = 0; i < name.length; i += 1) {
-		if (font[at + i * step] != name.byteAt(i) || step == 2 && font[at + i * 2 + 1] != 0 && i < name.length - 1) {
-			return false;
-		}
-	}
-	return true;
+	File.writeBytes(Path.join(folder, "boxes.ttf"), madeFont(FAMILY, false, WIDE));
+	File.writeBytes(Path.join(folder, "boxes-bold.ttf"), madeFont(FAMILY, true, WIDE_IN_BOLD));
 }
 
 public class OwnFont {
 	/// What `result` is when all is right.
-	public static const string RIGHT = "the system's font: i and W have two widths\nthe app's font: i and W have one width";
+	public static const string RIGHT = "the system's font: i and W have two widths, bold is wider\nthe app's font: i and W have one width, bold is narrower";
 
-	private const View wide = UI.label("WWWWWWWW").lines(1);
-	private const View narrow = UI.label("iiiiiiii").lines(1);
-	private const string family;
+	private const View narrow = UI.label("iiiiiiii").textSize(SIZE).lines(1);
+	private const View wide = UI.label("WWWWWWWW").textSize(SIZE).lines(1);
+	private const View bold = UI.label("WWWWWWWW").textSize(SIZE, FontWeight.Bold).lines(1);
 	private const Vector<string> lines = [];
 	private OpenedWindow? place = null;
 	private UISession? opened = null;
 	private MainQueue<i64>? steps = null;
-	/// What the test of a backend asks once the app's font is seen. It gets the label with the widest letters.
-	private const @ui Function<void(IUIBackend, View)> seen;
+	/// What the test of a backend asks once the app's font is seen. It gets the labels.
+	private const @ui Function<void(IUIBackend, Vector<View>)> seen;
 
-	public OwnFont(string family, @ui Function<void(IUIBackend, View)> seen) {
-		self.family = family;
+	public OwnFont(@ui Function<void(IUIBackend, Vector<View>)> seen) {
 		self.seen = seen;
 	}
 
@@ -80,7 +55,7 @@ public class OwnFont {
 
 	/// Opens the window, which closes by itself.
 	public void open(IUIApplication system) {
-		Window window = UI.window("Own font", 420.0, 200.0).body(UI.column([self.narrow, self.wide]).align(LayoutAlign.Start));
+		Window window = UI.window("Own font", 420.0, 200.0).body(UI.column([self.narrow, self.wide, self.bold]).align(LayoutAlign.Start));
 		OpenedWindow place = system.openWindow(window.title, window.width, window.height);
 		UISession session = UISession.withBackend(place.backend, place.size.width, place.size.height, place.refreshHz, place.capture, place.theme, place.scale, isApple = false, commands = Commands());
 		self.place = place;
@@ -110,7 +85,7 @@ public class OwnFont {
 		}
 		if (step == 0) {
 			self.lines.push(f"the system's font: {self.widths(session)}");
-			session.useTheme(Theme().family(self.family));
+			session.useTheme(Theme().family(FAMILY));
 			session.sync();
 		} else if (step == 1) {
 			self.lines.push(f"the app's font: {self.widths(session)}");
@@ -118,19 +93,23 @@ public class OwnFont {
 			Image image = Image.allocate(shot.width, shot.height);
 			image.bytes.copyRange(0, shot.pixels, 0, shot.pixels.length);
 			File.writeBytes("own-font.png", PNGCodec.encode(image));
-			self.seen(backend, self.wide);
+			self.seen(backend, [self.narrow, self.wide, self.bold]);
 		} else {
 			backend.closeWindow();
 		}
 	}
 
 	private string widths(UISession session) {
-		f64 narrow = session.host.layout.frame.rectOf(session.tree, self.narrow.handle).width || 0.0;
-		f64 wide = session.host.layout.frame.rectOf(session.tree, self.wide.handle).width || 0.0;
-		return f"i and W have {Math.abs(wide - narrow) < SAME_WIDTH ? "one width" : "two widths"}";
+		f64 wide = widthOf(session, self.wide);
+		bool isOne = Math.abs(wide - widthOf(session, self.narrow)) < SAME_WIDTH;
+		return f"i and W have {isOne ? "one width" : "two widths"}, bold is {widthOf(session, self.bold) < wide ? "narrower" : "wider"}";
 	}
 
 	public void close() {
 		self.opened?.closeAtOnce();
 	}
+}
+
+f64 widthOf(UISession session, View view) {
+	return session.host.layout.frame.rectOf(session.tree, view.handle).width || 0.0;
 }
