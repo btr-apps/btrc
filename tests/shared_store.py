@@ -16,8 +16,9 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
 
 import native_sdks
@@ -31,8 +32,8 @@ ALL = ["Core", "Core:debug", "GPU", "UI", "Net", "Game", "Scripting", "Audio", "
        "Commands", "Geometry", "Core::windows", "Core::web", "Core::android", "GPU::windows",
        # Many tests check a program or a package for another system, and most of that is the same parts of the library.
        *(f"{name}::{target}:check" for target in ("windows", "web", "android", *(("linux",) if sys.platform == "darwin" else ()))
-         for name in ("Game", "UI", "GPU", "Net", "Crypto", "System", "Audio")),
-       *(f"Core::{target}:check" for target in ("macos", "ios") if sys.platform != "darwin")]
+         for name in ("Game", "UI", "GPU", "Net", "Crypto", "System", "Audio") if (name, target) != ("UI", "android")),  # it needs Android's classes
+       *(f"Core::{target}:check" for target in (("linux",) if sys.platform == "darwin" else ("macos", "ios")))]
 BESIDE = 5  # how many packages are built at once
 KEEP = 3  # days, since a store that stays from one run of the suite to the next gets all of Core anew after each change of the engine
 
@@ -69,16 +70,31 @@ def leave_with_parent() -> None:
     threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
 
 
+def before(each: str, packages: list[str]) -> set[str]:
+    """Those of `packages` that make what this one needs too: it uses them, for the same system, and then the whole package comes before
+    the check of the same. Side by side, both would make it."""
+    name, profile, target, only = (*each.split(":"), "", "", "")[:4]
+    file = CORE.parent / name / "btrc.toml"
+    uses = {used.rpartition(".")[2] for used in tomllib.loads(file.read_text())["package"].get("stdlib", ())} if file.exists() else {"Core"}
+    whole = ":".join((name, profile, target)).rstrip(":")
+    return {*packages} & {f"{used}:{profile}:{target}{part}".rstrip(":") for used in uses for part in ("", ":check")} | {*packages[:1]} | (
+        {*packages} & {whole} if only else set()) - {each}
+
+
 def fill(store: Path, packages: list[str], jobs: int) -> None:
-    """Builds the first package alone, since the others use what it makes, and then several at once. The last line says
-    what the store hasn't got."""
-    started, wrong = time.perf_counter(), []
+    """Builds the first package alone, since the others use what it makes, and then several at once, each after those that it uses. The
+    last line says what the store hasn't got."""
+    started, wrong, left, running, done = time.perf_counter(), [], dict.fromkeys(packages), {}, set()
     with ProcessPoolExecutor(BESIDE, initializer=leave_with_parent) as pool:
-        first = made(store, packages[0], jobs)
-        others = [pool.submit(made, store, each, max(2, jobs // 3)) for each in packages[1:]]
-        for each, (said, errors) in zip(packages, (first, *(other.result() for other in others))):
-            print(said, *errors[:2], sep="\n  ", flush=True)
-            wrong += [each] * bool(errors)
+        while left or running:
+            for each in [each for each in left if before(each, packages) - {each} <= done and len(running) < BESIDE]:
+                del left[each]
+                running[pool.submit(made, store, each, jobs if each == packages[0] else max(2, jobs // 3))] = each
+            for future in wait(running, return_when=FIRST_COMPLETED).done:
+                each, (said, errors) = running.pop(future), future.result()
+                done.add(each)
+                print(said, *errors[:2], sep="\n  ", flush=True)
+                wrong += [each] * bool(errors)
     print(f"{len(packages)} packages in {time.perf_counter() - started:.0f} s" + (
         f", NOT COMPLETE: {', '.join(wrong)}" if wrong else ""))
 

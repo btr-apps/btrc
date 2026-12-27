@@ -105,12 +105,7 @@ class PlayedServer {
 		i64 number = count.add(1);
 		try {
 			serve(PlayedCall(OpenStream(stream), terms), number);
-		} catch (EndOfWire gone) {} catch (PlatformError gone) {} catch (TLSError problem) {
-			// A client that drops a connection which it has kept ends it without this message. That is an end here, as it is for Python's ssl.
-			if (!problem.message().contains("without a close_notify")) {
-				problems.push(f"connection {number}: {problem.message()}");
-			}
-		} catch (IError problem) {
+		} catch (EndOfWire gone) {} catch (PlatformError gone) {} catch (IError problem) {
 			problems.push(f"connection {number}: {problem.message()}");
 		}
 	}

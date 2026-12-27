@@ -6,6 +6,7 @@ import Library.GPU.BindingSets;
 import Library.GPU.D3D12Frames;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Tables;
+import Library.GPU.DXILConstants;
 import Library.GPU.DXILReflect;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
@@ -33,13 +34,15 @@ struct D3D12StageSource {
 	const MemoryRange<u8> code;
 	const DXILShader shader;
 
-	D3D12StageSource(ShaderModule shader, string what) {
+	/// `constants` win over the shader's own.
+	D3D12StageSource(ShaderModule shader, string what, Vector<ShaderSpecConstant> constants) {
 		const MemoryRange<u8>? bytes = shader.binaryBytes;
 		if (shader.format != ShaderFormat.DXIL || bytes == null || bytes.isEmpty) {
 			throw InvalidArgumentError(f"a Direct3D 12 {what} needs a ShaderFormat.DXIL ShaderModule with a compiled container");
 		}
-		self.code = bytes;
-		self.shader = reflectDXIL(bytes, shader.name);
+		DXILShader found = reflectDXIL(bytes, shader.name);
+		self.shader = found;
+		self.code = withConstants(bytes, found.constants, constants);
 		if (self.shader.readsStart && shader.stage != GPUShaderStage.Vertex) {
 			throw dxilError(shader.name, "asks for the first vertex, and only a vertex shader gets it");
 		}
@@ -453,11 +456,11 @@ D3D12RenderPipelineEntry buildD3D12RenderPipeline(ID3D12Device dev, D3D12SubmitQ
 	if (vertexModule == null) {
 		throw missingVertexShader();
 	}
-	D3D12StageSource vertex = D3D12StageSource(vertexModule, "vertex shader");
+	D3D12StageSource vertex = D3D12StageSource(vertexModule, "vertex shader", desc.specializationConstants);
 	D3D12StageSource? pixel = null;
 	ShaderModule? pixelModule = desc.pixelShader;
 	if (pixelModule != null) {
-		pixel = D3D12StageSource(pixelModule, "pixel shader");
+		pixel = D3D12StageSource(pixelModule, "pixel shader", desc.specializationConstants);
 	}
 	Vector<GPUBindingNeed> found = [];
 	vertex.addNeeds(found, BindingStage.First);
@@ -484,8 +487,8 @@ D3D12RenderPipelineEntry buildD3D12RenderPipeline(ID3D12Device dev, D3D12SubmitQ
 }
 
 /// Makes a compute pipeline, and adds to `facts` what its shader tells.
-D3D12ComputePipelineEntry buildD3D12ComputePipeline(ID3D12Device dev, D3D12LayoutCache layouts, ShaderModule shader, GPUPipelineFacts facts) {
-	D3D12StageSource source = D3D12StageSource(shader, "compute shader");
+D3D12ComputePipelineEntry buildD3D12ComputePipeline(ID3D12Device dev, D3D12LayoutCache layouts, ShaderModule shader, Vector<ShaderSpecConstant> constants, GPUPipelineFacts facts) {
+	D3D12StageSource source = D3D12StageSource(shader, "compute shader", constants);
 	Vector<GPUBindingNeed> found = [];
 	source.addNeeds(found, BindingStage.First);
 	facts.compiled(found);

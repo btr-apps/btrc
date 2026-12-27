@@ -73,3 +73,88 @@ import Library.Testing.{Expect, Test};
 	]);
 	Expect.equal(found.type("Named")["kind"].text, "choice_set");
 }
+
+/// C11 6.5.8 to 6.5.15: a comparison has the type `int`, and both branches of a choice give it their type.
+@test void aComparisonAndAChoiceHaveValues() {
+	Map<string, string> worth = {
+		"(1 ? 4 : 0)": "4", "0 ? 4 : 1 ? 5 : 6": "5", "1 != 0": "1", "1 == 2": "0", "3 > 2": "1", "2 >= 3": "0", "1 < 1": "0",
+		"1 <= 1": "1", "1 && 2": "1", "1 && 0": "0", "0 || 3": "1", "!0": "1", "!7": "0", "-1 < 0U": "0", "-1 < 0": "1",
+		"-7 / 2": "-3", "-7 % 2": "-1", "1 | 2 == 2": "1", "4 >> 1 > 1": "1", "0 && 1 || 1": "1", "(1 ? 0 : 1U) - 1 > 0": "1",
+		"(((22) & 0xffff) | ((0 != 0) ? 0x10000 : 0) | ((1 != 0) ? 0x20000 : 0) | ((0 != 0) ? 0x40000 : 0))": "131094",
+	};
+	for text, value in worth {
+		Expect.equalItems(Found.read("enum choice { C = " + text + " };", {"V": text}).values(), [f"C={value}", f"V={value}"], text);
+	}
+}
+
+/// The reader doesn't know how large the struct is, so it takes the type of both branches and no value.
+@test void aChoiceThatDependsOnTheSizeOfAStructHasNoValue() {
+	string large = "(sizeof(struct record) > 8)";
+	Found found = Found.read(linesOf([
+		"struct record { int64_t first; int64_t second; };", f"enum choice \{ FIRST = ({large} ? -5 : 6), NEXT \};",
+		f"struct holder \{ char bytes[(!{large} ? 5 : 7)]; \};",
+	]), {"LARGE": large, "MINUS": f"({large} ? -5 : 6)", "AGAIN": f"(({large} ? -5 : 6) + 1)", "WIDE": f"({large} ? 5 : 6ULL)"});
+	Expect.equalItems(found.values(), []);
+	Expect.isTrue(found.hasFailed("choice"));
+	for name in ["LARGE", "MINUS", "AGAIN", "WIDE"] {
+		Expect.isTrue(found.sized.has(name), name);
+	}
+	Expect.equalItems(found.fieldsOf("holder"), ["bytes: char [] {0}"]);
+}
+
+/// A macro that uses itself or stands for nothing has none, and nothing that uses it. So has a cast to an unknown type or a pointer.
+@test void aConstantWithoutAValueGivesNoneToOthers() {
+	Found found = Found.read(linesOf([
+		"static const int *POINTER = 0;", "enum a { EV_A = (POINTER + 1) };", "enum { K1 = UNKNOWN_SYM };", "enum b { EV_B = K1 };",
+		"enum c { EV_C = ((A + 0) + 0) };", "enum d { EV_D =  };", "typedef HANDLE MY_T;", "enum e { EV_E = (MY_T)-1 };",
+		"extern const int BAZ;", "enum f { E1 = 0, E2 = (E1 + 1), E3 = UNKNOWN };", "typedef struct size_s *size_t;",
+		"enum g { EV_G = (size_t)-1 };",
+		"typedef LATER_T LATE;", "typedef int *LATER_T;", "enum h { EV_H = (LATE)-1 };", "typedef PART PARTS;", "typedef float PART;",
+		"enum i { EV_I = (PARTS)-1 };",
+	]), {"A": "((A + 0) + 0)", "NOTHING": "", "LOOP": "LOOP", "CAST": "(MY_T)-1", "USED": "(E1 + 1)", "SIZE": "(size_t)-1"});
+	for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+		Expect.isTrue(found.hasFailed(name), name);
+	}
+	Expect.equalItems(found.values(), ["BAZ=BAZ", "POINTER=POINTER"], "a program reads both when it runs");
+}
+
+/// The others of an enum get its larger type only after the last one, and so does a macro that uses them.
+@test void aMacroSeesTheEnumAsItIsAfterItsLastName() {
+	Found found = Found.read(linesOf([
+		"enum { E1 = 0, E2 = ((E1 - 1) + 2), E3 = 0x80000000U };", "enum { AFTER = (E1 - 1) };",
+		"enum { F1 = 1, F2 = (F1 + 0), F3 = -1, F4 = 0x100000000LL };", "enum { AFTER2 = ((F1 + 0) << 32) };",
+		"enum { G1 = 0, G2 = ((G1 - 1) + 2), G3 = 0x100000000ULL };", "enum { AFTER3 = (G1 - 1) };",
+	]), {"B": "(E1 - 1)", "B2": "(F1 + 0)", "B3": "(G1 - 1)"});
+	Map<string, string> worth = {
+		"B": "4294967295", "AFTER": "4294967295", "B2": "1", "AFTER2": "4294967296", "B3": "18446744073709551615",
+		"AFTER3": "18446744073709551615", "E2": "1", "G2": "1",
+	};
+	for name, value in worth {
+		Expect.equal(found.valueOf(name), value, name);
+	}
+}
+
+/// Each header after the line with its name, as the compiler gives them. Five enums each take one more than the last.
+@test void aConstantUsesTheTypesOfAllHeaders() {
+	Vector<string> lines = ["# 1 \"types.h\" 1", "typedef uint8_t LONG;", "# 2 \"own.h\" 2", "enum E1 { EV1 = (LONG)-1 };"];
+	for (i64 i = 2; i <= 5; i += 1) {
+		lines.push(f"enum E{i} \{ EV{i} = (EV{i - 1} + 1) \};");
+	}
+	Expect.equal(Found.read(linesOf(lines), types = {"LONG": "i32"}).valueOf("EV5"), "259");
+	lines[1] = "typedef int *LONG;";
+	Found lost = Found.read(linesOf(lines), types = {"LONG": "i32"});
+	Expect.equalItems(lost.values(), []);
+	Expect.isTrue(lost.hasFailed("E5"));
+}
+
+/// `CFSTR("hi")` of Apple is a constant text. An open one is none.
+@test void aMacroCanBeAText() {
+	string cast = "((CFStringRef) __builtin___CFStringMakeConstantString";
+	Found found = Found.read("", {
+		"kWakeReason": cast + "(\"\" \"DisplaySleep\" \"\"))", "OPEN": cast + "(\"\" \"hello\" \"world\"",
+		"OPEN2": cast + "(\"\" \"hello\" \"bad\\\" )", "PLAIN": "\"hi\\\\\"", "BAD_S": "\"hello\\\"", "BAD_C": "'\\'",
+		"BAD_C2": "'a\\'",
+	});
+	Expect.equalItems(found.values(), ["PLAIN=\"hi\\\\\"", "kWakeReason=\"DisplaySleep\""]);
+	Expect.equal(Expect.notNull(found.constants["kWakeReason"])["type_hint"].text, "CFStringRef");
+}

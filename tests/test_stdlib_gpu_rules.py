@@ -24,7 +24,7 @@ from gpu_rule_values import VALUES_EXPECTED, VALUES_SRC
 from test_stdlib_gpu_faults import find_lavapipe, vulkan_drivers
 from real_headers import REAL_WINDOWS
 from test_stdlib_gpu_vk_d3d12 import HLSL_KERNEL_SRC, build_d3d12_program, find_wine, find_zig_bin, run_windows_program
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app, run_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, gpu_app_store, make_gpu_app, run_gpu_app
 
 PROGRAM = COMPUTE_IMPORTS + RULES_SRC + CALLS_SRC + VALUES_SRC + COMPUTE_SRC
 
@@ -363,7 +363,7 @@ class GpuRuleTests(unittest.TestCase):
             compile_hlsl(glslang, tmp)
             app = make_gpu_app(tmp, "RulesVulkan", "import Library.GPU.NativeDevice;\nimport Library.System.Env;\nimport Library.System.File;\n" + PROGRAM + VULKAN_MAIN)
             with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             for driver in drivers:
                 with self.subTest(driver=driver or "this computer's"):
@@ -399,7 +399,7 @@ class GpuRuleTests(unittest.TestCase):
                 subprocess.run([glslang, "-V", "-o", f"{name}.spv", f"{name}.comp"], cwd=tmp, check=True, capture_output=True)
             app = make_gpu_app(tmp, "FloatModes", FLOAT_MODES_SRC)
             with cross_target_sdkroot("linux", tmp):
-                res = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+                res = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
             self.assertEqual(res.diagnostics, [])
             env = {**os.environ, "RULES_SPIRV": str(tmp), "LD_LIBRARY_PATH": str(loader)}
             own, lavapipe = (subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=300, env=env | driver)

@@ -3,6 +3,7 @@
 
 import InteropTests.CFOnly;
 import InteropTests.DispatchAndSec;
+import InteropTests.Kernel;
 import InteropTests.Lists;
 import InteropTests.PowerProvider;
 import Library.Interop.Apple.PowerAssertion;
@@ -65,4 +66,17 @@ import Library.Testing.{Expect, Test};
 		Any? described = CFCopyDescription(Expect.notNull(error));
 		Expect.isTrue(described != null);
 	}
+}
+
+/// As an errno, 4 is EINTR, after which a program calls again.
+@test void anErrorNumberOfTheKernelIsNotReadAsAnErrno() {
+	thread_switch(0, i32(SWITCH_OPTION_NONE()), 0);
+	Expect.equal(KERN_INVALID_ARGUMENT(), 4);
+	string said = "";
+	try {
+		thread_switch(0, 99, 0);
+	} catch (PlatformError error) {
+		said = f"{error.kind}: {error.message()}";
+	}
+	Expect.equal(said, "ErrorKind.Other: thread_switch: an error of the library (code 4)");
 }
