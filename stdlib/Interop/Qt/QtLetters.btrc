@@ -49,8 +49,8 @@ class QtHeadings {
 
 	private u64 roleCode(Qt qt) {
 		return qt.codeOf("a heading", () => {
-			QtCodeOf<QtCastCall> code = QtCodeOf<QtCastCall>(QtCastCall((u64 _at, u64 _first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => HEADING));
-			u64 address = addressOfQtCastCall(code.call, 0).w1;
+			QtCodeOf<QtRoleCall> code = QtCodeOf<QtRoleCall>(QtRoleCall((u64 _at, u64 _first, u64 _second, u64 _third, u64 _fourth, u64 _fifth) => HEADING));
+			u64 address = addressOfQtRoleCall(code.call, 0).w1;
 			QtKeptCode kept = code;
 			return (kept, address);
 		});

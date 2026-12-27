@@ -127,9 +127,7 @@ class QtControls {
 					label?.setAlignment(alignmentOfQt(tree, node) | i32(QtAlignmentFlag.AlignTop));
 				}
 				if ((changed & PROP_BIT_HEADING) != 0 && isHeading(tree, node)) {
-					try {
-						readAsHeading(peer.core, true);
-					} catch (PlatformError ignored) {}
+					readAsHeading(peer.core, true);
 				}
 				if ((changed & PROP_BIT_SELECTABLE) != 0) {
 					(peer.core as QLabel?)?.setTextInteractionFlags(isSelectable(tree, node) ? (i32(QtTextInteractionFlag.TextSelectableByMouse) | i32(QtTextInteractionFlag.TextSelectableByKeyboard)) : i32(QtTextInteractionFlag.NoTextInteraction));
