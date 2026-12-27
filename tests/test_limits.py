@@ -216,7 +216,8 @@ class Limits(unittest.TestCase):
                 if "module" in entry:
                     systems.setdefault(entry["module"], set()).update(entry.get("os", everywhere))
             for file in path.parent.rglob("*.btrc"):
-                if next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
+                # What a build or a check has left there isn't part of the library.
+                if "build" not in file.relative_to(path.parent).parts and next(folder for folder in file.parents if (folder / "btrc.toml").exists()) == path.parent:
                     files[file] = ".".join((package["package"]["name"], *file.relative_to(path.parent).with_suffix("").parts))
         imports = {file: [f"{path}.{name.strip()}".rstrip(".") for path, names in
                           re.findall(r"^import ([\w.]+?)(?:\.\{([^}]*)\})?;", file.read_text(), re.MULTILINE) for name in names.split(",")]

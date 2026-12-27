@@ -8,7 +8,7 @@ import Library.Crypto.{Legacy, SHA256};
 import Library.Net.{HTTPServer, SocketAddr, TCP};
 import Library.System.{Directory, File, Path};
 import Library.Testing.{Expect, Test};
-import NetTests.{Resources, ServerOfTests, Wire};
+import NetTests.{MessagesInMemory, ServerOfTests, Wire};
 
 @test void everyRouteAnswersWithItsOwnFunction() {
 	Test.needs(TestNeed.Sockets);

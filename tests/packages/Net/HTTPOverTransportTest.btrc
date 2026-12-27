@@ -3,7 +3,7 @@
 import Library.Core.Bytes.Hex;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming};
 import Library.Testing.Expect;
-import NetTests.{HTTPMessagesTest, Resources, Wire};
+import NetTests.MessagesInMemory;
 
 /// Python's gzip.compress(b"compressed-gzip-ok", mtime=0).
 const string GZIP = "1f8b08000000000002ff4bcecf2d284a2d2e4e4dd14dafca2cd0cdcf0600f949b88212000000";
