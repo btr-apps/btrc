@@ -10,7 +10,7 @@ import Library.Core.Collections.{Handle, HandleMap};
 import Library.Geometry.{Point, Rect};
 import Library.Image.Color;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIInput, WinUILook, WinUIMeasures, WinUIMenus, WinUIPeers, WinUIPictures, WinUIQuestion, WinUIReading, WinUIScrolling, WinUIViews, WinUIWindow};
+import Library.UI.Backends.{UIBackend, Win32Backend, Win32Controls, Win32Frames, Win32Look, Win32Menus, Win32Palette, Win32Program, Win32Text, WinUIAccent, WinUIAnswers, WinUIBar, WinUIControls, WinUIFields, WinUIInput, WinUILook, WinUIMeasures, WinUIMenuButtons, WinUIMenus, WinUIPeers, WinUIPictures, WinUIQuestion, WinUIReading, WinUIScrolling, WinUIViews, WinUIWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
@@ -19,7 +19,7 @@ import Library.UI.Question;
 import Library.UI.Services.Menu;
 import Library.UI.Theme;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.Tree.{ControlHost, NodeMenu, Session, ViewTree};
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Win32.RawWin32;
@@ -29,7 +29,7 @@ const u64 BOX_BITS = PROP_BIT_BACKGROUND | PROP_BIT_BORDER_COLOR | PROP_BIT_BORD
 const u64 PICTURE_BITS = PROP_BIT_IMAGE | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND;
 
 /// The views of one window of WinUI.
-public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
+public class WinUIBackend implements IUIBackend, IUIQuestions, IUIMenuButtons, IUITextEditing, IUITypedSteps, IFrameCapture {
 	const WinUIWindow window;
 	private const Win32Program program;
 	private const WinUIViews views;
@@ -41,6 +41,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 	private const Win32Palette colors;
 	private const WinUIControls controls;
 	private const WinUIAnswers answers;
+	private const WinUIMenuButtons menuButtons;
 	private const WinUIReading reading;
 	private const WinUIScrolling scrolling;
 	private const WinUIPictures pictures;
@@ -82,7 +83,9 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		self.colors = colors;
 		WinUIControls controls = WinUIControls(views, program, texts, colors);
 		self.controls = controls;
-		self.answers = WinUIAnswers(peers, controls);
+		WinUIAnswers answers = WinUIAnswers(peers, controls);
+		self.answers = answers;
+		self.menuButtons = WinUIMenuButtons(peers, views, menus, answers);
 		self.reading = WinUIReading(peers, views, controls);
 		self.scrolling = WinUIScrolling(peers);
 		self.pictures = WinUIPictures(views, program, texts, colors);
@@ -95,6 +98,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		};
 		self.watchRoot(window.root);
 		self.answers.backend = self;
+		self.menuButtons.backend = self;
 		self.scrolling.backend = self;
 		self.question.backend = self;
 	}
@@ -191,7 +195,7 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 			if (picker != null && picker.isDropDownOpen) {
 				return;
 			}
-			if (self.input.key(session, peer.core as TextBox?, event)) {
+			if (self.input.key(session, peer != null && isWinUIField(peer.kind) ? peer : null, event)) {
 				event.handled = true;
 			}
 		});
@@ -275,8 +279,31 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 				session.host.setFocus(node);
 			} else if (!hasKeys && session.host.editedNode == node) {
 				session.host.endTextEditing();
+				forgetSteps(self.peers[node]);
 			}
 		});
+	}
+
+	public bool openMenuOf(Handle<View> handle) {
+		return self.live != null && self.menuButtons.openBelow(handle);
+	}
+
+	public bool editText(TextEdit edit) {
+		return self.live != null && editIn(self.peers[self.focusShown], edit);
+	}
+
+	public bool hasTypedStep(bool isRedo) {
+		return self.live != null && hasStepIn(self.peers[self.focusShown], isRedo);
+	}
+
+	public bool takeTypedStep(bool isRedo) {
+		WinUIPeer? peer = self.peers[self.focusShown];
+		if (peer == null || !self.hasTypedStep(isRedo)) {
+			return false;
+		}
+		stepIn(peer, isRedo);
+		self.answer((session) => takeTyped(session.host, self.focusShown, peer));
+		return true;
 	}
 
 	// The window and its display.
@@ -670,6 +697,10 @@ public class WinUIBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		WinUIPeer? peer = self.peers[handle];
 		if (peer == null) {
 			return;
+		}
+		if ((dirtyMask & PROP_BIT_OPENS_MENU) != 0 && opensMenu(tree, handle) && peer.opened == null) {
+			peer = self.menuButtons.change(handle, peer);
+			dirtyMask = ALL_PROPS;
 		}
 		if (peer.kind == ControlKind.Window && (dirtyMask & PROP_BIT_TITLE) != 0) {
 			self.window.setTitle(tree.titleOf(handle));

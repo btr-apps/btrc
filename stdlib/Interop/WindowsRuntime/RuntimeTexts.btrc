@@ -60,3 +60,23 @@ public string givenText(u64 address) {
 		endText(address);
 	}
 }
+
+/// The units of a text that the caller of a function has to end, which this does. It's for a password, which belongs into no string. The caller
+/// wipes them.
+public MemoryRange<u16> givenUnits(u64 address) {
+	try {
+		return address == 0 ? MemoryRange.allocate<u16>(0) : WindowsGetStringRawBuffer(address).readWideStringAt(0, i64(WindowsGetStringLen(address)));
+	} finally {
+		endText(address);
+	}
+}
+
+/// Gives `use` a text of these units for one call of a function, as the number that the function takes.
+public void withUnits(const MemoryRange<u16> units, Function<void(u64)> use) {
+	HString? text = units.isEmpty ? null : WindowsCreateString(units);
+	try {
+		use(text == null ? 0 : text.rawAddress());
+	} finally {
+		text?.close();
+	}
+}

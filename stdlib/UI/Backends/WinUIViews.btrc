@@ -5,7 +5,7 @@
 
 import Library.Core.Bytes.Hex;
 import Library.Interop.WindowsRuntime.RuntimeObject;
-import Library.UI.Backends.{Win32Text, WinUIFonts, WinUISliders};
+import Library.UI.Backends.{Win32Text, WinUIFields, WinUIFonts, WinUISliders};
 import Library.UI.RawWinUI;
 import Library.UI.Win32.RawWin32;
 import Library.UI.WinUI.{Classes, Raw};
@@ -31,8 +31,10 @@ class WinUIViews {
 	private const StackPanelStatics stacks = StackPanelStatics();
 	private const TextBlockStatics texts = TextBlockStatics();
 	private const ButtonStatics buttons = ButtonStatics();
+	private const DropDownButtonStatics menuButtons = DropDownButtonStatics();
 	private const ToggleSwitchStatics switches = ToggleSwitchStatics();
 	private const TextBoxStatics fields = TextBoxStatics();
+	private const PasswordBoxStatics hiddenFields = PasswordBoxStatics();
 	private const SliderStatics sliders = SliderStatics();
 	private const SpokenPeers sliderPeers = SpokenPeers();
 	private const ComboBoxStatics pickers = ComboBoxStatics();
@@ -113,6 +115,13 @@ class WinUIViews {
 		return made;
 	}
 
+	/// A button that opens a menu, with WinUI's arrow for that.
+	DropDownButton menuButton(bool isAsked = false) {
+		DropDownButton made = self.menuButtons.make();
+		self.fit(made, isAsked);
+		return made;
+	}
+
 	/// The button that opens and closes a row of a tree. Only its arrow is seen, until the pointer is on it.
 	Button opener() {
 		Button made = self.button();
@@ -134,6 +143,24 @@ class WinUIViews {
 	TextBox field(bool isAsked = false) {
 		TextBox made = self.fields.make();
 		self.fit(made, isAsked);
+		return made;
+	}
+
+	/// A field that shows dots for what is typed.
+	PasswordBox hiddenField() {
+		PasswordBox made = self.hiddenFields.make();
+		self.fit(made);
+		return made;
+	}
+
+	/// A field of several lines. It scrolls when it has more of them than it has room for.
+	TextBox area() {
+		TextBox made = self.field();
+		made.acceptsReturn = true;
+		made.textWrapping = TextWrapping.Wrap;
+		made.isSpellCheckEnabled = true;
+		self.setPadding(made, TEXT_LEFT, TEXT_TOP, TEXT_RIGHT, TEXT_BOTTOM);
+		self.scrollers.setVerticalScrollBarVisibility(made, ScrollBarVisibility.Auto);
 		return made;
 	}
 

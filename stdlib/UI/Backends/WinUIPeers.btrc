@@ -121,6 +121,8 @@ class WinUIPeer {
 	Vector<Thumb> knobs = [];
 	/// What a click with the right button opens.
 	KeptMenu? menu = null;
+	/// The menu that WinUI opens for a press on this button, with the rows of `menu`.
+	MenuFlyout? opened = null;
 	/// What the control tells the session.
 	const RuntimeHandlers handlers = RuntimeHandlers();
 	Handle<View> parent = Handle();
@@ -196,13 +198,13 @@ class WinUIPeer {
 }
 
 @realtime bool isWinUIField(ControlKind kind) {
-	return kind == ControlKind.TextField || kind == ControlKind.SearchField;
+	return kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.PasswordField || kind == ControlKind.TextArea;
 }
 
 /// Whether WinUI has a control for `kind` that a person uses.
 @realtime bool isWinUIControl(ControlKind kind) {
 	switch (kind) {
-		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
+		case ControlKind.Button, ControlKind.Disclosure, ControlKind.Switch, ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea, ControlKind.Slider, ControlKind.Picker, ControlKind.SegmentedControl:
 			return true;
 		default:
 			return false;
@@ -222,6 +224,10 @@ WinUIPeer peerFor(WinUIViews views, ControlKind kind) {
 			return WinUIPeer(kind, views.toggle());
 		case ControlKind.TextField, ControlKind.SearchField:
 			return WinUIPeer(kind, views.field());
+		case ControlKind.PasswordField:
+			return WinUIPeer(kind, views.hiddenField());
+		case ControlKind.TextArea:
+			return WinUIPeer(kind, views.area());
 		case ControlKind.Slider:
 			SpokenSlider slider = views.slider();
 			WinUIPeer made = WinUIPeer(kind, slider.slider);
