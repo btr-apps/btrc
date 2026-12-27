@@ -1,0 +1,461 @@
+//! `HTTPClient` with servers that speak HTTP/2: what it sends, what it makes of answers, and when it asks again.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Core.Concurrency.{Atomic, Mutex, Task};
+import Library.Core.Time.Clock;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, HTTPService, TLSConfig};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, HTTP2Wire, MessagesInMemory, PlayedServer, Wire};
+
+/// A client that waits 1.5 s for the next byte, takes bodies of 4 MB and headers of 20000 bytes.
+HTTPClient impatient() {
+	HTTPClientConfig config = patient();
+	config.readTimeoutMs = 1500;
+	config.maxBodyBytes = 4000000;
+	config.maxHeaderBytes = 20000;
+	return HTTPClient(config);
+}
+
+/// A server of HTTP/2 that says these settings at the start of each connection.
+PlayedServer serving(@send Function<void(PlayedCall, i64)> serve, i64 streams = 0, i64 room = 0) {
+	return PlayedServer(serve, "h2", 8, streams, room);
+}
+
+/// What comes back for a request, or what went wrong.
+@send string asked(HTTPClient client, string url) {
+	try {
+		HTTPResponse got = client.get(url);
+		return f"{got.version} {got.statusCode} {got.bodyText()}";
+	} catch (IError e) {
+		return e.message();
+	}
+}
+
+/// What comes back for all of these at once, each from a thread of its own.
+Vector<string> askedTogether(HTTPClient client, Vector<string> urls) {
+	Vector<Task<string>> tasks = [];
+	for url in urls {
+		tasks.push(spawn(() => asked(client, url)));
+	}
+	return tasks.map((task) => task.join());
+}
+
+MemoryRange<u8> lettersA(i64 count) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(count);
+	made.fill('a');
+	return made;
+}
+
+/// The headers of a request that came, in the order of their names.
+string sortedHeaders(Vector<(string, string)> headers) {
+	Vector<string> lines = headers.map((header) => {
+		var (name, value) = header;
+		return f"{name}: {value}";
+	});
+	lines.sort();
+	return string.join(lines, "\n");
+}
+
+@test(timeoutMs = 60000) void requestsAndTheirAnswersArriveWhole() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> heads = Mutex<Vector<string>>([]);
+	Mutex<Vector<string>> places = Mutex<Vector<string>>([]);
+	Mutex<Vector<bool>> bodies = Mutex<Vector<bool>>([]);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		while (true) {
+			i64 number = host.next();
+			WireStream asked = host.stream(number);
+			heads.lock().value.push(sortedHeaders(asked.headers));
+			places.lock().value.push(f"{connection} {number}");
+			bodies.lock().value.push(asked.body == lettersA(asked.body.length));
+			switch (asked.header(":path")) {
+				case "/big":
+					// In frames with bytes that only make them longer, and more headers behind the body.
+					MemoryRange<u8> big = anyBytes(3000000);
+					host.send([answerHead(number, status = 103), answerHead(number, [("content-length", "3000000")])]);
+					for (i64 at = 0; at < big.length; at += 16000) {
+						host.send([frame(DATA, PADDED, number, joined([Hex.decode("09"), big.subrange(at, Math.min(16000, big.length - at)), MemoryRange.allocate<u8>(9)]))]);
+					}
+					host.send([frame(HEADERS, END | END_HEADERS, number, packed([("x-sum", "1")]))]);
+				case "/nothing":
+					host.send([answerHead(number, status = 204, ends = true)]);
+				case "/head":
+					host.send([answerHead(number, [("content-length", "70")], ends = true)]);
+				case "/parts":
+					// The headers in three frames, with other names that go into the table and come from there.
+					MemoryRange<u8> whole = joined([packed([(":status", "200")]), packed([("x-long", "y".repeat(200))], 0x40), Hex.decode("be")]);
+					host.send([frame(HEADERS, 0, number, whole.sliceTo(3)), frame(CONTINUATION, 0, number, whole.subrange(3, 87)), frame(CONTINUATION, END_HEADERS, number, whole.sliceFrom(90)), frame(DATA, END, number, "parts".toBytes())]);
+				default:
+					host.replyText(number, f"{asked.body.length}");
+			}
+		}
+	});
+	HTTPClient client = impatient();
+	HTTPHeaders headers = HTTPHeaders();
+	for each in [("Connection", "keep-alive"), ("TE", "trailers"), ("Authorization", "Basic abc"), ("X-Two", "1"), ("X-Two", "2")] {
+		var (name, value) = each;
+		headers.add(name, value);
+	}
+	Expect.equal(asked(client, server.origin + "/a?b=c"), "HTTP/2 200 0");
+	Expect.equal(shown(client.post(server.origin + "/upload", lettersA(700000), headers)), "200 700000");
+	Expect.equal(shown(client.post(server.origin + "/upload", lettersA(0))), "200 0");
+	Expect.isTrue(client.get(server.origin + "/big").body == anyBytes(3000000), "a long body comes whole");
+	Expect.equal(asked(client, server.origin + "/nothing"), "HTTP/2 204 ");
+	Expect.equal(shown(client.head(server.origin + "/head")), "200 ");
+	HTTPResponse parts = client.get(server.origin + "/parts");
+	Expect.equal(shown(parts), "200 parts");
+	Expect.equal(parts.headers.count("x-long"), 2);
+	client.stop();
+	server.stop();
+	Expect.equalItems(places.lock().value, ["0 1", "0 3", "0 5", "0 7", "0 9", "0 11", "0 13"]);
+	Expect.isTrue(!bodies.lock().value.contains(false), "every body came whole");
+	string place = server.origin.sliceFrom("https://".length);
+	string common = "accept-encoding: gzip, deflate, br\naccept: */*";
+	Expect.equal(heads.lock().value[0], f":authority: {place}\n:method: GET\n:path: /a?b=c\n:scheme: https\n{common}\nuser-agent: btrc");
+	Expect.equal(heads.lock().value[1], f":authority: {place}\n:method: POST\n:path: /upload\n:scheme: https\n{common}\nauthorization: Basic abc\ncontent-length: 700000\nte: trailers\nuser-agent: btrc\nx-two: 1\nx-two: 2");
+	Expect.contains(heads.lock().value[2], "content-length: 0\n");
+	Expect.contains(heads.lock().value[5], ":method: HEAD\n");
+}
+
+/// Threads that all want the same server get one connection, and as many streams as it allows.
+@test(timeoutMs = 90000) void threadsShareOneConnection() {
+	Test.needs(TestNeed.Sockets);
+	Atomic<i64> connections = Atomic<i64>(0);
+	Atomic<i64> most = Atomic<i64>(0);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		connections.add(1);
+		while (true) {
+			Vector<i64> numbers = [host.next()];
+			i64 count = host.pongs.length;
+			host.send([frame(PING, data = "are more".toBytes())]);
+			while (host.pongs.length == count) {
+				host.read();
+			}
+			while (host.hasNext()) {
+				numbers.push(host.next());
+			}
+			most.set(Math.max(most.get(), numbers.length));
+			while (!numbers.isEmpty) {
+				i64 number = numbers.pop() || 0;
+				host.replyText(number, host.stream(number).header(":path"));
+			}
+		}
+	}, streams = 5);
+	HTTPClient client = impatient();
+	Vector<string> paths = [];
+	for (i64 i = 0; i < 20; i += 1) {
+		paths.push(f"/{i}");
+	}
+	for (i64 round = 0; round < 2; round += 1) {
+		// Only the second time does the client know from the start how many it may send at once.
+		most.set(0);
+		Expect.equalItems(askedTogether(client, paths.map((path) => server.origin + path)), paths.map((path) => f"HTTP/2 200 {path}"));
+	}
+	// All threads of the pool wait for answers, and nobody else is there to read them.
+	Atomic<i64> good = Atomic<i64>(0);
+	Vector<i64> numbers = [];
+	for (i64 i = 0; i < 300; i += 1) {
+		numbers.push(i);
+	}
+	string origin = server.origin;
+	parallel for number in numbers {
+		if (asked(client, f"{origin}/x?{number}").endsWith(f"?{number}")) {
+			good.add(1);
+		}
+	}
+	Expect.equal(good.get(), 300);
+	client.stop();
+	server.stop();
+	Expect.equal(connections.get(), 1);
+	Expect.greaterThan(most.get(), 1);
+	Expect.lessThan(most.get(), 6);
+}
+
+@test(timeoutMs = 60000) void aClientSendsNoMoreThanTheServerHasRoomFor() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<i64>> had = Mutex<Vector<i64>>([]);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		// A client may send before it knows how much the server wants, so this one hears of that first.
+		host.replyText(host.next(), "ready");
+		host.setGiving(false);
+		WireStream body = host.stream(3);
+		while (body.bytes.length < 10) {
+			host.read();
+		}
+		host.settle();
+		had.lock().value.push(body.bytes.length);
+		// The client has used up the window, and one that grows by less than nothing takes some back.
+		host.send([settings([(INITIAL_WINDOW, 4)]), window(3, 7), window(0, 1000)]);
+		while (body.bytes.length < 11) {
+			host.read();
+		}
+		host.settle();
+		had.lock().value.push(body.bytes.length);
+		host.send([window(3, 1000)]);
+		host.replyText(host.next(), f"{body.bytes.length}");
+		host.ends();
+	}, room = 10);
+	HTTPClient client = impatient();
+	Expect.equal(asked(client, server.origin + "/"), "HTTP/2 200 ready");
+	Expect.equal(shown(client.post(server.origin + "/", lettersA(1000))), "200 1000");
+	client.stop();
+	server.stop();
+	Expect.equalItems(had.lock().value, [10, 11]);
+}
+
+@test(timeoutMs = 60000) void anAnswerBeforeTheRequestIsOutEndsTheRequest() {
+	Test.needs(TestNeed.Sockets);
+	Atomic<i64> reset = Atomic<i64>(-1);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		host.setGiving(false);
+		while (host.stream(1).bytes.length == 0) {
+			host.read();
+		}
+		host.reply(1, "too large".toBytes(), 413);
+		host.setGiving(true);
+		i64 number = host.next();
+		reset.set(host.stream(1).reset || -1);
+		host.replyText(number, "next");
+		host.ends();
+	});
+	HTTPClient client = impatient();
+	Expect.equal(shown(client.post(server.origin + "/", lettersA(3000000))), "413 too large");
+	Expect.equal(asked(client, server.origin + "/"), "HTTP/2 200 next");
+	client.stop();
+	server.stop();
+	Expect.equal(reset.get(), CANCEL);
+}
+
+@test(timeoutMs = 60000) void aRequestGoesOutAgainIfTheServerHasntLookedAtIt() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> seen = Mutex<Vector<string>>([]);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		while (true) {
+			i64 number = host.next();
+			string path = host.stream(number).header(":path");
+			i64 times = 0;
+			{
+				MutexGuard<Vector<string>> all = seen.lock();
+				all.value.push(f"{connection} {path}");
+				times = all.value.filter((line) => line.endsWith(path)).length;
+			}
+			switch (path) {
+				case "/refused":
+					if (times < 3) {
+						host.send([resets(number, REFUSED_STREAM)]);
+					} else {
+						host.replyText(number, path);
+					}
+				case "/busy":
+					host.send([resets(number, REFUSED_STREAM)]);
+				case "/going":
+					if (times < 2) {
+						// The server ends, and hasn't looked at this one.
+						host.send([frame(GO_AWAY, data = joined([number32(number - 2), number32(NO_ERROR)]))]);
+					} else {
+						host.replyText(number, path);
+					}
+				case "/lost":
+					if (times < 2) {
+						return;
+					}
+					host.replyText(number, path);
+				case "/given-up":
+					host.send([answerHead(number), resets(number, 2)]);
+				default:
+					host.replyText(number, path);
+			}
+		}
+	});
+	HTTPClient client = impatient();
+	string url = server.origin;
+	Expect.equal(shown(client.post(url + "/refused", lettersA(10))), "200 /refused");
+	Expect.equal(asked(client, url.replace("https://", "https://user:password@") + "/busy"), f"HTTPClient '{url}/busy': the server has ended 5 connections without an answer");
+	Expect.equal(shown(client.post(url + "/going", lettersA(10))), "200 /going");
+	Expect.equal(asked(client, url + "/lost"), "HTTP/2 200 /lost");
+	seen.lock().value.clear();
+	// Nobody knows whether the server has done something about it.
+	Expect.throws(() => {
+		client.post(url + "/lost", lettersA(10));
+	}, f"HTTPClient '{url}/lost': the connection has ended before the answer");
+	Expect.equal(asked(client, url + "/given-up"), f"HTTPClient '{url}/given-up': the server has given up the answer (HTTP/2 code 2)");
+	client.stop();
+	server.stop();
+	Expect.equalItems(seen.lock().value, ["2 /lost", "3 /given-up"]);
+}
+
+/// The frames that break a rule for a request to `path`, or null if it asks for a right answer.
+MemoryRange<u8>? wrongAnswer(string path, i64 number) {
+	MemoryRange<u8> good = packed([(":status", "200")]);
+	switch (path) {
+		case "/capital":
+			return answerHead(number, [("X-Name", "1")]);
+		case "/connection":
+			return answerHead(number, [("connection", "close")]);
+		case "/no-status":
+			return frame(HEADERS, END | END_HEADERS, number, packed([("x-name", "1")]));
+		case "/late-status":
+			return frame(HEADERS, END_HEADERS, number, packed([("x-name", "1"), (":status", "200")]));
+		case "/two":
+			return answerHead(number, [(":status", "200")]);
+		case "/short-status":
+			return answerHead(number, status = 20);
+		case "/switch":
+			return answerHead(number, status = 101);
+		case "/interim":
+			return joined([times(20, answerHead(number, status = 100)), answerHead(number, ends = true)]);
+		case "/long-headers":
+			return joined([frame(HEADERS, 0, number, joined([good, packed([("x-long", "y".repeat(15000))])])), frame(CONTINUATION, END_HEADERS, number, packed([("x-longer", "y".repeat(6000))]))]);
+		case "/lengths":
+			return answerHead(number, [("content-length", "1"), ("content-length", "2")]);
+		case "/no-number":
+			return answerHead(number, [("content-length", "+1")]);
+		case "/huge":
+			return answerHead(number, [("content-length", "4000001")]);
+		case "/longer":
+			return joined([answerHead(number, [("content-length", "3")]), frame(DATA, END, number, "four".toBytes())]);
+		case "/shorter":
+			return joined([answerHead(number, [("content-length", "5")]), frame(DATA, END, number, "four".toBytes())]);
+		case "/endless":
+			return joined([answerHead(number), times(251, frame(DATA, 0, number, MemoryRange.allocate<u8>(16000)))]);
+		case "/data-first":
+			return frame(DATA, END, number, "x".toBytes());
+		case "/trailers":
+			return joined([answerHead(number), frame(HEADERS, END_HEADERS, number, packed([("x-name", "1")]))]);
+		case "/push":
+			return frame(PUSH, END_HEADERS, number, joined([number32(2), good]));
+		case "/own":
+			return frame(HEADERS, END_HEADERS, 2, good);
+		case "/later":
+			return frame(DATA, 0, number + 2, "x".toBytes());
+		case "/code":
+			return frame(HEADERS, END_HEADERS, number, Hex.decode("ff".repeat(11)));
+		default:
+			return null;
+	}
+}
+
+@test(timeoutMs = 90000) void anAnswerThatBreaksARuleIsAnErrorThatSaysWhich() {
+	Test.needs(TestNeed.Sockets);
+	Atomic<i64> connections = Atomic<i64>(0);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		connections.add(1);
+		while (true) {
+			i64 number = host.next();
+			MemoryRange<u8>? wrong = wrongAnswer(host.stream(number).header(":path"), number);
+			if (wrong == null) {
+				host.replyText(number, "fine");
+			} else {
+				host.send([wrong]);
+			}
+		}
+	});
+	HTTPClient client = impatient();
+	for each in [("/capital", "a header has capital letters in its name"), ("/connection", "a header is about the connection"), ("/no-status", "an answer ends before it begins"), ("/late-status", "a header with a colon doesn't belong where it is"), ("/two", "a header with a colon doesn't belong where it is"), ("/short-status", "the status of an answer isn't a number from 100 to 999"), ("/switch", "the HTTP server switched protocols without being asked"), ("/interim", "exceeded maximum HTTP 1xx interim responses"), ("/long-headers", "HTTP header exceeds 20000 bytes"), ("/lengths", "an answer has more than one Content-Length"), ("/no-number", "the Content-Length isn't a number"), ("/huge", "HTTP body of 4000001 bytes exceeds 4000000 bytes"), ("/longer", "the body is longer than its Content-Length"), ("/shorter", "the body is shorter than its Content-Length"), ("/endless", "HTTP body exceeds 4000000 bytes"), ("/data-first", "data came where no body belongs"), ("/trailers", "the headers behind the body aren't the end of the answer")] {
+		var (path, problem) = each;
+		string said = asked(client, server.origin + path);
+		Expect.isTrue(said.startsWith(problem), f"{path}: {said}");
+		Expect.equal(asked(client, server.origin + "/"), "HTTP/2 200 fine", f"after {path}");
+	}
+	Expect.equal(connections.get(), 1, "a mistake in one answer leaves the connection");
+	i64 known = 1;
+	for each in [("/push", "nobody may push anything here"), ("/own", "a frame is for a stream that hasn't begun"), ("/later", "a frame is for a stream that hasn't begun"), ("/code", "")] {
+		var (path, problem) = each;
+		string said = asked(client, server.origin + path);
+		Expect.isTrue(said.startsWith(f"the HTTP/2 server broke a rule: {problem}"), f"{path}: {said}");
+		Expect.equal(asked(client, server.origin + "/"), "HTTP/2 200 fine", f"after {path}");
+		known += 1;
+		Expect.equal(connections.get(), known, f"{path} ends the connection");
+	}
+	client.stop();
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void aServerThatSaysNothingIsGivenUp() {
+	Test.needs(TestNeed.Sockets);
+	Atomic<i64> connections = Atomic<i64>(0);
+	Atomic<i64> reset = Atomic<i64>(-1);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		connections.add(1);
+		while (true) {
+			i64 number = host.next();
+			WireStream asked = host.stream(number);
+			if (asked.header(":path") != "/quiet") {
+				host.replyText(number, "fine");
+				continue;
+			}
+			while (asked.reset == null) {
+				host.read();
+			}
+			reset.set(asked.reset || -1);
+		}
+	});
+	HTTPClient client = impatient();
+	Expect.equal(asked(client, server.origin + "/"), "HTTP/2 200 fine");
+	i64 start = Clock.monotonicMillis();
+	Expect.equal(asked(client, server.origin + "/quiet"), f"HTTPClient '{server.origin}/quiet': timed out");
+	Expect.greaterThan(Clock.monotonicMillis() - start, 1400);
+	// That connection may be dead, so the next request goes over another one.
+	Expect.equal(asked(client, server.origin + "/"), "HTTP/2 200 fine");
+	client.stop();
+	server.stop();
+	Expect.equal(reset.get(), CANCEL);
+	Expect.equal(connections.get(), 2);
+}
+
+@test(timeoutMs = 60000) void aClientThatStopsSaysGoodbye() {
+	Test.needs(TestNeed.Sockets);
+	Atomic<i64> gone = Atomic<i64>(-1);
+	PlayedServer server = serving((call, connection) => {
+		HTTP2Wire host = call.host();
+		host.replyText(host.next(), "fine");
+		gone.set(host.ends() || -1);
+	});
+	HTTPClient client = impatient();
+	Expect.equal(asked(client, server.origin), "HTTP/2 200 fine");
+	client.stop();
+	Expect.equal(asked(client, server.origin), "the client has stopped");
+	server.stop();
+	Expect.equal(gone.get(), NO_ERROR);
+}
+
+/// A server of the library that sends back what it gets.
+HTTPServer secureEcho() {
+	HTTPRoutes routes = HTTPRoutes();
+	routes.always("/health", HTTPResponse.withText(200, "fine"));
+	routes.post("/echo", (request) => {
+		MemoryRange<u8> body = request.body.clone();
+		return HTTPResponse(200, "", null, body);
+	});
+	HTTPServerLimits limits = HTTPServerLimits();
+	limits.maxBodyBytes = 4000000;
+	return HTTPServer.start(here(), routes, limits = limits, tls = TLSServerConfig(serverIdentity()));
+}
+
+@test(timeoutMs = 60000) void aClientFindsOurServerAgainAfterItWasGone() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = secureEcho();
+	HTTPClient client = impatient();
+	string url = f"https://localhost:{server.address.port}";
+	HTTPResponse echoed = client.post(url + "/echo", lettersA(3000000));
+	Expect.equal(echoed.version, "HTTP/2");
+	Expect.isTrue(echoed.body == lettersA(3000000), "a long body comes back");
+	Vector<string> urls = [];
+	for (i64 i = 0; i < 50; i += 1) {
+		urls.push(url + "/health");
+	}
+	Expect.equalItems(askedTogether(client, urls), urls.map((each) => "HTTP/2 200 fine"));
+	server.stop(1000);
+	Expect.contains(asked(client, url + "/health"), "connection refused");
+	HTTPServer other = secureEcho();
+	Expect.equal(asked(client, f"https://localhost:{other.address.port}/health"), "HTTP/2 200 fine");
+	client.stop();
+	other.stop();
+}

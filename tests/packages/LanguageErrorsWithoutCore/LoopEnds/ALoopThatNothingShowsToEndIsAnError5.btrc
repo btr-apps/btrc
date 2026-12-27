@@ -1,0 +1,8 @@
+//! Loops in realtime code end: by a number that each round moves to a limit, or by `@proven("why")`.
+
+@realtime void run(i64 start, i64 step) {
+	i64 n = start;
+	for (i64 i = 0; i < n; i -= 1) {} // 2: error E0136: nothing shows that this 'for' ends: compare a number that each round moves with a limit, or say why it ends with '@proven("why")', in the body of 'for'
+}
+
+void aLoopThatNothingShowsToEndIsAnError5() {}

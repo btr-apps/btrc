@@ -1,0 +1,55 @@
+//! The use of the whole computer on Linux and Android.
+
+import Library.System.Computer;
+import Library.System.ProcFile;
+
+const i64 COMPUTER_FILE_BYTES = 4096;
+const i64 COMPUTER_BYTES_PER_KIB = 1024;
+
+/// The columns of the first line of `/proc/stat`: `cpu  user nice system idle iowait irq softirq steal guest guest_nice`. The last two are
+/// in the first two as well.
+const i64 IDLE_COLUMN = 3;
+const i64 WAITING_COLUMN = 4;
+const i64 STAT_COLUMNS = 8;
+
+/// Android shows an app no `/proc/stat`.
+ProcessorTimes? platformProcessorTimes() {
+	try {
+		MemoryRange<u8> text = readProcFile("/proc/stat", MemoryRange.allocate<u8>(COMPUTER_FILE_BYTES));
+		u64 busy = 0;
+		u64 idle = 0;
+		u64 number = 0;
+		i64 column = -1;
+		bool inNumber = false;
+		for byte in text {
+			if (byte >= '0' && byte <= '9') {
+				column += inNumber ? 0 : 1;
+				number = number * 10 + u64(byte - '0');
+				inNumber = true;
+			} else if (inNumber) {
+				if (column == IDLE_COLUMN || column == WAITING_COLUMN) {
+					idle += number;
+				} else {
+					busy += number;
+				}
+				number = 0;
+				inNumber = false;
+			}
+			if (byte == '\n' || column == STAT_COLUMNS) {
+				break;
+			}
+		}
+		return column < IDLE_COLUMN ? null : ProcessorTimes(busy, idle);
+	} catch (PlatformError refused) {
+		return null;
+	}
+}
+
+i64? platformFreeMemory() {
+	try {
+		i64 free = numberAfter(readProcFile("/proc/meminfo", MemoryRange.allocate<u8>(COMPUTER_FILE_BYTES)), "MemAvailable:");
+		return free == 0 ? null : free * COMPUTER_BYTES_PER_KIB;
+	} catch (PlatformError refused) {
+		return null;
+	}
+}

@@ -1,0 +1,79 @@
+//! Programs that only wait while their jobs run. In a page with one thread somebody has to do those jobs meanwhile, and nothing may wait
+//! for ever there.
+
+import Library.Core.Concurrency.{Atomic, JobQueue, Mutex, Thread};
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.Testing.{Expect, Test};
+
+/// Sleeps until `group` has done `count` jobs.
+void sleepUntilDone(JobGroup group, i64 count) {
+	while (group.doneCount < count) {
+		Clock.sleepMillis(1);
+	}
+}
+
+@test void aProgramThatOnlySleepsGetsItsJobsDone() {
+	JobGroup group = JobGroup();
+	Atomic<i64> sum = Atomic<i64>(0);
+	JobQueue<i64> jobs = JobQueue<i64>(group, 16, (i64 number, RunningJob _job) => {
+		sum.add(number);
+	});
+	for (i64 number = 1; number <= 10; number += 1) {
+		jobs.add(number);
+	}
+	sleepUntilDone(group, 10);
+	Expect.equal(sum.get(), 55);
+	// Whoever does the jobs has nothing to do for a while, and hears of the next one.
+	Clock.sleepMillis(20);
+	jobs.add(100);
+	sleepUntilDone(group, 11);
+	Expect.equal(sum.get(), 155);
+}
+
+@test void mainGoesOnWhileAJobWorksForLong() {
+	JobGroup group = JobGroup();
+	Atomic<bool> isWanted = Atomic<bool>(true);
+	JobQueue<i64> jobs = JobQueue<i64>(group, 1, (i64 _number, RunningJob _job) => {
+		while (isWanted.get()) {
+			Thread.giveWay();
+		}
+	});
+	jobs.add(1);
+	Clock.sleepMillis(5);
+	Expect.equal(group.doneCount, 0);
+	isWanted.set(false);
+	sleepUntilDone(group, 1);
+}
+
+/// A job with a locked mutex can't stop in the middle in a page with one thread: another one that wants the mutex could never go on.
+@test void aJobThatGivesWayWithALockedMutexKeepsNobodyWaiting() {
+	JobGroup group = JobGroup(2);
+	Mutex<i64> total = Mutex<i64>(0);
+	JobQueue<i64> jobs = JobQueue<i64>(group, 8, (i64 _number, RunningJob _job) => {
+		for (i64 round = 0; round < 1000; round += 1) {
+			MutexGuard<i64> guard = total.lock();
+			i64 before = guard.value;
+			Thread.giveWay();
+			guard.value = before + 1;
+		}
+	});
+	for (i64 number = 0; number < 8; number += 1) {
+		jobs.add(number);
+	}
+	sleepUntilDone(group, 8);
+	Expect.equal(total.lock().value, 8000);
+}
+
+@test void whoSleepsWithALockedMutexInAPageWithOneThreadHearsOfItAtOnce() {
+	MutexGuard<i64> guard = Mutex<i64>(0).lock();
+	string said = "slept";
+	try {
+		Clock.sleepMillis(1);
+	} catch (PlatformError error) {
+		said = error.message();
+	}
+	guard.unlock();
+	Expect.equal(said, Runtime.hasThreads() ? "slept" : "Clock.sleep: this page has one thread, and it can't wait here: see Runtime.canWait");
+	Clock.sleepMillis(1);
+}

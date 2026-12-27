@@ -57,6 +57,13 @@ symbols = [
 ]
 
 [[native.bindings.callbacks]]
+name = "OnAnswer"
+thread = "caller"
+mode = "c"
+params = [{ name = "context", role = "context", c-type = "void *" }]
+calls = [{ name = "listenAnswer", symbol = "XMLHttpRequest.addEventListener", fn = "callback", ctx = "callbackContext" }]
+
+[[native.bindings.callbacks]]
 name = "OnLoaded"
 thread = "ui"
 mode = "c"

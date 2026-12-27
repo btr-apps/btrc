@@ -1,0 +1,78 @@
+//! A constructor sets each field on every way that goes on, also where it catches an error.
+
+class Failure extends Error {
+	public Failure(string message) {
+		super(message);
+	}
+}
+
+string read(string path) {
+	if (path == "") {
+		throw Failure("no path");
+	}
+	return f"text of {path}";
+}
+
+class CaughtAndNotSet {
+	public string text;
+	public Vector<string> list;
+
+	public CaughtAndNotSet(string path) {
+		self.list = [];
+		try { // 3: error E0116: the constructor must set 'text' on each way through this 'try' that goes on
+			self.text = read(path);
+		} catch (Failure error) {}
+	}
+}
+
+class ReadBehindTheTry {
+	public string text;
+	public Vector<string> list;
+
+	public ReadBehindTheTry(string path) {
+		try {
+			self.text = read(path);
+		} catch (Failure error) {}
+		self.list = [self.text]; // error E0116: 'self' can't be used until the constructor sets 'text' on each way through this 'try' that goes on
+	}
+}
+
+class ReadInTheCatch {
+	public string text;
+	public Vector<string> list;
+
+	public ReadInTheCatch(string path) {
+		self.list = [];
+		try {
+			self.text = read(path);
+		} catch (Failure error) {
+			self.text = self.text; // error E0116: 'self' can't be used until the constructor sets 'text'
+		}
+	}
+}
+
+class SetInOneBranch {
+	public string text;
+	public Vector<string> list;
+
+	public SetInOneBranch(string path) {
+		self.list = [];
+		if (path == "") { // 3: error E0116: the constructor must set 'text' on each way through this 'if' that goes on
+			self.text = path;
+		} else {}
+	}
+}
+
+class ReturnsBefore {
+	public string text;
+	public Vector<string> list;
+
+	public ReturnsBefore(string path) {
+		self.list = [];
+		if (path == "") {
+			return; // 4: error E0116: the constructor returns before it sets 'text'
+		} else {
+			self.text = path;
+		}
+	}
+}

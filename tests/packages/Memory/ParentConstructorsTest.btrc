@@ -1,0 +1,64 @@
+//! What a constructor or a method hands on to its parent class has to be closed by that.
+
+import Library.Testing.Expect;
+
+class Fence {
+	private const i64 id;
+
+	Fence(i64 id) {
+		self.id = id;
+	}
+
+	@noThrow i64 tag() {
+		return self.id;
+	}
+
+	@closes @noThrow void close() {}
+}
+
+/// Closes the fence that it was given, and another one that a method gets.
+class FenceOwner {
+	@closes private Fence fence;
+
+	FenceOwner(@closes Fence fence) {
+		self.fence = fence;
+	}
+
+	i64 swap(@closes Fence other) {
+		i64 tag = other.tag();
+		other.close();
+		return tag;
+	}
+
+	@noThrow i64 tag() {
+		return self.fence.tag();
+	}
+
+	@closes @noThrow void close() {
+		self.fence.close();
+	}
+}
+
+/// Hands what it has to close on to its parent class, which closes it.
+class NamedFenceOwner extends FenceOwner {
+	const string name;
+
+	NamedFenceOwner(string name, @closes Fence fence) {
+		super(fence);
+		self.name = name;
+	}
+
+	override i64 swap(@closes Fence other) {
+		return super.swap(other) + 1;
+	}
+}
+
+@test void aParentTakesWhatItsConstructorAndItsMethodsClose() {
+	NamedFenceOwner owner = NamedFenceOwner("first", Fence(11));
+	try {
+		Expect.equal(owner.tag(), 11);
+		Expect.equal(owner.swap(Fence(12)), 13);
+	} finally {
+		owner.close();
+	}
+}

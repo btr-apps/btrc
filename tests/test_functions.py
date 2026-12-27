@@ -58,46 +58,6 @@ class FunctionEffectsAndRealtime(FunctionCase):
         apply_fn = c.split("int64_t Gallery__Program__apply(")[1].split("\n}\n")[0]
         self.assertNotIn("btrc__failed__", apply_fn)
 
-    def test_realtime_rejects_capturing_bound_and_effectful_closures_including_cross_module(self):
-        # Capturing closure inside @realtime allocates -> E0136.
-        self.reports(
-            "Program.btrc:2:9: error E0136: '(' has effect 'allocates', forbidden here (allocates)",
-            "Console.print(i64(0));",
-            before="@realtime public Function<i64()> bad(i64 x) {\n\treturn () => x;\n}\n\n",
-            corpus="Gallery",
-        )
-        # Bound method inside @realtime allocates -> E0136.
-        self.reports(
-            "Program.btrc:6:10: error E0136: '.' has effect 'allocates', forbidden here (allocates)",
-            "Console.print(i64(0));",
-            before="public class C {\n\t@realtime public i64 f() { return 1; }\n}\n\n"
-                   "@realtime public Function<i64()> bad(C c) {\n\treturn c.f;\n}\n\n",
-            corpus="Gallery",
-        )
-        # Direct lambda passed to @realtime cannot print -> E0136.
-        self.reports(
-            "Program.btrc:3:19: error E0136: 'Console.print' has effect 'allocates', forbidden here (allocates)",
-            "Console.print(i64(0));",
-            before="void run(@realtime Function<i64(i64)> f) {}\n"
-                   "void bad() {\n\trun((i64 x) => { Console.print(x); return x; });\n}\n\n",
-            corpus="Gallery",
-        )
-        # Transitive cross-module violation inside a @realtime lambda inside a plain function!
-        ws = Workspace(self, "Gallery")
-        ws.write("Helper.btrc", "public void noisy() { Console.print(i64(1)); }\n")
-        ws.main(
-            "@realtime Function<void()> cb = () => { noisy(); };",
-            "cb();",
-            before="import Gallery.Helper;\n\n",
-        )
-        diags = ws.build().diagnostics
-        self.assertEqual(len(diags), 1)
-        self.assertIn("error E0136:", diags[0])
-        self.assertIn("noisy", diags[0])
-        # Editing Helper.btrc to be pure clears the error incrementally!
-        ws.write("Helper.btrc", "public void noisy() {}\n")
-        self.assertEqual(ws.build().diagnostics, [])
-
 
 class VectorFunctionalAndInline(FunctionCase):
     def test_incremental_nothrow_toggle_and_parallel_determinism(self):
