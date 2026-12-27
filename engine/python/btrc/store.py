@@ -12,6 +12,8 @@
 
 BTRC_SHARED_STORE can name a second store, which a build looks into for what its own doesn't have and never writes.
 So a build whose own store is empty makes only what is new, as each test does with one store that has Core's results.
+An installed btrc has such a store beside it, in built/store. It has what installed.py makes: `graphs/<id>`, the graph
+of a check of the standard library, and the parse of each of its files.
 
 Entries are written under a temporary name and renamed into place, and one key always names the
 same bytes, so builds running at the same time can share a store without a lock. Bytes that
@@ -33,9 +35,11 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from .build import Damaged, checked, kept, opened, packed, stamp_of, state_key
+from .build import ROOT, Damaged, checked, kept, opened, packed, stamp_of, state_key
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
+LIBRARY = "library-"  # begins the name of a graph of the standard library
+INSTALLED = [store for store in [os.path.join(ROOT, "built", "store")] if os.path.isdir(store)]
 WRITING = 3600 * 10**9  # a temporary file that is this old belongs to a build that was stopped
 
 
@@ -49,8 +53,8 @@ def key(*parts: object) -> str:
 
 
 def places(store: str | Path, *name: str) -> list[str]:
-    """Where a file of a store can be: in the store itself, and in the shared one if there is one."""
-    return [os.path.join(each, *name) for each in (store, os.environ.get("BTRC_SHARED_STORE")) if each]
+    """Where a file of a store can be: in the store itself, in the shared one, and in the one of an installed btrc."""
+    return [os.path.join(each, *name) for each in (store, os.environ.get("BTRC_SHARED_STORE"), *INSTALLED) if each]
 
 
 def saved(store: str | Path, *name: str) -> object:
@@ -125,9 +129,14 @@ def write(path: str | os.PathLike, data: bytes, replace: bool = True) -> list | 
     return stamp
 
 
+def lent(piece: tuple) -> bool:
+    """Whether a piece of a graph is in the file of the library's graph, see installed.py. No build writes there."""
+    return isinstance(piece[0], tuple) and os.path.basename(piece[0][0]).startswith(f"graph-a-{LIBRARY}")
+
+
 def place_of(pieces: dict[str, tuple]) -> str:
-    """The file that a graph's pieces are in, or nothing if none of them has a place yet."""
-    return next((data[0] for data, _ in pieces.values() if isinstance(data, tuple)), "")
+    """The file that a graph's own pieces are in, or nothing if none of them has a place yet."""
+    return next((each[0][0] for each in pieces.values() if isinstance(each[0], tuple) and not lent(each)), "")
 
 
 def other_place(state: str, pieces: dict[str, tuple]) -> str:
@@ -143,9 +152,10 @@ def placed(state: str, pieces: dict[str, tuple]) -> dict[str, tuple]:
     nothing for the next. If more than half of the file would be of no use, all pieces go to the other one."""
     new = {name: checked(piece) for name, piece in pieces.items() if isinstance(piece[0], bytes)}
     path = place_of(pieces)
-    end, used = (stamp_of(path) or (0,))[0], sum(data[2] for data, _ in pieces.values() if isinstance(data, tuple))
+    own = {name: piece for name, piece in pieces.items() if not lent(piece)}
+    end, used = (stamp_of(path) or (0,))[0], sum(data[2] for data, _ in own.values() if isinstance(data, tuple))
     if not path or os.path.islink(path) or end > 2 * used + sum(map(len, new.values())):
-        path, end, new = other_place(state, pieces), 0, {name: checked(piece) for name, piece in pieces.items()}
+        path, end, new = other_place(state, pieces), 0, {name: checked(piece) for name, piece in own.items()}
         write(path, b"".join(new.values()))
     else:
         with open(path, "ab") as file:
@@ -243,7 +253,7 @@ class Store:
             if entry is not None and (path.name == own or (stamp_of(path) or (0, 0))[1] >= cutoff):
                 with suppress(Damaged):
                     live.update(a for part in (kept(entry["graph"], True, self.root)[1] or [{}])[-1].values()
-                                for n, v in opened(part).items() for a in (
+                                if not lent(part) for n, v in opened(part).items() for a in (
                                     *v[3], *([n[1]] if n[0] == "package" else ())))
         deleted = 0
         for path in (path for kind in ("packages/*", "tools/*", "actions/*/*", "blobs/*/*", "lang/*", "compilers/*",

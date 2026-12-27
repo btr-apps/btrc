@@ -118,10 +118,11 @@ class ScriptMachine {
 		ScriptCollector.collectTogether(self, true);
 	}
 
-	/// Notes that the host has let go of the engine, and frees what it doesn't have of it either.
+	/// Notes that the host has let go of the engine, and frees what it doesn't have of it either. What is left keeps nothing of the host's.
 	void end() {
 		self.hasEnded = true;
 		self.release();
+		self.collector.separate();
 		self.collectAtReferences = self.heap.referencesToWaitFor();
 	}
 
@@ -134,6 +135,7 @@ class ScriptMachine {
 		}
 		try {
 			ScriptCollector.collectTogether(self, false);
+			self.collector.separate();
 			self.collectAtReferences = self.heap.referencesToWaitFor();
 		} catch (IError ignored) {}
 	}
