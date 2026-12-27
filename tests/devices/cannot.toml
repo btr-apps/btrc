@@ -245,6 +245,13 @@ tests = [
 ]
 
 [[cannot]]
+why = "a page has no processes, `Env` has no variables there, and there is no POSIX"
+on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
+tests = [
+	"setUpClass (tests.test_system_process.TestSystemProcess)",
+]
+
+[[cannot]]
 why = "looks at this computer: limits the memory of the program there, and a browser is several programs"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
@@ -351,14 +358,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "open: a shader for Direct3D 12 can't have a constant with `@specialize` yet, and the compiler says so"
-on = ["windows"]
-tests = [
-	"tests.test_gpu_specialize.Specialized.test_the_cpu_uses_them",
-	"tests.test_gpu_specialize.Specialized.test_the_gpu_uses_them",
-]
-
-[[cannot]]
 why = "looks at this computer: at the program's process by its number here"
 on = ["windows"]
 tests = [
@@ -410,4 +409,9 @@ on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
 ]
+
+[[cannot]]
+why = "the simulator's MTLCommandBuffer.GPUEndTime is wrong: it says 3.8 ms for 20 million steps that wait for each other, and the program waits 608 ms"
+on = ["iphone", "iphone27", "ipad"]
+tests = ["tests.test_stdlib_gpu_xplat.GpuXplatTests.test_a_frame_that_the_gpu_finishes_late_is_late"]
 

@@ -48,10 +48,9 @@ public class D3D12Backend implements IGPUBackend {
 		self.limits = gpu.limits;
 		GPUResourceTable table = GPUResourceTable();
 		table.loss.reader = gpu;
-		// Direct3D compiles constants into a shader. A view of a multisampled array would need another kind of table.
+		// A view of a multisampled array would need another kind of table.
 		table.features.stencilReferencePerFace = false;
 		table.features.sampledMultisampledArrays = false;
-		table.features.specializationConstants = false;
 		self.resources = table;
 		D3D12Objects made = D3D12Objects(gpu, table.uses);
 		self.finishTimes = made.submits.finishTimes;
@@ -321,7 +320,7 @@ public class D3D12Backend implements IGPUBackend {
 		D3D12Objects d3d = self.live();
 		GPUPipelineFacts facts = GPUPipelineFacts();
 		facts.addNeeds(shader.reflection, BindingStage.First);
-		D3D12ComputePipelineEntry entry = buildD3D12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, facts);
+		D3D12ComputePipelineEntry entry = buildD3D12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, specializationConstants || [], facts);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 		d3d.entries.computePipelines[id] = entry;
 		return id;

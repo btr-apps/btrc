@@ -65,6 +65,15 @@ class Both {
 	}
 }
 
+@requires(n % 2 == 0) i32 halved(i32 n) {
+	return n / 2;
+}
+
+f32x4 column(u32 at) {
+	f32x4x4 all = f32x4x4(1.0);
+	return all[at];
+}
+
 /// Ends the program in the way that `name` says. It throws only what is to leave `main`.
 void endAs(string name) {
 	i64 below = i64(3) - 4;
@@ -105,6 +114,18 @@ void endAs(string name) {
 				return B.all.length;
 			});
 			Console.print(f"{one.join() + two.join()}");
+		case "a precondition after a line":
+			Console.print("before");
+			Console.print(halved(1));
+		case "a column that a matrix hasn't got, after a line":
+			Console.print("before");
+			Console.print(column(9).x);
+		case "an error text between lines":
+			Console.print(i64(1));
+			Console.print("zwei é");
+			Console.printError("fehler ü");
+			Console.print(true);
+			throw Error("the end");
 		default:
 			throw InvalidArgumentError(f"there's no ending '{name}'");
 	}
