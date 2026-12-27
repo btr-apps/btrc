@@ -120,7 +120,7 @@ class Win32Answers {
 				} else if (message == WM_MOUSELEAVE) {
 					self.takeLeave(session, area.window);
 				}
-				if (self.input.pointer(session, area, message, self.placeIn(area, second), self.views.scale)) {
+				if (self.input.pointer(session, area, message, first, self.placeIn(area, second), self.views.scale)) {
 					area.markAll();
 					self.frames.ask();
 				}
@@ -208,7 +208,7 @@ class Win32Answers {
 					self.dragSlider(session, node, peer, second, false);
 					return 0;
 				}
-				self.input.hover(session, self.views.pointIn(control, lowHalf(second), highHalf(second)));
+				self.input.hover(session, first, self.views.pointIn(control, lowHalf(second), highHalf(second)));
 				return null;
 			case WM_MOUSELEAVE:
 				self.hover(session, Handle());

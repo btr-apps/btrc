@@ -353,6 +353,8 @@ const u32 WM_UNDO = 0x0304;
 const u32 EM_UNDO = 0x00C7;
 const u32 WM_IME_COMPOSITION = 0x010F;
 const u64 MK_LBUTTON = 0x0001;
+/// The five buttons of a mouse together.
+const u64 MK_BUTTONS = 0x0073;
 const u64 MK_SHIFT = 0x0004;
 const u64 MK_CONTROL = 0x0008;
 const u32 WS_EX_LAYERED = 0x00080000;

@@ -1,7 +1,7 @@
 //! Windows of Win32 that use themselves, on a display of Windows.
 
 import Library.Testing.{Expect, Test};
-import Win32Tests.{Asking, Look, Settings};
+import Win32Tests.{Asking, Look, Pointing, Settings};
 
 @test(timeoutMs = 300000) void aSettingsWindowIsUsed() {
 	Test.needs(TestNeed.Windows);
@@ -29,6 +29,27 @@ import Win32Tests.{Asking, Look, Settings};
 		"returned"
 	]);
 	useSettings();
+}
+
+@test(timeoutMs = 300000) void aWindowIsPointedAt() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints([
+		"over the view: over 34 24 with 0, a password of 3",
+		"two clicks: pressed at 34 24, click 1, pressed at 34 24, click 2, a password of 3",
+		"a button at the side: nothing, a password of 3",
+		"a notch of the wheel: turned 0 -60, a password of 3",
+		"a notch with Shift: turned -60 0, a password of 3",
+		"the second button opens a menu: true",
+		"after the menu: nothing, a password of 3",
+		"the field hides what it has: true, 3 characters",
+		"two more characters: nothing, a password of 6",
+		"the button opens its menu: true",
+		"a row chosen: duplicated, a password of 6",
+		"ends",
+		"returned"
+	]);
+	usePointer();
 }
 
 @test(timeoutMs = 300000) void aWindowAsks() {

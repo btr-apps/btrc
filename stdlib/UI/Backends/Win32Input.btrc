@@ -27,8 +27,8 @@ class Win32Input {
 	Win32Input() {}
 
 	/// Handles a message of the mouse in `area` at the point `at` of the window, of which one has `scale` pixels. Returns whether the area has to be
-	/// drawn again.
-	bool pointer(UISession session, Win32Area area, u32 message, Point at, f64 scale) {
+	/// drawn again. `held` says which buttons are held.
+	bool pointer(UISession session, Win32Area area, u32 message, u64 held, Point at, f64 scale) {
 		switch (message) {
 			case WM_LBUTTONDOWN:
 				if (self.scroll.press(session, area.rect, at)) {
@@ -44,7 +44,7 @@ class Win32Input {
 				if (self.follow(session, at, scale)) {
 					return false;
 				}
-				self.hover(session, at);
+				self.hover(session, held, at);
 				bool isView = !area.node.isNone && session.host.tree.isValid(area.node) && session.host.tree.kindOf(area.node) == ControlKind.Viewport;
 				// Something else can lie over the scroll view there.
 				bool isSeen = isView && self.scroll.scrollerOf(session.host, session.host.hitTest(at.x, at.y)) == area.node;
@@ -119,9 +119,9 @@ class Win32Input {
 		return true;
 	}
 
-	/// Tells the session that the mouse is over `at` and presses nothing. A finger doesn't do that, and `Win32Touch` tells of a pen.
-	void hover(UISession session, Point at) {
-		if (kindOfMessage() == PointerKind.Mouse) {
+	/// Tells the session that the mouse is over `at`, if none of its buttons is `held`. A finger doesn't do that, and `Win32Touch` tells of a pen.
+	void hover(UISession session, u64 held, Point at) {
+		if ((held & MK_BUTTONS) == 0 && kindOfMessage() == PointerKind.Mouse) {
 			session.dispatchEvent(UISyntheticEvent.Hover(self.mouse(at, pressure = 0.0)));
 		}
 	}

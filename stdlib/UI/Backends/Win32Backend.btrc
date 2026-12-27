@@ -511,7 +511,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 		around.mark(peer.rect);
 		HWND? control = peer.control;
 		if (control != null) {
-			self.controls.update(tree, session?.host, handle, peer.kind, control, dirtyMask, self.views.scale);
+			self.controls.update(tree, session.host, handle, peer.kind, control, dirtyMask, self.views.scale);
 			ValidateRect(control);
 			peer.fieldPrint?.renew();
 			if ((dirtyMask & (PROP_BIT_FONT | PROP_BIT_OPTIONS)) != 0) {

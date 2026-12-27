@@ -1,0 +1,146 @@
+//! Pointing: a window that is pointed at with a mouse, by messages to itself, and prints what its views hear of that.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Concurrency.{Atomic, MainQueue, Task};
+import Library.Core.Reactive.State;
+import Library.Core.Text.SecretText;
+import Library.Interop.Windows.WideString;
+import Library.UI.Input.Pointer;
+import Library.UI.View.{UI, View, Window};
+import Win32Tests.{Raw, Settings};
+
+const u32 WRITE = 0x0102;
+const u32 PRESS_SECOND = 0x0204;
+const u32 RELEASE_SECOND = 0x0205;
+const u32 PRESS_SIDE = 0x020B;
+const u32 RELEASE_SIDE = 0x020C;
+const u32 TURN_WHEEL = 0x020A;
+const u64 WITH_SHIFT = 0x0004;
+const u64 DOWN = 0x28;
+/// A style of a field that shows dots.
+const i64 HIDES_TEXT = 0x0020;
+
+/// What a view was told of, and the rest of the window.
+class Pointed {
+	public const State<SecretText> password = State<SecretText>(SecretText("old".toBytes()));
+	public const Command copy;
+	private const Vector<string> heard = [];
+
+	public Pointed(Commands commands) {
+		self.copy = commands.action("copy", "Duplicate", () => {
+			@weak(self)?.hear("duplicated");
+		});
+	}
+
+	void hear(string what) {
+		self.heard.push(what);
+	}
+
+	void say(string when) {
+		string all = string.join(self.heard, ", ");
+		self.heard.clear();
+		Console.print(f"{when}: {all.isEmpty ? "nothing" : all}, a password of {self.password.value.bytes.length}");
+	}
+}
+
+string placeOf(Pointer pointer) {
+	return f"{i64(Math.round(pointer.at.x))} {i64(Math.round(pointer.at.y))}";
+}
+
+/// A place as a message has it, in points of the window's content.
+i64 packedAt(f64 x, f64 y, f64 scale) {
+	return i64(x * scale) | i64(y * scale) << 16;
+}
+
+void pointAtAll(MainSender<string> questions, Atomic<i64> answered) {
+	Asker app = Asker(questions, answered);
+	HWND top = windowOf("Pointed");
+	f64 scale = f64(GetClientRect(top).right) / 400.0;
+	i64 place = packedAt(50.0, 40.0, scale);
+	app.ask("");
+	PostMessageW(top, MOVE_POINTER, 0, place);
+	app.ask("over the view");
+	for (i64 i = 0; i < 2; i += 1) {
+		PostMessageW(top, PRESS_BUTTON, 1, place);
+		PostMessageW(top, RELEASE_BUTTON, 0, place);
+	}
+	app.ask("two clicks");
+	PostMessageW(top, PRESS_SIDE, 0x10000, place);
+	PostMessageW(top, RELEASE_SIDE, 0x10000, place);
+	app.ask("a button at the side");
+	RECT frame = GetWindowRect(top);
+	RECT content = GetClientRect(top);
+	// The frame is as wide on the left, on the right and below, and the title is above.
+	i64 edge = i64(frame.right - frame.left - content.right) / 2;
+	i64 left = i64(frame.left) + edge + i64(50.0 * scale);
+	i64 above = i64(frame.bottom) - edge - i64(content.bottom) + i64(40.0 * scale);
+	i64 onScreen = (left & 0xFFFF) | (above & 0xFFFF) << 16;
+	PostMessageW(top, TURN_WHEEL, 120 << 16, onScreen);
+	app.ask("a notch of the wheel");
+	PostMessageW(top, TURN_WHEEL, 120 << 16 | WITH_SHIFT, onScreen);
+	app.ask("a notch with Shift");
+	PostMessageW(top, PRESS_SECOND, 2, place);
+	PostMessageW(top, RELEASE_SECOND, 0, place);
+	bool isOpen = waitFor(top, IN_MENU, true);
+	PostMessageW(top, END_MENU, 0, 0);
+	waitFor(top, IN_MENU, false);
+	Console.print(f"the second button opens a menu: {isOpen}");
+	app.ask("after the menu");
+	HWND field = given(controlOf(top, "Edit"));
+	Console.print(f"the field hides what it has: {(GetWindowLongPtrW(field, -16) & HIDES_TEXT) != 0}, {GetWindowTextLengthW(field)} characters");
+	click(field);
+	press(top, 0x23, true);
+	PostMessageW(field, WRITE, 0x78, 1);
+	PostMessageW(field, WRITE, 0xE4, 1);
+	app.ask("two more characters");
+	click(given(FindWindowExW(top, null, utf8ToWideNullTerminated("Button"), utf8ToWideNullTerminated("More"))));
+	isOpen = waitFor(top, IN_MENU, true);
+	PostMessageW(top, PRESS_KEY, DOWN, 1);
+	PostMessageW(top, PRESS_KEY, RETURN, 1);
+	waitFor(top, IN_MENU, false);
+	Console.print(f"the button opens its menu: {isOpen}");
+	app.ask("a row chosen");
+	PostMessageW(top, CLOSE, 0, 0);
+}
+
+/// Opens the window, and returns when it has been pointed at and is closed.
+void usePointer() {
+	MainQueue<string>? kept = null;
+	UI.run((commands) => {
+		Pointed pointed = Pointed(commands);
+		Atomic<i64> answered = Atomic<i64>(0);
+		MainQueue<string> questions = MainQueue<string>((question) => {
+			if (hasInput()) {
+				kept.sender?.send(question);
+				return;
+			}
+			if (!question.isEmpty) {
+				pointed.say(question);
+			}
+			answered.add(1);
+		});
+		kept = questions;
+		MainSender<string> sender = questions.sender;
+		VoidTask using = spawn(() => {
+			try {
+				pointAtAll(sender, answered);
+			} catch (IError error) {
+				Console.printError(error.message());
+			}
+		});
+		using.detach();
+		View box = UI.surface(UI.label("A view")).height(100.0).press((pointer) => {
+			pointed.hear(f"pressed at {placeOf(pointer)}, click {pointer.clicks}");
+		}).hover((pointer) => {
+			if (pointer != null) {
+				pointed.hear(f"over {placeOf(pointer)} with {pointer.pressure}");
+			}
+		}).wheel((_pointer, x, y) => {
+			pointed.hear(f"turned {i64(x)} {i64(y)}");
+		}).menu([pointed.copy]);
+		return [UI.window("Pointed", 400.0, 300.0).body(UI.column([
+			box, UI.passwordField(pointed.password, "Password"), UI.menuButton("More", [pointed.copy]), UI.progress(null)
+		]))];
+	}, () => { Console.print("ends"); });
+	Console.print("returned");
+}

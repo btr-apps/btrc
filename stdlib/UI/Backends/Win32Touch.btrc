@@ -5,7 +5,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Point;
-import Library.UI.Backends.{Win32Constants, Win32Keys, Win32Pointer, Win32Scroll, Win32Views};
+import Library.UI.Backends.{Win32Constants, Win32Frames, Win32Keys, Win32Pointer, Win32Scroll, Win32Views};
 import Library.UI.Input.{Drag, HeldKeys, Pointer};
 import Library.UI.Inspection;
 import Library.UI.Tree.{PointerTakers, Session};
@@ -43,9 +43,9 @@ class Win32Touch {
 	/// What Windows writes into for each message. The youngest record is the first.
 	private const POINTER_INFO fingers = POINTER_INFO(MOST_RECORDS);
 	private const POINTER_PEN_INFO pens = POINTER_PEN_INFO(MOST_RECORDS);
-	private const MemoryRange<u32> count = MemoryRange.allocate<u32>(1);
+	private MemoryRange<u32> count = MemoryRange.allocate<u32>(1);
 	private const GESTUREINFO gesture = GESTUREINFO();
-	private const MemoryRange<GESTURECONFIG> wanted = MemoryRange.allocate<GESTURECONFIG>(3);
+	private MemoryRange<GESTURECONFIG> wanted = MemoryRange.allocate<GESTURECONFIG>(3);
 	/// The scroll view that a gesture moves, and where the fingers were, how far from each other and how they were turned at the last message.
 	private Handle<View> scrolled = Handle();
 	private Point place = Point();
@@ -254,7 +254,7 @@ class Win32Touch {
 		CloseGestureInfoHandle(u64(second));
 		Point moved = Point(at.x - self.place.x, at.y - self.place.y);
 		f64 distance = f64(number & 0xFFFFFFFF);
-		f64 angle = f64(number & 0xFFFF) / 65535.0 * 4.0 * Math.pi - 2.0 * Math.pi;
+		f64 angle = f64(number & 0xFFFF) / 65535.0 * 4.0 * Math.pi() - 2.0 * Math.pi();
 		f64 factor = kind == GID_ZOOM && self.distance > 0.0 ? distance / self.distance : 1.0;
 		// Windows counts a turn to the left as one above 0.
 		f64 turn = kind == GID_ROTATE ? self.angle - angle : 0.0;

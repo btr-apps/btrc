@@ -54,9 +54,9 @@ class ClickCount {
 
 /// All places where the mouse has been since the last message. Windows makes one message of several movements.
 class MousePath {
-	private const MemoryRange<MOUSEMOVEPOINT> asked = MemoryRange.allocate<MOUSEMOVEPOINT>(1);
+	private MemoryRange<MOUSEMOVEPOINT> asked = MemoryRange.allocate<MOUSEMOVEPOINT>(1);
 	/// The youngest one is the first.
-	private const MemoryRange<MOUSEMOVEPOINT> found = MemoryRange.allocate<MOUSEMOVEPOINT>(MOST_PLACES);
+	private MemoryRange<MOUSEMOVEPOINT> found = MemoryRange.allocate<MOUSEMOVEPOINT>(MOST_PLACES);
 	private u32 lastTime = 0;
 	private u32 lastPlace = 0;
 
