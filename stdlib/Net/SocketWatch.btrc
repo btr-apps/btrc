@@ -1,0 +1,44 @@
+//! SocketWatch: the place of a poller that watches a socket.
+
+import Library.Core.Concurrency.AtomicSlot;
+import Library.System.Poller;
+
+/// A place that watches a socket now.
+class WatchingPlace {
+	const PollPlace place;
+
+	WatchingPlace(PollPlace place) {
+		self.place = place;
+	}
+}
+
+/// Has a poller watch one socket. The socket ends that itself, right before it closes.
+///
+/// The system gives the number of a closed socket to the next one that is opened, on any thread. A watch that ended after that would take the
+/// events away from the new one. So nobody else gets to say when it ends, and no code of Net gives a poller the number of a socket.
+class SocketWatch {
+	private const i64 handle;
+	private const AtomicSlot<WatchingPlace> watching = AtomicSlot<WatchingPlace>();
+
+	/// `handle` is the system's number for the socket, or -1 if that is closed.
+	@noThrow SocketWatch(i64 handle) {
+		self.handle = handle;
+	}
+
+	/// Calls `place` from now on when there is something to do for the socket, which can be at once.
+	@blocking(threadWait) @send void start(PollPlace place) {
+		if (self.handle < 0) {
+			throw StateError("a poller can't watch a socket that is closed");
+		}
+		self.watching.tryPut(WatchingPlace(place));
+		place.watch(self.handle);
+	}
+
+	/// For the socket alone. It's fine if there is no watch.
+	@noThrow @blocking(threadWait) @send void end() {
+		WatchingPlace? watching = self.watching.tryTake();
+		if (watching != null) {
+			watching.place.unwatch();
+		}
+	}
+}
