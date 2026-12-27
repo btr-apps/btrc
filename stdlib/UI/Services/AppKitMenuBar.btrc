@@ -95,7 +95,7 @@ class AppKitSystemMenus {
 				hasFile = true;
 				NSMenu_addItem(menu, NSMenuItem_separatorItem());
 				NSMenu_addItem(menu, closeItem());
-			} else if (title == EDIT_MENU) {
+			} else if (title == EDIT_MENU && !hasItem(menu, "Copy")) {
 				NSMenu_addItem(menu, NSMenuItem_separatorItem());
 				for each in [systemItem("Cut", "cut:", "x"), systemItem("Copy", "copy:", "c"), systemItem("Paste", "paste:", "v"), systemItem("Select All", "selectAll:", "a")] {
 					NSMenu_addItem(menu, each);
@@ -135,6 +135,17 @@ class AppKitSystemMenus {
 		NSMenu_insertItem_atIndex(self.windows, item, self.lent.length);
 		self.lent.push(item);
 	}
+}
+
+/// Whether `menu` has an item called `title`. An app with commands of its own for the clipboard keeps those.
+bool hasItem(NSMenu menu, string title) {
+	for (i64 at = 0; at < NSMenu_numberOfItems(menu); at += 1) {
+		NSMenuItem? item = NSMenu_itemAtIndex(menu, at);
+		if (item != null && appKitText(NSMenuItem_title(item)) == title) {
+			return true;
+		}
+	}
+	return false;
 }
 
 NSMenuItem closeItem() {
