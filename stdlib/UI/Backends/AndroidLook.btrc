@@ -54,7 +54,15 @@ const u8 SELECTION_ALPHA = 0x33;
 const f64 ENOUGH_CONTRAST = 4.5;
 /// The same for every text while the person needs a high contrast, and by how much the smooth edges of thin letters lower one.
 const f64 HIGH_CONTRAST = 7.0;
+const f64 LINE_CONTRAST = 3.0;
 const f64 LOST_AT_EDGES = 0.3;
+/// How thick a slider's rail is, and how much room it leaves at its ends for its thumb, in points.
+const f64 SLIDER_RAIL = 4.0;
+const f64 SLIDER_END = 8.0;
+/// `ClipDrawable.HORIZONTAL`, `Gravity.START`, and `Gravity.CENTER_VERTICAL | Gravity.FILL_HORIZONTAL`.
+const i32 CLIP_HORIZONTAL = 1;
+const i32 GRAVITY_START_EDGE = 0x800003;
+const i32 GRAVITY_RAIL = 0x17;
 /// How much of the accent is behind the title of a button.
 const u8 BUTTON_ALPHA = 0x29;
 /// How much darker or lighter a color gets at once that can't be read.
@@ -399,7 +407,11 @@ class AndroidLook {
 
 	/// `color`, or the nearest one that can be read on `ground`: a darker one on a light ground, and a lighter one on a dark ground.
 	Color readable(Color color, Color ground) {
-		f64 least = self.leastContrast + LOST_AT_EDGES;
+		return self.clearOn(color, ground, self.leastContrast + LOST_AT_EDGES);
+	}
+
+	/// `color`, or the nearest one with at least `least` contrast on `ground`.
+	private Color clearOn(Color color, Color ground, f64 least) {
 		if (color.over(ground).contrast(ground) >= least) {
 			return color;
 		}
@@ -411,16 +423,16 @@ class AndroidLook {
 		return made;
 	}
 
-	/// The shape of the system's button, in the room that the system leaves around it and with that around its title.
+	/// The shape of the system's button, with its outline at the view's sides and the system's room around its title.
 	private Drawable buttonShape(Color ground, Color line) {
 		Drawable shape = GradientDrawable_new();
 		GradientDrawable_setColor(shape, argbOf(ground));
 		GradientDrawable_setStroke(shape, i32(Math.max(1.0, Math.round(OUTLINE * self.density))), argbOf(line));
 		GradientDrawable_setCornerRadius(shape, f32(BUTTON_CORNER * self.density));
 		i32 least = i32(Math.round(BUTTON_PART * self.density));
-		GradientDrawable_setPadding(shape, 2 * least, least, 2 * least, least);
+		GradientDrawable_setPadding(shape, 3 * least, least, 3 * least, least);
 		i32 down = i32(Math.round(BUTTON_ROOM_DOWN * self.density));
-		return InsetDrawable_new_1(shape, least, down, least, down);
+		return InsetDrawable_new_1(shape, 0, down, 0, down);
 	}
 
 	/// What is behind a button in a high contrast: the color of the window with a line around it, since only that shows where the button is.
@@ -475,13 +487,10 @@ class AndroidLook {
 	/// Gives a switch the shape that it has in the settings of Android since Material 3. The one of the theme is still the older one.
 	void dressSwitch(AndroidView view) {
 		Color? accent = self.ownOf(Ink.Accent);
-		Color? on = accent || self.palette(system_primary_light(), system_primary_dark());
-		Color? onIt = accent != null ? self.colorOf(Ink.AccentForeground) : self.palette(system_on_primary_light(), system_on_primary_dark());
-		Color? off = self.palette(system_surface_container_highest_light(), system_surface_container_highest_dark()) || (accent != null ? self.colorOf(Ink.Border) : null);
-		Color? line = self.palette(system_outline_light(), system_outline_dark()) || (accent != null ? self.colorOf(Ink.TextSecondary) : null);
-		if (on == null || onIt == null || off == null || line == null) {
-			return;
-		}
+		Color on = accent || self.palette(system_primary_light(), system_primary_dark()) || self.colorOf(Ink.Accent);
+		Color onIt = accent != null ? self.colorOf(Ink.AccentForeground) : self.palette(system_on_primary_light(), system_on_primary_dark()) || self.colorOf(Ink.AccentForeground);
+		Color off = self.palette(system_surface_container_highest_light(), system_surface_container_highest_dark()) || self.colorOf(Ink.Border);
+		Color line = self.palette(system_outline_light(), system_outline_dark()) || self.colorOf(Ink.TextSecondary);
 		Drawable track = StateListDrawable_new();
 		StateListDrawable_addState(track, intsOf([state_checked()]), self.pill(on, on));
 		StateListDrawable_addState(track, intsOf([]), self.pill(off, line));
@@ -493,6 +502,35 @@ class AndroidLook {
 		Switch_setSwitchMinWidth(view, i32(Math.round(SWITCH_WIDTH * self.density)));
 	}
 
+	private Drawable rail(Color color) {
+		Drawable made = GradientDrawable_new();
+		GradientDrawable_setColor(made, argbOf(color));
+		GradientDrawable_setCornerRadius(made, f32(SLIDER_RAIL * 0.5 * self.density));
+		return made;
+	}
+
+	/// Gives a slider a rail that is seen against the window and the card behind it, in the accent of the look.
+	void dressSlider(AndroidView view) {
+		Color accent = self.colorOf(Ink.Accent);
+		Color canvas = self.colorOf(Ink.Canvas);
+		Color ground = self.card || canvas;
+		Color? outline = self.mode == ThemeMode.HighContrast ? null : self.palette(system_outline_light(), system_outline_dark());
+		Color rest = self.clearOn(self.clearOn(outline || self.colorOf(Ink.TextSecondary), ground, LINE_CONTRAST + LOST_AT_EDGES), canvas, LINE_CONTRAST + LOST_AT_EDGES);
+		Drawable back = self.rail(rest);
+		Drawable filled = ClipDrawable_new(self.rail(accent), GRAVITY_START_EDGE, CLIP_HORIZONTAL);
+		Drawable track = LayerDrawable_new(DrawableArray.of([back, filled]));
+		i32 height = i32(Math.max(2.0, Math.round(SLIDER_RAIL * self.density)));
+		for (i32 i = 0; i < 2; i += 1) {
+			LayerDrawable_setId(track, i, i == 0 ? background() : progress());
+			LayerDrawable_setLayerGravity(track, i, GRAVITY_RAIL);
+			LayerDrawable_setLayerHeight(track, i, height);
+		}
+		ProgressBar_setProgressDrawable(view, track);
+		AbsSeekBar_setThumbTintList(view, ColorStateList_valueOf(argbOf(accent)));
+		i32 end = i32(Math.round(SLIDER_END * self.density));
+		View_setPadding(view, end, View_getPaddingTop(view), end, View_getPaddingBottom(view));
+	}
+
 	/// Gives a control of this `kind` the accent of the app, where Android has a call for it. Without one it keeps the person's own.
 	void tint(AndroidView view, ControlKind kind) {
 		Color? accent = self.ownOf(Ink.Accent);
@@ -501,9 +539,6 @@ class AndroidLook {
 		}
 		ColorStateList all = ColorStateList_valueOf(argbOf(accent));
 		switch (kind) {
-			case ControlKind.Slider:
-				ProgressBar_setProgressTintList(view, all);
-				AbsSeekBar_setThumbTintList(view, all);
 			case ControlKind.ProgressIndicator:
 				ProgressBar_setProgressTintList(view, all);
 			case ControlKind.TextField, ControlKind.SearchField:

@@ -179,11 +179,12 @@ struct Finger {
 		self.tapView(self.reach(words, BY_TEXT), held);
 	}
 
-	/// Presses a key while these are held, wherever the focus is.
+	/// Presses a key while these are held, wherever the focus is, going through the window's root so unhandled keys reach its listener.
 	void pressChord(i32 key, i32 held) {
+		InputConnection keyboard = BaseInputConnection_new(self.window, false);
 		i64 since = SystemClock_uptimeMillis();
 		for action in [DOWN, UP] {
-			Activity_dispatchKeyEvent(self.activity, KeyEvent_new_1(since, SystemClock_uptimeMillis(), action, key, 0, held));
+			InputConnection_sendKeyEvent(keyboard, KeyEvent_new_1(since, SystemClock_uptimeMillis(), action, key, 0, held));
 		}
 	}
 

@@ -145,7 +145,7 @@ class OnAndroid:
     def test_two_fingers_and_held_keys_do_more_than_one_finger(self):
         done = run_on(self.name, self.apk, ["pointers"], timeout=120)
         self.assertEqual(re.findall(r"^> (.*)", done.output, re.MULTILINE), [
-            "one finger: the curve is higher", "a second finger: the curve is as it was", "two fingers: 2.0 times as large, around 150.0, 150.0",
+            "one finger: the curve is higher", "a second finger: the curve is as it was", "two fingers: 2 times as large, around 150, 150",
             "with Shift: 3 selected", "with Control: 2 selected", "shortcut: ran"], done.output)
 
     def test_a_stylus_does_what_a_finger_does(self):

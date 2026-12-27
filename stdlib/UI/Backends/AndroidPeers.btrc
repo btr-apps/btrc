@@ -126,14 +126,19 @@ class ScrollPeer {
 		if (downwards != null) {
 			ViewGroup_setClipToPadding(downwards, false);
 			ScrollView_setFillViewport(downwards, true);
+			// Attaching a scroll view to a shown window flashes its bar for over a second, also after a switch of the theme.
+			View_setVerticalScrollBarEnabled(downwards, false);
 			ViewGroup_addView_2(outer, downwards, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, AS_LARGE_AS_PARENT, AT_TOP_LEFT));
+			View_setVerticalScrollBarEnabled(downwards, true);
 			outer = downwards;
 		}
 		i32 height = isDown ? AS_LARGE_AS_CONTENT : AS_LARGE_AS_PARENT;
 		if (sideways != null) {
 			ViewGroup_setClipToPadding(sideways, false);
 			HorizontalScrollView_setFillViewport(sideways, true);
+			View_setHorizontalScrollBarEnabled(sideways, false);
 			ViewGroup_addView_2(outer, sideways, FrameLayout_LayoutParams_new(AS_LARGE_AS_PARENT, height, AT_TOP_LEFT));
+			View_setHorizontalScrollBarEnabled(sideways, true);
 			outer = sideways;
 		}
 		ViewGroup_addView_2(outer, self.document, FrameLayout_LayoutParams_new(isAcross ? AS_LARGE_AS_CONTENT : AS_LARGE_AS_PARENT, height, AT_TOP_LEFT));

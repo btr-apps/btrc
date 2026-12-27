@@ -119,6 +119,7 @@ AndroidView makePlainControl(ControlKind kind, AndroidLook look) {
 			ProgressBar_setMax(slider, SLIDER_STEPS);
 			// By itself a slider goes on by a twentieth with an arrow key.
 			AbsSeekBar_setKeyProgressIncrement(slider, SLIDER_STEPS / 100);
+			look.dressSlider(slider);
 			return slider;
 		case ControlKind.Switch:
 			AndroidView toggle = Switch_new(context);
