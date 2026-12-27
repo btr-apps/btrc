@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import itertools
 import os
+import platform
 import re
 import socket
 import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -64,8 +66,21 @@ class Debugger:
         return [line.split() for line in read.decode().splitlines()]
 
 
-class TestNothingIsLeftBehindOnARM(test_crypto_stack.TestNothingIsLeftBehind):
-    idle, compilers, names = {}, (("zig", "-O2"), ("zig", "-O3"), ("zig", "-O0")), itertools.count()
+@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "qemu runs programs only on Linux")
+class TestNothingIsLeftBehindOnARM(test_crypto_stack.NothingIsLeftBehind):
+    idle, names = {}, itertools.count()
+
+    def test_clang(self) -> None:
+        self.no_secret_stays("zig", "-O2")
+
+    def test_clang_that_optimizes_more(self) -> None:
+        self.no_secret_stays("zig", "-O3")
+
+    def test_clang_without_optimization(self) -> None:
+        self.no_secret_stays("zig", "-O0")
+
+    def test_no_secret_stays_in_memory_that_was_given_back(self) -> None:
+        self.no_secret_stays_in_memory()
 
     @classmethod
     def setUpClass(cls) -> None:
