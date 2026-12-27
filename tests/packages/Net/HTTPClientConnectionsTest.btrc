@@ -1,0 +1,370 @@
+//! The connections of `HTTPClient`: those that it keeps for the next request, and its web sockets.
+
+import Library.Core.Bytes.{Base64, Hex};
+import Library.Core.Compression.Gzip;
+import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex, Task};
+import Library.Core.Time.Clock;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, WebSocket};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, PlayedServer, Resources, Wire};
+
+/// A client that has room for four connections and for messages of 100000 bytes.
+HTTPClient fourConnections() {
+	HTTPClientConfig config = patient();
+	config.maxMessageBytes = 100000;
+	config.maxOpenConnections = 4;
+	return HTTPClient(config);
+}
+
+/// Opens a web socket that sends "first" at once, and puts what comes into `heard`.
+WebSocketSender opened(HTTPClient client, string address, BlockingQueue<string> heard, string? protocol = null) {
+	HTTPHeaders headers = HTTPHeaders();
+	headers.add("X-Name", "btrc");
+	headers.add("Sec-WebSocket-Extensions", "permessage-deflate");
+	if (protocol != null) {
+		headers.add("Sec-WebSocket-Protocol", protocol);
+	}
+	return client.webSocket(address, (socket) => {
+		socket.send("first");
+		return WebSocketListener((message) => {
+			heard.push(message.bytes.length > 1000 ? f"{message.bytes.length} bytes" : f"{message.isText} {message.text}");
+		}, (code, reason) => {
+			heard.push(f"closed {code} {reason}");
+		});
+	}, headers);
+}
+
+string next(BlockingQueue<string> heard) {
+	return heard.popWithin(i64(PATIENCE_MS) * 1000000) || "nothing";
+}
+
+/// A server with a fixed answer and a web socket that sends back what it gets.
+HTTPServer echoing() {
+	HTTPRoutes routes = HTTPRoutes();
+	routes.always("/health", HTTPResponse.withText(200, "fine"));
+	routes.webSocket("/chat", (request, socket) => WebSocketListener((message) => {
+		if (message.isText) {
+			socket.send(message.text);
+		} else {
+			socket.sendBytes(message.bytes);
+		}
+	}));
+	return HTTPServer.start(here(), routes);
+}
+
+/// Expects that no web socket opens, that this counts as a refused connection, and that the error ends with `why`.
+void expectNoSocket(HTTPClient client, string address, string why) {
+	try {
+		opened(client, address, BlockingQueue<string>(), "a,b");
+	} catch (PlatformError refused) {
+		Expect.isTrue(refused.kind == ErrorKind.ConnectionRefused, address);
+		Expect.contains(refused.message(), why, address);
+		return;
+	}
+	Expect.fail(f"{address} opened a web socket");
+}
+
+@test(timeoutMs = 60000) void aConnectionCarriesOneRequestAfterTheOther() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> seen = Mutex<Vector<string>>([]);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		while (true) {
+			WireRequest asked = wire.request();
+			seen.lock().value.push(f"{number} {asked.target} {asked.header("connection")}{string.fromBytes(asked.body)}");
+			switch (asked.target) {
+				case "/chunked":
+					wire.sendText("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n");
+				case "/last":
+					wire.send(answerWith("last", ["Connection: close"]));
+				case "/more":
+					wire.send(joined([answerWith("more"), "HTTP/1.1 200 OK\r\n".toBytes()]));
+				case "/moved":
+					wire.send(answerWith("", ["Location: /packed"], "302 Found"));
+				case "/packed":
+					MemoryRange<u8> packed = Gzip.compress("unpacked".toBytes());
+					wire.send(joined([f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {packed.length}\r\n\r\n".toBytes(), packed]));
+				case "/end":
+					wire.sendText("HTTP/1.1 200 OK\r\n\r\nto the end");
+					return;
+				default:
+					wire.send(answerWith("fine"));
+			}
+		}
+	}, threads = 8);
+	HTTPClient client = fourConnections();
+	Vector<string> answers = ["/a", "/chunked", "/b", "/last", "/c", "/more", "/d", "/end", "/e"].map((path) => shown(client.get(server.origin + path)));
+	Expect.equalItems(answers, ["200 fine", "200 abc", "200 fine", "200 last", "200 fine", "200 more", "200 fine", "200 to the end", "200 fine"]);
+	// Nobody knows whether the server still has the connection, so only what can be sent twice goes over one that has waited.
+	Expect.equal(shown(client.postText(server.origin + "/f", "body")), "200 fine");
+	Expect.equal(shown(client.get(server.origin + "/g")), "200 fine");
+	Expect.equal(shown(client.get(server.origin + "/moved")), "200 unpacked");
+	client.stop();
+	server.stop();
+	Expect.equalItems(seen.lock().value, ["0 /a ", "0 /chunked ", "0 /b ", "0 /last ", "1 /c ", "1 /more ", "2 /d ", "2 /end ", "3 /e ", "4 /f body", "4 /g ", "4 /moved ", "4 /packed "]);
+}
+
+@test(timeoutMs = 60000) void aRequestGoesOutAgainOnlyIfTheServerMayHaveEndedItsConnection() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> seen = Mutex<Vector<string>>([]);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		for (i64 i = 0; i < 2; i += 1) {
+			WireRequest asked = wire.request();
+			seen.lock().value.push(f"{number} {asked.target}");
+			if (asked.target == "/never" || (number == 1 && asked.target == "/lost")) {
+				return;
+			}
+			wire.send(answerWith("fine"));
+		}
+	});
+	HTTPClient client = fourConnections();
+	Expect.equal(shown(client.get(server.origin + "/a")), "200 fine");
+	Expect.equal(shown(client.get(server.origin + "/b")), "200 fine");
+	Clock.sleepMillis(200);
+	Expect.equal(shown(client.get(server.origin + "/c")), "200 fine");
+	Expect.equal(shown(client.get(server.origin + "/lost")), "200 fine");
+	// Over a new connection the request goes out once.
+	Expect.throws(() => {
+		client.postText(server.origin + "/never", "x");
+	}, "ends early");
+	client.stop();
+	server.stop();
+	Expect.equalItems(seen.lock().value, ["0 /a", "0 /b", "1 /c", "1 /lost", "2 /lost", "3 /never"]);
+}
+
+@test(timeoutMs = 60000) void threadsShareAClient() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = echoing();
+	HTTPClient client = fourConnections();
+	string address = f"http://127.0.0.1:{server.address.port}/health";
+	Atomic<i64> good = Atomic<i64>(0);
+	Vector<VoidTask> tasks = [];
+	for (i64 i = 0; i < 8; i += 1) {
+		tasks.push(spawn(() => {
+			for (i64 j = 0; j < 50; j += 1) {
+				if (client.get(address).bodyText() == "fine") {
+					good.add(1);
+				}
+			}
+		}));
+	}
+	for task in tasks {
+		task.join();
+	}
+	Expect.equal(good.get(), 400);
+	client.stop();
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void aWebSocketGivesBackWhatOurServerSends() {
+	Test.needs(TestNeed.Sockets);
+	HTTPServer server = echoing();
+	HTTPClient client = fourConnections();
+	BlockingQueue<string> heard = BlockingQueue<string>();
+	string place = f"127.0.0.1:{server.address.port}";
+	WebSocketSender socket = opened(client, f"ws://{place}/chat", heard);
+	Expect.equal(next(heard), "true first");
+	Expect.isTrue(socket.send("hello"));
+	Expect.equal(next(heard), "true hello");
+	for size in [i64(1001), 70000, 100000] {
+		Expect.isTrue(socket.sendBytes(MemoryRange.allocate<u8>(size)));
+		Expect.equal(next(heard), f"{size} bytes");
+	}
+	socket.close(4000, "enough");
+	Expect.isFalse(socket.send("late"));
+	Expect.equal(next(heard), "closed 4000 ");
+	Expect.equal(client.get(f"http://{place}/chat").statusCode, 426);
+	expectNoSocket(client, f"ws://{place}/none", "the server answered with status 404");
+	client.stop();
+	server.stop();
+}
+
+/// Notes the next frame of a client and its mask.
+(string, string) frameAndMask(Wire wire) {
+	WireFrame came = wire.webSocketFrame();
+	return (f"{hexOf(i64(came.first))} {Hex.encode(came.data)}", Hex.encode(came.mask));
+}
+
+@test(timeoutMs = 60000) void aWebSocketSpeaksAsTheRfcSays() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> heads = Mutex<Vector<string>>([]);
+	Mutex<Vector<(string, string)>> frames = Mutex<Vector<(string, string)>>([]);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		WireRequest asked = wire.request();
+		for name in ["host", "upgrade", "connection", "sec-websocket-version", "x-name", "sec-websocket-extensions"] {
+			heads.lock().value.push(asked.header(name));
+		}
+		heads.lock().value.push(f"{asked.method} {asked.target} {Base64.decode(asked.header("sec-websocket-key")).length}");
+		// The first message comes in one piece with the answer.
+		wire.send(joined([switches(asked.header("sec-websocket-key"), ["Sec-WebSocket-Protocol: b"]), webSocketFrame(1, "at once".toBytes(), isMasked = false)]));
+		frames.lock().value.push(frameAndMask(wire));
+		wire.send(joined([webSocketFrame(1, Hex.decode("61c3"), false, false), webSocketFrame(9, "ping".toBytes(), true, false), webSocketFrame(0, Hex.decode("bc62"), true, false)]));
+		frames.lock().value.push(frameAndMask(wire));
+		frames.lock().value.push(frameAndMask(wire));
+		wire.send(webSocketFrame(8, codeAnd(1000, "bye"), true, false));
+		frames.lock().value.push(frameAndMask(wire));
+		heads.lock().value.push(f"ended {wire.ends()}");
+	});
+	HTTPClient client = fourConnections();
+	BlockingQueue<string> heard = BlockingQueue<string>();
+	WebSocketSender socket = opened(client, f"{server.socketOrigin.replace("ws", "WS")}/a?b", heard, "a,b");
+	Expect.equal(next(heard), "true at once");
+	Expect.equal(next(heard), "true aüb");
+	Expect.isTrue(socket.send("x".repeat(300)));
+	Expect.equal(next(heard), "closed 1000 bye");
+	server.stop();
+	client.stop();
+	Expect.equalItems(heads.lock().value, [server.origin.sliceFrom("http://".length), "websocket", "Upgrade", "13", "btrc", "", "GET /a?b 16", "ended true"]);
+	Vector<(string, string)> came = frames.lock().value.clone();
+	Vector<string> sent = [];
+	Set<string> different = Set<string>();
+	for each in came {
+		var (frame, mask) = each;
+		sent.push(frame);
+		different.add(mask);
+	}
+	Expect.equalItems(sent, [f"81 {Hex.encode("first".toBytes())}", f"8a {Hex.encode("ping".toBytes())}", f"81 {"78".repeat(300)}", "88 03e8"]);
+	Expect.equal(different.length, 4, "different masks");
+}
+
+@test(timeoutMs = 60000) void anAnswerThatIsntTheRightOneOpensNoWebSocket() {
+	Test.needs(TestNeed.Sockets);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		WireRequest asked = wire.request();
+		string key = asked.header("sec-websocket-key");
+		switch (asked.target) {
+			case "/403":
+				wire.send(answerWith("no", status = "403 Forbidden"));
+			case "/302":
+				wire.send(answerWith("", ["Location: /good"], "302 Found"));
+			case "/key":
+				wire.send(switches("dGhlIHNhbXBsZSBub25jZQ=="));
+			case "/other":
+				wire.sendText(string.fromBytes(switches(key)).replace("WebSocket\r\n", "h2c\r\n"));
+			case "/extension":
+				wire.send(switches(key, ["Sec-WebSocket-Extensions: permessage-deflate"]));
+			case "/protocol":
+				wire.send(switches(key, ["Sec-WebSocket-Protocol: c"]));
+			default:
+				wire.send(switches(key));
+		}
+		wire.ends();
+	}, threads = 8);
+	HTTPClient client = fourConnections();
+	for wrong in [("/403", "the server answered with status 403"), ("/302", "the server answered with status 302"), ("/key", "the server's answer doesn't match the key of the request"), ("/other", "the server switched to something that isn't a web socket"), ("/extension", "the server uses an extension that nobody asked for"), ("/protocol", "the server chose a protocol that nobody asked for")] {
+		var (path, why) = wrong;
+		expectNoSocket(client, server.socketOrigin + path, why);
+	}
+	Expect.throws(() => {
+		client.webSocket(server.socketOrigin + "/good", (socket) => {
+			throw StateError("no listener");
+		});
+	}, "no listener");
+	// A place that was given back can be taken again, and there are four.
+	BlockingQueue<string> heard = BlockingQueue<string>();
+	Vector<WebSocketSender> sockets = [];
+	for (i64 i = 0; i < 4; i += 1) {
+		sockets.push(opened(client, server.socketOrigin + "/good", heard));
+	}
+	Expect.throws(() => {
+		opened(client, server.socketOrigin + "/good", heard);
+	}, "too many open connections");
+	Expect.throws(() => {
+		opened(client, "http://127.0.0.1/", heard);
+	}, "the URL of a web socket begins with 'ws://' or 'wss://'");
+	client.stop();
+	server.stop();
+}
+
+@test(timeoutMs = 60000) void aServerThatBreaksTheRulesOfWebSocketsHearsWhich() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> codes = Mutex<Vector<string>>([]);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.send(switches(wire.request().header("sec-websocket-key")));
+		wire.webSocketFrame();
+		switch (number) {
+			case 0:
+				wire.send(webSocketFrame(1, "x".toBytes()));
+			case 1:
+				wire.send(webSocketFrame(1, Hex.decode("ff"), isMasked = false));
+			case 2:
+				wire.trySend(webSocketFrame(2, MemoryRange.allocate<u8>(100001), isMasked = false));
+			default:
+				return;
+		}
+		codes.lock().value.push(Hex.encode(wire.webSocketFrame().data.sliceTo(2)));
+	});
+	HTTPClient client = fourConnections();
+	for code in [i64(1002), 1007, 1009, 1006] {
+		BlockingQueue<string> heard = BlockingQueue<string>();
+		opened(client, server.socketOrigin, heard);
+		string said = next(heard);
+		Expect.isTrue(said.startsWith(f"closed {code} "), said);
+	}
+	client.stop();
+	server.stop();
+	// 1002, 1007 and 1009, and the last connection was over before anything could be said.
+	Expect.equalItems(codes.lock().value, ["03ea", "03ef", "03f1"]);
+}
+
+@test(timeoutMs = 60000) void aClientThatStopsSaysSoToItsWebSockets() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> frames = Mutex<Vector<string>>([]);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.send(switches(wire.request().header("sec-websocket-key")));
+		for (i64 i = 0; i < 2; i += 1) {
+			WireFrame came = wire.webSocketFrame();
+			frames.lock().value.push(f"{hexOf(i64(came.first))} {Hex.encode(came.data)}");
+		}
+		wire.send(webSocketFrame(8, codeAnd(1001), isMasked = false));
+		wire.ends();
+	});
+	HTTPClient client = fourConnections();
+	BlockingQueue<string> heard = BlockingQueue<string>();
+	opened(client, server.socketOrigin, heard);
+	i64 start = Clock.monotonicMillis();
+	client.stop(5000);
+	Expect.lessThan(Clock.monotonicMillis() - start, 4500, "ms until the client had stopped");
+	Expect.equal(next(heard), "closed 1001 ");
+	Expect.throws(() => {
+		opened(client, server.socketOrigin, heard);
+	}, "the client has stopped");
+	server.stop();
+	Expect.equalItems(frames.lock().value, [f"81 {Hex.encode("first".toBytes())}", "88 03e9"]);
+}
+
+@test(timeoutMs = 60000) void requestsAndWebSocketsGoOverTls() {
+	Test.needs(TestNeed.Sockets);
+	Mutex<Vector<string>> seen = Mutex<Vector<string>>([]);
+	PlayedServer server = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		while (true) {
+			WireRequest asked = wire.request();
+			seen.lock().value.push(f"{number} {asked.target}");
+			if (asked.target != "/chat") {
+				wire.send(answerWith("fine"));
+				continue;
+			}
+			wire.send(joined([switches(asked.header("sec-websocket-key")), webSocketFrame(1, "at once".toBytes(), isMasked = false)]));
+			Expect.equal(string.fromBytes(wire.webSocketFrame().data), "first");
+			wire.send(webSocketFrame(2, MemoryRange.allocate<u8>(50000), isMasked = false));
+			wire.ends();
+			return;
+		}
+	}, "http/1.1");
+	HTTPClient client = fourConnections();
+	Expect.equal(shown(client.get(server.origin + "/a")), "200 fine");
+	Expect.equal(shown(client.get(server.origin + "/b")), "200 fine");
+	BlockingQueue<string> heard = BlockingQueue<string>();
+	opened(client, server.socketOrigin + "/chat", heard);
+	Expect.equal(next(heard), "true at once");
+	Expect.equal(next(heard), "50000 bytes");
+	client.stop();
+	server.stop();
+	Expect.equalItems(seen.lock().value, ["0 /a", "0 /b", "1 /chat"]);
+}
