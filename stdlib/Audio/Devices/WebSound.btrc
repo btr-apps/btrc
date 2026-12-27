@@ -4,7 +4,7 @@
 
 import Library.Audio.Devices.{AudioDevice, AudioPurpose, AudioSystemEvents, DeviceBackend, WebAudioPage, WebAudioStream, WebContext, WebNode, WebQueue, WebSoundBlock};
 import Library.Audio.Devices.Web.RawWebAudio;
-import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.{Atomic, ThreadBound};
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 
@@ -57,6 +57,7 @@ class WebAccess {
 class WebSound implements IWebSound {
 	private const AudioSystemNews news;
 	private const WebAccess access;
+	const WebListeners listeners;
 	private const WebPermit permit;
 	private const WebPatience patience = WebPatience();
 	/// The contexts by their keys. The first is the default device's at its own rate.
@@ -71,20 +72,22 @@ class WebSound implements IWebSound {
 	/// Who waits for the answer to the question alone.
 	private Vector<@realtime @send Function<void(MicrophoneAccess)>> answering = [];
 	private WebAnswer? looking = null;
-	private OnPageEvent? changed = null;
+	private WebEvents? changed = null;
 	/// The microphones that the browser has opened for streams that come next, by the device and the purpose. One that no stream has
 	/// taken after `UNTAKEN_MILLIS` is let go, since the browser shows that the page records for as long as it's there.
 	private Map<string, WebMicrophone> microphones = {};
-	private OnPageEvent? untaken = null;
+	private WebEvents? untaken = null;
 	private i32 lettingGo = 0;
 	/// Why the browser didn't open one, by the same keys, until the devices change.
 	private Map<string, string> missing = {};
 
-	/// Tells `news` what the browser says, and keeps in `access` whether this page may record.
-	WebSound(AudioSystemNews news, WebAccess access) {
+	/// Tells `news` what the browser says, and keeps in `access` whether this page may record. `place` is where this is.
+	WebSound(AudioSystemNews news, WebAccess access, BoundPlace<WebSound> place) {
+		WebListeners listeners = WebListeners(place);
 		self.news = news;
 		self.access = access;
-		self.permit = WebPermit(news);
+		self.listeners = listeners;
+		self.permit = WebPermit(news, listeners);
 		self.permit.askFor(self);
 	}
 
@@ -110,7 +113,7 @@ class WebSound implements IWebSound {
 		if (known != null) {
 			return known;
 		}
-		WebContext made = WebContext(rate, sink, isPatient, self.permit);
+		WebContext made = WebContext(rate, sink, isPatient, self.permit, self.listeners);
 		self.contexts[key] = made;
 		return made;
 	}
@@ -139,17 +142,15 @@ class WebSound implements IWebSound {
 		if (media == null || self.changed != null) {
 			return;
 		}
-		OnPageEvent changed = OnPageEvent((_event) => {
-			try {
-				@weak(self)?.list();
-			} catch (IError ignored) {}
+		WebEvents changed = WebEvents(self.listeners, (_event) => {
+			@weak(self)?.list();
 		});
 		self.changed = changed;
-		hearDevices(changed, media, "devicechange", false);
+		hearDevices(changed.callback, media, "devicechange", false);
 		self.list();
 		Permissions? permissions = PageNavigator_permissions(Page_navigator());
 		if (permissions != null) {
-			self.looking = WebAnswer(Permissions_query(permissions, optionsOf({"name": JSONValue.Text("microphone")})), (state, _error) => {
+			self.looking = WebAnswer(self.listeners, Permissions_query(permissions, optionsOf({"name": JSONValue.Text("microphone")})), (state, _error) => {
 				if (state != null) {
 					@weak(self)?.noteState(Result_state(state) || "");
 				}
@@ -168,7 +169,7 @@ class WebSound implements IWebSound {
 		self.missing.clear();
 		MediaDevices? media = PageNavigator_mediaDevices(Page_navigator());
 		if (media != null) {
-			self.listing = WebAnswer(MediaDevices_enumerateDevices(media), (devices, _error) => {
+			self.listing = WebAnswer(self.listeners, MediaDevices_enumerateDevices(media), (devices, _error) => {
 				if (devices != null) {
 					@weak(self)?.noteDevices(devices);
 				}
@@ -235,7 +236,7 @@ class WebSound implements IWebSound {
 		if (isDirect) {
 			self.streams[self.lastNumber] = WebNode(context, format, link, microphone);
 		} else {
-			self.streams[self.lastNumber] = WebQueue(context, format, link, isPatient, self.patience, microphone);
+			self.streams[self.lastNumber] = WebQueue(context, format, link, isPatient, self.patience, microphone, self.listeners);
 		}
 		return WebOpened(format, self.lastNumber);
 	}
@@ -287,13 +288,11 @@ class WebSound implements IWebSound {
 	/// Lets go of the microphones that nobody has taken by then.
 	private void letGoLater() {
 		self.stopLettingGo();
-		OnPageEvent untaken = self.untaken || OnPageEvent((_event) => {
-			try {
-				@weak(self)?.letGo();
-			} catch (IError ignored) {}
+		WebEvents untaken = self.untaken || WebEvents(self.listeners, (_event) => {
+			@weak(self)?.letGo();
 		});
 		self.untaken = untaken;
-		self.lettingGo = hearTicks(untaken, UNTAKEN_MILLIS);
+		self.lettingGo = hearTicks(untaken.callback, UNTAKEN_MILLIS);
 	}
 
 	private void letGo() {
@@ -314,7 +313,7 @@ class WebSound implements IWebSound {
 		if (media == null) {
 			throw AudioUnsupportedError("a browser lets only a page from a safe address record, such as one with https");
 		}
-		self.asking[key] = WebAnswer(MediaDevices_getUserMedia(media, optionsOf({"audio": JSONValue.Object(wanted)})), (stream, error) => {
+		self.asking[key] = WebAnswer(self.listeners, MediaDevices_getUserMedia(media, optionsOf({"audio": JSONValue.Object(wanted)})), (stream, error) => {
 			WebSound? live = @weak(self);
 			if (live != null) {
 				live.asking.remove(key);
@@ -346,8 +345,6 @@ class WebSound implements IWebSound {
 	}
 
 	~WebSound() {
-		self.changed?.close();
-		self.untaken?.close();
 		if (self.lettingGo != 0) {
 			try {
 				Page_clearInterval(self.lettingGo);

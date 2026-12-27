@@ -2,6 +2,7 @@
 
 import Library.Audio.Devices.{WebAudioPage, WebSoundBlock, WebSoundQueue};
 import Library.Audio.Devices.Web.RawWebAudio;
+import Library.Core.Concurrency.AtomicSlot;
 import Library.Core.Data.JSON;
 import Library.Core.Memory.Runtime;
 import Library.Interop.Web.ScopePlace;
@@ -31,20 +32,23 @@ abstract class WebContextUser {
 	void onClock(i64 zero) {}
 }
 
-/// Keeps the memory that the browser's audio thread uses until the browser has closed its context.
+/// Keeps the memory that the browser's audio thread uses until the browser has closed its context. The page's sound can be gone by then.
 class WebContextEnd {
 	private const ScopePlace place;
-	private WebAnswer? closing = null;
+	private const AtomicSlot<OnPageResult> closing = AtomicSlot<OnPageResult>();
 
 	WebContextEnd(ScopePlace place) {
 		self.place = place;
 	}
 
-	void wait(Promised closed) {
-		WebContextEnd own = self;
-		self.closing = WebAnswer(closed, (_nothing, _error) => {
-			own.closing = null;
+	/// The callback has this, and nothing else does until it's called.
+	static void wait(ScopePlace place, Promised closed) {
+		WebContextEnd end = WebContextEnd(place);
+		OnPageResult over = OnPageResult((_result) => {
+			end.closing.tryTake()?.close();
 		});
+		hearResult(over, hearError(over, closed)); // One of the two comes first, and nothing comes of the other any more.
+		end.closing.tryPut(over);
 	}
 }
 
@@ -54,13 +58,14 @@ class WebContext {
 	/// Where the program runs on the browser's audio thread, if it does.
 	const ScopePlace? place;
 	private const WebPermit permit;
+	private const WebListeners listeners;
 	private WebAnswer? script = null;
 	/// Why the browser doesn't run the script, or "".
 	string failure { get; private set; } = "";
 	private WebAnswer? resuming = null;
-	private const OnPageEvent changed;
+	private const WebEvents changed;
 	/// Comes each second while a program that runs on the audio thread plays.
-	private OnPageEvent? ticks = null;
+	private WebEvents? ticks = null;
 	private i32 ticking = 0;
 	/// The queues that wait for the script.
 	private Vector<WebContextUser> waiting = [];
@@ -70,7 +75,7 @@ class WebContext {
 	private Vector<WebContextUser> refused = [];
 
 	/// Makes a context. `rate` is 0 for the device's own, and `sink` is "" for the default device.
-	WebContext(f64 rate, string sink, bool isPatient, WebPermit permit) {
+	WebContext(f64 rate, string sink, bool isPatient, WebPermit permit, WebListeners listeners) {
 		Map<string, JSONValue> options = {"latencyHint": JSONValue.Text(isPatient ? "playback" : "interactive")};
 		if (rate > 0.0) {
 			options["sampleRate"] = JSONValue.Number(rate);
@@ -82,12 +87,11 @@ class WebContext {
 		self.context = context;
 		self.place = Runtime.hasThreads() ? ScopePlace(MOST_BLOCK_BYTES) : null;
 		self.permit = permit;
-		self.changed = OnPageEvent((_event) => {
-			try {
-				@weak(self)?.noteState();
-			} catch (IError ignored) {}
+		self.listeners = listeners;
+		self.changed = WebEvents(listeners, (_event) => {
+			@weak(self)?.noteState();
 		});
-		hearContext(self.changed, context, "statechange", false);
+		hearContext(self.changed.callback, context, "statechange", false);
 	}
 
 	f64 rate { get => AudioContext_sampleRate(self.context); }
@@ -109,7 +113,7 @@ class WebContext {
 		}
 		self.waiting.push(user);
 		if (script == null) {
-			self.script = WebAnswer(AudioWorklet_addModule(AudioContext_audioWorklet(self.context), scriptAddress()), (_nothing, error) => {
+			self.script = WebAnswer(self.listeners, AudioWorklet_addModule(AudioContext_audioWorklet(self.context), scriptAddress()), (_nothing, error) => {
 				@weak(self)?.noteScript(error);
 			});
 		}
@@ -144,13 +148,13 @@ class WebContext {
 		self.playing.removeWhere((each) => each === queue);
 		self.watchClock();
 		if (self.playing.isEmpty && !self.permit.isWaiting) {
-			self.resuming = WebAnswer(AudioContext_suspend(self.context), (_nothing, _error) => {});
+			self.resuming = WebAnswer(self.listeners, AudioContext_suspend(self.context), (_nothing, _error) => {});
 		}
 	}
 
 	void resume() {
 		if (!self.refused.isEmpty || !self.playing.isEmpty) {
-			self.resuming = WebAnswer(AudioContext_resume(self.context), (_nothing, _error) => {});
+			self.resuming = WebAnswer(self.listeners, AudioContext_resume(self.context), (_nothing, _error) => {});
 		}
 	}
 
@@ -184,13 +188,11 @@ class WebContext {
 		if (self.ticking != 0) {
 			return;
 		}
-		OnPageEvent ticks = self.ticks || OnPageEvent((_event) => {
-			try {
-				@weak(self)?.tellClock();
-			} catch (IError ignored) {}
+		WebEvents ticks = self.ticks || WebEvents(self.listeners, (_event) => {
+			@weak(self)?.tellClock();
 		});
 		self.ticks = ticks;
-		self.ticking = hearTicks(ticks, 1000);
+		self.ticking = hearTicks(ticks.callback, 1000);
 	}
 
 	private void tellClock() {
@@ -210,8 +212,6 @@ class WebContext {
 	}
 
 	~WebContext() {
-		self.changed.close();
-		self.ticks?.close();
 		try {
 			if (self.ticking != 0) {
 				Page_clearInterval(self.ticking);
@@ -219,7 +219,7 @@ class WebContext {
 			Promised closed = AudioContext_close(self.context);
 			ScopePlace? place = self.place;
 			if (place != null) {
-				WebContextEnd(place).wait(closed);
+				WebContextEnd.wait(place, closed);
 			}
 		} catch (IError gone) {}
 	}
