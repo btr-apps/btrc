@@ -42,11 +42,7 @@ const i32 READY_POOL = 2;
 const i64 QUEUE_PLACES = 1024;
 /// What the count of a place is while a queue opens or ends there. It is 0 if the place is free.
 const i64 PLACE_IN_CHANGE = -1;
-<<<<<<< HEAD
-/// A closed queue with no active worker whose `IJobSource` waits for a non-UI thread to drop it.
-=======
 /// A queue closed by its owner with no active workers; a worker thread drops its `IJobSource` and frees the slot.
->>>>>>> bb62a2d2a
 const i64 PLACE_CLOSING = -2;
 /// The urgency of a queue that has nothing to do now. A lower number is more urgent.
 const i64 NOT_URGENT = I64_MAX;
