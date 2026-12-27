@@ -100,6 +100,14 @@ public interface IMenuPeer {
 	@noThrow void close();
 }
 
+/// Optional menu-row observation implemented by menu peers that back a native tray menu (such as Linux D-Bus `dbusmenu`).
+public interface ITrayMenuPeer {
+	Vector<MenuEntry> shown { get; }
+	(bool, bool) rowState(string name);
+	void prepare();
+	void watch(@ui Function<void()>? onChange);
+}
+
 /// Optional tray capabilities (image/file icons, attention status, left-click activation, dynamic menu refresh, and keeping the app running).
 public interface ITrayDetailsPeer {
 	void setIcon(Image? image);

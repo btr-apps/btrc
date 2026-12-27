@@ -7,7 +7,7 @@ import Library.UI.Qt.{Classes, Raw};
 import Library.UI.Services.UIServices;
 
 /// A menu whose rows `Menu` gives. Qt has none of it until it's shown, so each window and each icon can show it.
-class QtMenuPeer implements IMenuPeer {
+class QtMenuPeer implements IMenuPeer, ITrayMenuPeer {
 	private const string name;
 	private const @ui Function<void(string)> onInvoke;
 	private const @ui Function<(bool, bool)(string)> stateOf;
@@ -26,13 +26,13 @@ class QtMenuPeer implements IMenuPeer {
 
 	public string title { get => self.name; }
 	public i64 rowCount { get => self.entries.length; }
-	Vector<MenuEntry> shown { get => self.entries; }
+	public Vector<MenuEntry> shown { get => self.entries; }
 
-	(bool, bool) state(string name) {
+	public (bool, bool) rowState(string name) {
 		return self.stateOf(name);
 	}
 
-	void watch(@ui Function<void()>? onChange) {
+	public void watch(@ui Function<void()>? onChange) {
 		self.watcher = onChange;
 	}
 
@@ -74,7 +74,7 @@ class QtMenuPeer implements IMenuPeer {
 	}
 
 	/// Gets the rows of now.
-	void prepare() {
+	public void prepare() {
 		@ui Function<void()>? update = self.update;
 		if (update != null) {
 			update();

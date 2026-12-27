@@ -1,7 +1,7 @@
 //! GtkServices: the clipboard, menus and file dialogs of GTK, for programs that show a window with it.
 //!
 //! They need the GTK that `UI.run` has opened, and otherwise fail with the reason. A menu also works without, but nobody sees
-//! it. An icon in the panel needs the desktop's own protocol, which isn't here yet.
+//! it. An icon in the panel uses the desktop's D-Bus StatusNotifierItem protocol via `LinuxTray`.
 
 import Library.Core.Concurrency.{MainQueue, MainReceivers};
 import Library.Core.Reactive.Background;
@@ -141,13 +141,13 @@ class ShownMenu {
 }
 
 /// A menu of GTK.
-class GtkMenu implements IMenuPeer {
+class GtkMenu implements IMenuPeer, ITrayMenuPeer {
 	private const string name;
 	private @ui Function<void(string)>? onInvoke;
 	private @ui Function<(bool, bool)(string)>? states;
 	private @ui Function<void()>? update = null;
 	private @ui Function<void()>? watcher = null;
-	Vector<MenuEntry> shown { get; private set; } = [];
+	public Vector<MenuEntry> shown { get; private set; } = [];
 	/// What GTK showed the last time. It stays until the menu opens again, since GTK runs an action after its menu has closed.
 	private ShownMenu? last = null;
 
@@ -168,11 +168,11 @@ class GtkMenu implements IMenuPeer {
 		self.update = update;
 	}
 
-	void watch(@ui Function<void()>? onChange) {
+	public void watch(@ui Function<void()>? onChange) {
 		self.watcher = onChange;
 	}
 
-	void prepare() {
+	public void prepare() {
 		@ui Function<void()>? update = self.update;
 		if (update != null) {
 			update();
@@ -192,6 +192,10 @@ class GtkMenu implements IMenuPeer {
 	(bool, bool) stateOf(string name) {
 		@ui Function<(bool, bool)(string)>? states = self.states;
 		return states == null ? (false, false) : states(name);
+	}
+
+	public (bool, bool) rowState(string name) {
+		return self.stateOf(name);
 	}
 
 	void invoke(string name) {

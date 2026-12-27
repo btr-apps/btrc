@@ -10,12 +10,12 @@ const string NO_FILE_DIALOG = "there is no file dialog for this system yet";
 const string NO_CLIPBOARD = "there is no clipboard for this system yet";
 
 /// A menu that only the program can use.
-class HiddenMenu implements IMenuPeer {
+class HiddenMenu implements IMenuPeer, ITrayMenuPeer {
 	private const string name;
 	private const @ui Function<void(string)> onInvoke;
 	private @ui Function<void()>? update = null;
 	private @ui Function<void()>? watcher = null;
-	Vector<MenuEntry> shown { get; private set; } = [];
+	public Vector<MenuEntry> shown { get; private set; } = [];
 	private bool isClosed = false;
 
 	HiddenMenu(string title, @ui Function<void(string)> onInvoke) {
@@ -34,11 +34,15 @@ class HiddenMenu implements IMenuPeer {
 		self.update = update;
 	}
 
-	void watch(@ui Function<void()>? onChange) {
+	public (bool, bool) rowState(string _name) {
+		return (true, false);
+	}
+
+	public void watch(@ui Function<void()>? onChange) {
 		self.watcher = onChange;
 	}
 
-	void prepare() {
+	public void prepare() {
 		@ui Function<void()>? update = self.update;
 		if (update != null) {
 			update();

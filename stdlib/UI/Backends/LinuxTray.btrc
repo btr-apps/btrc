@@ -5,8 +5,8 @@ import Library.Core.Concurrency.{Atomic, BlockingQueue, JobQueue, MainQueue, Tas
 import Library.Image.Image;
 import Library.System.{File, Process};
 import Library.System.DBus.{DBusConnection, DBusInterface, DBusValue};
-import Library.UI.Backends.{LinuxTrayProtocol, QtMenus};
-import Library.UI.Services.{FallbackServices, GtkServices, UIServices};
+import Library.UI.Backends.LinuxTrayProtocol;
+import Library.UI.Services.UIServices;
 
 const i32 WATCHER_PROBE_MS = 1500;
 const i32 WATCHER_REGISTER_MS = 2000;
@@ -513,65 +513,30 @@ public class LinuxTray implements ITrayPeer, ITrayDetailsPeer {
 	} catch (IError ignored) {}
 }
 
-/// Reads the current `MenuEntry` rows of a Linux menu peer (`GtkMenu`, `QtMenuPeer`, or `HiddenMenu`).
+/// Reads the current `MenuEntry` rows of a Linux menu peer through `ITrayMenuPeer`.
 Vector<MenuEntry> entriesOfPeer(IMenuPeer peer) {
-	GtkMenu? gtk = peer as GtkMenu?;
-	if (gtk != null) {
-		return gtk.shown;
-	}
-	QtMenuPeer? qt = peer as QtMenuPeer?;
-	if (qt != null) {
-		return qt.shown;
-	}
-	HiddenMenu? hidden = peer as HiddenMenu?;
-	return hidden != null ? hidden.shown : [];
+	ITrayMenuPeer? source = peer as ITrayMenuPeer?;
+	return source != null ? source.shown : [];
 }
 
 /// Reads `(canRun, isOn)` for a command row of a Linux menu peer.
 (bool, bool) stateOfPeer(IMenuPeer peer, string name) {
-	GtkMenu? gtk = peer as GtkMenu?;
-	if (gtk != null) {
-		return gtk.stateOf(name);
-	}
-	QtMenuPeer? qt = peer as QtMenuPeer?;
-	if (qt != null) {
-		return qt.state(name);
-	}
-	return (true, false);
+	ITrayMenuPeer? source = peer as ITrayMenuPeer?;
+	return source != null ? source.rowState(name) : (true, false);
 }
 
 /// Triggers `beforeOpening` refresh callbacks on a Linux menu peer.
 void preparePeer(IMenuPeer peer) {
-	GtkMenu? gtk = peer as GtkMenu?;
-	if (gtk != null) {
-		gtk.prepare();
-		return;
-	}
-	QtMenuPeer? qt = peer as QtMenuPeer?;
-	if (qt != null) {
-		qt.prepare();
-		return;
-	}
-	HiddenMenu? hidden = peer as HiddenMenu?;
-	if (hidden != null) {
-		hidden.prepare();
+	ITrayMenuPeer? source = peer as ITrayMenuPeer?;
+	if (source != null) {
+		source.prepare();
 	}
 }
 
 /// Attaches or clears a change watcher on a Linux menu peer so dynamic `setCommands` emits `LayoutUpdated`.
 void watchPeer(IMenuPeer peer, @ui Function<void()>? onChange) {
-	GtkMenu? gtk = peer as GtkMenu?;
-	if (gtk != null) {
-		gtk.watch(onChange);
-		return;
-	}
-	QtMenuPeer? qt = peer as QtMenuPeer?;
-	if (qt != null) {
-		qt.watch(onChange);
-		return;
-	}
-	HiddenMenu? hidden = peer as HiddenMenu?;
-	if (hidden != null) {
-		hidden.watch(onChange);
+	ITrayMenuPeer? source = peer as ITrayMenuPeer?;
+	if (source != null) {
+		source.watch(onChange);
 	}
 }
