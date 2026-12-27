@@ -77,6 +77,9 @@ def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) 
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
     ends, results, moved = releases.lasts(checker, declaration)
+    for each in releases.borrowed(types, every(declaration)):  # another thread can drop all others of an object that
+        if not sharing.shares(checker, each.type):  # it can have, so this one is the last
+            ends.setdefault(each, []).extend(releases.objects(types, each.type))
     takes = given(inner) if own["parameters"] else []
     alone = [each for at, each in enumerate(takes) if at in own["exclusive_params"]]
     checker.owned, checker.taken = [each for each in alone if types[each.type].reference_counted], set()
