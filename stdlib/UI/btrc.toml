@@ -240,7 +240,7 @@ symbols = [
 	"NSTextContentTypeUsername", "NSTextContentTypePassword", "NSTextContentTypeOneTimeCode", "NSText.isFieldEditor", "NSText.string", "NSText.setString:", "NSText.setFont:", "NSText.setTextColor:", "NSText.setAlignment:",
 	"NSText.setEditable:", "NSText.setRichText:", "NSText.setDelegate:", "NSTextView.scrollableTextView", "NSTextView.setAllowsUndo:", "NSTextView.setUsesFindBar:",
 	"NSTextView.setTextContainerInset:", "NSView.isDescendantOf:", "NSScrollView.documentView", "NSScrollView.setBorderType:", "NSBezelBorder", "NSResponder.undoManager",
-	"NSUndoManager.removeAllActions", "NSColor.placeholderTextColor", "NSColor.disabledControlTextColor", "NSFont.ascender", "NSView.isKindOfClass:", "NSWindow.firstResponder",
+	"NSUndoManager.removeAllActions", "NSUndoManager.canUndo", "NSUndoManager.canRedo", "NSUndoManager.undo", "NSUndoManager.redo", "NSColor.placeholderTextColor", "NSColor.disabledControlTextColor", "NSFont.ascender", "NSView.isKindOfClass:", "NSWindow.firstResponder",
 	"NSSlider.sliderWithValue:minValue:maxValue:target:action:", "NSSlider.setMinValue:", "NSSlider.setMaxValue:", "NSSlider.setTrackFillColor:",
 	"NSSwitch.new", "NSSwitch.state", "NSSwitch.setState:",
 	"NSPopUpButton.new", "NSPopUpButton.addItemWithTitle:", "NSPopUpButton.removeAllItems", "NSPopUpButton.selectItemAtIndex:",

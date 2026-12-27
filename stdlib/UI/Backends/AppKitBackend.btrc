@@ -29,7 +29,7 @@ const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
 const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// The windows and controls of macOS.
-public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUIMenuButtons, IFrameCapture {
+public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, IUITypedSteps, IUIMenuButtons, IFrameCapture {
 	private const AppKitQuestion alert = AppKitQuestion();
 	HandleMap<View, NodePeer> peers = HandleMap<View, NodePeer>();
 	HandleMap<View, NodePlace> places = HandleMap<View, NodePlace>();
@@ -404,6 +404,21 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		NSText_selectAll(editor, null);
 		NSStandardKeyBindingResponding_insertText(editor, makeAppKitString(text));
 		return true;
+	}
+
+	public bool hasTypedStep(bool isRedo) {
+		return typedStepsOf(self.hostWindow.editor, isRedo) != null;
+	}
+
+	/// AppKit tells of the new text as after a key.
+	public bool takeTypedStep(bool isRedo) {
+		NSUndoManager? steps = typedStepsOf(self.hostWindow.editor, isRedo);
+		if (steps != null && isRedo) {
+			NSUndoManager_redo(steps);
+		} else if (steps != null) {
+			NSUndoManager_undo(steps);
+		}
+		return steps != null;
 	}
 
 	public bool editText(TextEdit edit) {
