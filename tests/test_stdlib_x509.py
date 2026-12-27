@@ -9,7 +9,6 @@ from __future__ import annotations
 import glob
 import hashlib
 import hmac
-import re
 import shutil
 import struct
 import subprocess
