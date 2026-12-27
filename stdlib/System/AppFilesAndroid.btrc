@@ -15,8 +15,7 @@ AssetManager assetsFor(string operation, string name) {
 	Context? context = AndroidApp.context();
 	AssetManager? assets = context == null ? null : Context_getAssets(context);
 	if (assets == null) {
-		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported,
-			detail = "on Android only an app has files, and it can read them from the start of `UI.run` on");
+		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported, detail = "on Android only an app has files, and it can read them from the start of `UI.run` on");
 	}
 	return assets;
 }

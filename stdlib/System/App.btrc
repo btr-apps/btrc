@@ -99,7 +99,6 @@ public class App {
 /// The error of a file that the app doesn't have, with the `names` of what it has.
 PlatformError noSuchFile(string name, Vector<string> names) {
 	string more = names.length > NAMED_FILES ? f" and {names.length - NAMED_FILES} more" : "";
-	string brought = names.isEmpty ? "none: `files` under [app] in btrc.toml names the files and folders that it brings"
-		: f"{string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
+	string brought = names.isEmpty ? "none: `files` under [app] in btrc.toml names the files and folders that it brings" : f"{string.join(names.slice(0, Math.min(names.length, NAMED_FILES)), ", ")}{more}";
 	return PlatformError("App.file", path = name, kind = ErrorKind.NotFound, detail = f"the app brings no such file. It has {brought}");
 }
