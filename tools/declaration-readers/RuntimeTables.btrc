@@ -312,7 +312,7 @@ public class RuntimeTables {
 	/// The struct of an interface and that of its table. The first `own` functions of the table are among `slots`.
 	string tableIn(string word, Vector<string> slots, i64 own) {
 		Vector<string> first = self.wanted.words("runtime_unknown").toVector();
-		first.extend(self.wanted.words("runtime_inspectable"));
+		first.extend(self.wanted.words("runtime_inspectable").toVector());
 		Vector<string> all = own > 0 ? slots.clone() : [];
 		for name in first.sliceFrom(own) {
 			all.push(f"void *{name}_");
