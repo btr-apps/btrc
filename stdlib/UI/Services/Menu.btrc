@@ -235,7 +235,7 @@ public class Menu {
 		var (name, _option) = partsOfRow(self.commands, row);
 		Command? command = self.commands.find(name);
 		@ui Function<bool()>? hasDialog = self.isInBar && command.ofApp != true ? self.commands.dialogs.hasDialog : null;
-		if (hasDialog != null && hasDialog()) {
+		if (hasDialog != null && hasDialog() && !self.commands.isAboutTyping(name)) {
 			return false;
 		}
 		return self.commands.isEnabled(name);
