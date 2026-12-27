@@ -1,0 +1,387 @@
+//! A TLS stream whose peer has stopped reading: reads go on, nothing that has come is lost, and a stream that failed never seems to end well.
+
+import Library.Core.Bytes.Hex;
+import Library.Core.Time.Clock;
+import Library.Net.{SocketAddr, TCP, TLS, TLSKeySchedule, Transport};
+import Library.Testing.{Expect, Test};
+import NetTests.{CertificatesOfTests, PlayedTLS, PlayedTLSServer, Resources, TLSProtocolTest, Wire};
+
+/// How long a read waits here. Nothing below may wait for that.
+const i32 LONG_MS = 5000;
+
+/// The TCP connection below a TLS stream, which a test can hold up.
+class Line implements ITransport {
+	private const TCPStream tcp;
+	private const PlayedTLSServer peer;
+	private const Hold hold;
+
+	Line(TCPStream tcp, PlayedTLSServer peer, Hold hold) {
+		self.tcp = tcp;
+		self.peer = peer;
+		self.hold = hold;
+	}
+
+	public i64 read(MemoryRange<u8> buffer) {
+		return self.readBefore(buffer, self.readDeadline());
+	}
+
+	public i64? readDeadline() {
+		return self.tcp.readDeadline();
+	}
+
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		// The answer of the peer to the first message. Later it has nothing to say by itself.
+		self.peer.turn();
+		return self.tcp.readBefore(buffer, deadlineNs);
+	}
+
+	public i64 write(const MemoryRange<u8> data) {
+		return self.tcp.write(data);
+	}
+
+	public void writeAll(const MemoryRange<u8> data) {
+		self.tcp.writeAll(data);
+	}
+
+	public i64? writeDeadline() {
+		return self.tcp.writeDeadline();
+	}
+
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
+		// Real buffers don't stay full: a system makes room by packing them better.
+		while (self.hold.isFull) {
+			if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+				throw PlatformError("Line.write", kind = ErrorKind.TimedOut, detail = "the buffers are full");
+			}
+			Clock.sleepMillis(5);
+		}
+		self.tcp.writeAllBefore(data, deadlineNs);
+	}
+
+	public i64? readNow(MemoryRange<u8> buffer) {
+		return self.readBefore(buffer, null);
+	}
+
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		return self.writeUntilReadable(data, null);
+	}
+
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
+		i64 count = self.hold.stopsAfter;
+		if (count < 0) {
+			return self.tcp.writeUntilReadable(data, deadlineNs);
+		}
+		self.hold.stopsAfter = -1;
+		self.tcp.writeAll(data.sliceTo(count));
+		self.peer.changeKeys();
+		self.peer.write("nine bytes");
+		// Until all of it has come.
+		Clock.sleepMillis(50);
+		return (count, false);
+	}
+
+	@realtime public bool isClosed { get => self.tcp.isClosed; }
+
+	@closes @noThrow public void close() {
+		self.tcp.close();
+	}
+}
+
+/// How a test holds up a line.
+class Hold {
+	/// Whether the buffers of both ends are full and nobody reads.
+	bool isFull = false;
+	/// How much of the next record goes out before the peer asks for new keys and sends "nine bytes"; -1 for no such thing.
+	i64 stopsAfter = -1;
+
+	Hold() {}
+}
+
+string said(IError error) {
+	try {
+		throw error;
+	} catch (TLSError tls) {
+		return nameOf(tls);
+	} catch (PlatformError platform) {
+		return platform.kind == ErrorKind.TimedOut ? "timed out" : platform.message();
+	} catch (StateError state) {
+		return "refused";
+	} catch (IError other) {
+		return other.message();
+	}
+}
+
+/// A stream and its peer behind their handshake.
+class Pair {
+	const TLSStream stream;
+	const PlayedTLSServer peer;
+	const Hold hold;
+	private const ConnectedStreams ends;
+
+	/// With a `limitMs`, a write of the stream may take that long. The stream can't write at all if `isFull`.
+	Pair(bool isFull = false, i32? limitMs = null) {
+		ConnectedStreams ends = ConnectedStreams();
+		ends.far.setReadTimeout(LONG_MS);
+		PlayedTLSServer peer = PlayedTLSServer(ends.far, serverIdentity(), "says nothing");
+		Hold hold = Hold();
+		self.ends = ends;
+		self.peer = peer;
+		self.hold = hold;
+		self.stream = TLSStream.clientOverTransport(Line(ends.near, peer, hold), pinned());
+		peer.hearFinished();
+		self.stream.setReadTimeout(LONG_MS);
+		self.stream.setWriteTimeout(limitMs);
+		hold.isFull = isFull;
+	}
+
+	~Pair() {
+		self.hold.isFull = false;
+		self.stream.setCloseTimeout(100);
+		self.stream.close();
+	}
+
+	/// What so many reads of the stream give.
+	string reads(i64 count, i64 most = 64) {
+		Vector<string> all = [];
+		for (i64 i = 0; i < count; i += 1) {
+			MemoryRange<u8> data = MemoryRange.allocate<u8>(most);
+			try {
+				i64 got = self.stream.read(data);
+				all.push(got == 0 ? "end" : string.fromBytes(data.sliceTo(got)));
+			} catch (IError error) {
+				all.push(said(error));
+			}
+		}
+		return string.join(all, ", ");
+	}
+
+	/// What so many records give the peer.
+	string arrives(i64 count) {
+		Vector<string> all = [];
+		for (i64 i = 0; i < count; i += 1) {
+			all.push(self.peer.nextText() || "end");
+		}
+		return string.join(all, ", ");
+	}
+
+	string writes(string text = "x") {
+		try {
+			self.stream.writeText(text);
+			return "written";
+		} catch (IError error) {
+			return said(error);
+		}
+	}
+
+	string polls(i32 timeoutMs) {
+		try {
+			return self.stream.pollReadable(timeoutMs) ? "ready" : "not ready";
+		} catch (IError error) {
+			return said(error);
+		}
+	}
+
+	/// Writes until there is something to read.
+	string watches(string text) {
+		var (taken, isOut) = self.stream.writeUntilReadable(text.toBytes(), null);
+		return f"{taken} {isOut ? "sent" : "taken"}";
+	}
+
+	/// The peer sends no more, without a word.
+	void cutsOff() {
+		self.ends.far.shutdown(ShutdownMode.Write);
+	}
+}
+
+/// Does `step` with a new pair that is made with these, and expects that it waits for nobody.
+void expectWithPair(string wanted, bool isFull, i32? limitMs, Function<string(Pair)> step) {
+	Pair pair = Pair(isFull, limitMs);
+	i64 start = Clock.monotonicMillis();
+	Expect.equal(step(pair), wanted, f"limit {limitMs || -1}");
+	Expect.lessThan(Clock.monotonicMillis() - start, i64(LONG_MS) * 9 / 10, "ms");
+}
+
+@test(timeoutMs = 30000) void aLimitOfZeroTakesWhatHasCome() {
+	Test.needs(TestNeed.Sockets);
+	expectWithPair("ready; nine bytes, more, timed out", false, null, (pair) => {
+		// Two records of the stream's own business come before the data.
+		pair.peer.changeKeys(false);
+		pair.peer.changeKeys(false);
+		pair.peer.write("nine bytes");
+		string first = pair.polls(1000);
+		pair.peer.changeKeys(false);
+		pair.peer.changeKeys(false);
+		pair.peer.write("more");
+		string old = pair.reads(1);
+		// Until all of it has come.
+		Clock.sleepMillis(50);
+		pair.stream.setReadTimeout(0);
+		return f"{first}; {old}, {pair.reads(2)}";
+	});
+}
+
+@test(timeoutMs = 60000) void readsNeverWaitForThePeerToRead() {
+	Test.needs(TestNeed.Sockets);
+	Vector<i32?> limits = [null, 300];
+	for limit in limits {
+		expectWithPair("nine bytes, end", true, limit, (pair) => {
+			pair.peer.changeKeys();
+			pair.peer.write("nine bytes");
+			pair.peer.sayGoodbye();
+			return pair.reads(2);
+		});
+		expectWithPair("ready; nine bytes, end", true, limit, (pair) => {
+			pair.peer.changeKeys();
+			pair.peer.write("nine bytes");
+			pair.peer.sayGoodbye();
+			return f"{pair.polls(1000)}; {pair.reads(2)}";
+		});
+		expectWithPair("not ready; nine bytes", true, limit, (pair) => {
+			pair.peer.changeKeys();
+			string first = pair.polls(300);
+			pair.peer.write("nine bytes");
+			return f"{first}; {pair.reads(1)}";
+		});
+	}
+	expectWithPair("bad_record_mac, refused", true, null, (pair) => {
+		pair.peer.sendRaw("1703030014" + "00".repeat(20));
+		return pair.reads(2);
+	});
+}
+
+/// Each request would be answered with 27 bytes, and nobody reads them.
+@test(timeoutMs = 30000) void requestsWithoutEndDontStopReads() {
+	Test.needs(TestNeed.Sockets);
+	expectWithPair("100", true, null, (pair) => {
+		i64 good = 0;
+		for (i64 i = 0; i < 100; i += 1) {
+			pair.peer.write(".");
+			pair.peer.changeKeys();
+			if ((i % 2 == 0 || pair.polls(1000) == "ready") && pair.reads(1) == ".") {
+				good += 1;
+			}
+		}
+		return f"{good}";
+	});
+}
+
+@test(timeoutMs = 60000) void whatCameBeforeAFailedWriteCanBeRead() {
+	Test.needs(TestNeed.Sockets);
+	expectWithPair("timed out; nine bytes, told unknown_ca, refused; refused", true, 300, (pair) => {
+		pair.peer.write("nine bytes");
+		pair.peer.sendRecord(ALERT, Hex.decode("0230"));
+		return f"{pair.writes()}; {pair.reads(3)}; {pair.writes()}";
+	});
+	expectWithPair("told unknown_ca; told unknown_ca, refused, refused; refused", true, 300, (pair) => {
+		pair.peer.sendRecord(ALERT, Hex.decode("0230"));
+		return f"{pair.writes()}; {pair.reads(3)}; {pair.writes()}";
+	});
+	expectWithPair("timed out; nine bytes, internal_error, internal_error; refused", true, 300, (pair) => {
+		pair.peer.write("nine bytes");
+		pair.peer.sayGoodbye();
+		return f"{pair.writes()}; {pair.reads(3)}; {pair.writes()}";
+	});
+	expectWithPair("timed out; nine bytes, unexpected_message, refused; refused", true, 300, (pair) => {
+		pair.peer.write("nine bytes");
+		pair.cutsOff();
+		return f"{pair.writes()}; {pair.reads(3)}; {pair.writes()}";
+	});
+	expectWithPair("nine ; timed out; bytes, internal_error, internal_error; refused", true, 300, (pair) => {
+		pair.peer.write("nine bytes");
+		pair.peer.sayGoodbye();
+		return f"{pair.reads(1, 5)}; {pair.writes()}; {pair.reads(3)}; {pair.writes()}";
+	});
+	expectWithPair("timed out; nine bytes, more, internal_error, internal_error; refused", true, 300, (pair) => {
+		pair.peer.write("nine bytes");
+		string first = pair.writes();
+		pair.peer.write("more");
+		pair.peer.sayGoodbye();
+		return f"{first}; {pair.reads(4)}; {pair.writes()}";
+	});
+}
+
+/// Three letters are taken, and a part of their record is out, when the peer asks for new keys and sends something.
+@test(timeoutMs = 60000) void aWriteStopsForSomethingToRead() {
+	Test.needs(TestNeed.Sockets);
+	Function<string(Pair)> begun = (pair) => {
+		pair.hold.stopsAfter = 3;
+		return f"{pair.watches("abc")}; {pair.reads(1)}";
+	};
+	expectWithPair("3 taken; nine bytes; abc, d; 2", false, null, (pair) => {
+		string first = begun(pair);
+		pair.stream.writeText("d");
+		return f"{first}; {pair.arrives(2)}; {pair.peer.keyUpdates}";
+	});
+	expectWithPair("3 taken; nine bytes; abc, d; 3", false, null, (pair) => {
+		string first = begun(pair);
+		pair.stream.requestKeyUpdate();
+		pair.stream.writeText("d");
+		return f"{first}; {pair.arrives(2)}; {pair.peer.keyUpdates}";
+	});
+	expectWithPair("3 taken; nine bytes; abc, end; 2", false, null, (pair) => {
+		string first = begun(pair);
+		pair.stream.closeWrite();
+		return f"{first}; {pair.arrives(2)}; {pair.peer.keyUpdates}";
+	});
+	expectWithPair("3 taken; nine bytes; abc; 1", false, null, (pair) => {
+		string first = begun(pair);
+		pair.stream.writeAll(nothing());
+		return f"{first}; {pair.arrives(1)}; {pair.peer.keyUpdates}";
+	});
+	expectWithPair("3 taken; nine bytes; 0 sent; abc; 1", false, null, (pair) => {
+		string first = begun(pair);
+		return f"{first}; {pair.watches("")}; {pair.arrives(1)}; {pair.peer.keyUpdates}";
+	});
+}
+
+/// A request for new keys isn't something to read, and data is.
+@test(timeoutMs = 30000) void aWriteGoesOnForARequest() {
+	Test.needs(TestNeed.Sockets);
+	expectWithPair("not ready, 1 sent; ready, 0 taken; nine bytes, 20000 sent; a, 16384, 3616; 2", false, null, (pair) => {
+		pair.peer.changeKeys();
+		string before = pair.polls(100);
+		string first = pair.watches("a");
+		pair.peer.write("nine bytes");
+		string after = pair.polls(1000);
+		string second = pair.watches("b");
+		string got = pair.reads(1);
+		string third = pair.watches("c".repeat(20000));
+		string there = f"{pair.arrives(1)}, {pair.arrives(1).length}, {pair.arrives(1).length}";
+		return f"{before}, {first}; {after}, {second}; {got}, {third}; {there}; {pair.peer.keyUpdates}";
+	});
+}
+
+@test(timeoutMs = 60000) void requestsForNewKeysAreAnsweredWithTheNextWrite() {
+	Test.needs(TestNeed.Sockets);
+	expectWithPair("a, b, c; x, y; d; z; 1 for 3", false, null, (pair) => {
+		for text in ["a", "b", "c"] {
+			pair.peer.changeKeys();
+			pair.peer.write(text);
+		}
+		string got = pair.reads(3);
+		i64 before = pair.stream.keyUpdates;
+		pair.stream.writeText("x");
+		pair.stream.writeText("y");
+		string there = pair.arrives(2);
+		pair.peer.write("d");
+		pair.stream.writeText("z");
+		return f"{got}; {there}; {pair.reads(1)}; {pair.arrives(1)}; {pair.stream.keyUpdates - before} for {before}";
+	});
+	expectWithPair("a; end; 2", false, null, (pair) => {
+		pair.peer.changeKeys();
+		pair.peer.write("a");
+		string got = pair.reads(1);
+		pair.stream.closeWrite();
+		return f"{got}; {pair.arrives(1)}; {pair.peer.keyUpdates}";
+	});
+	expectWithPair("a; x; b; 4 and 4", false, null, (pair) => {
+		pair.peer.changeKeys();
+		pair.peer.write("a");
+		string got = pair.reads(1);
+		pair.stream.requestKeyUpdate();
+		pair.stream.writeText("x");
+		string there = pair.arrives(1);
+		pair.peer.write("b");
+		return f"{got}; {there}; {pair.reads(1)}; {pair.stream.keyUpdates} and {pair.peer.keyUpdates}";
+	});
+}

@@ -19,9 +19,7 @@ import collections
 import re
 import signal
 import unittest
-from concurrent.futures import ProcessPoolExecutor
 from functools import cache
-from multiprocessing import get_context
 
 import literal
 from literal import NOTES, ROOT
@@ -83,8 +81,9 @@ def reasons(file: str) -> list[tuple[str, int, bool, str]]:
     found = []
     try:
         tests = literal.every([file])
-    except TimeoutError as error:  # what the file does when it's imported, or what a class prepares
-        return [(f"{file}.{kind}.{name}", line, False, str(error)) for (kind, name), line in lines(file).items() if name.startswith("test")]
+    except Exception as error:  # noqa: BLE001 - in what the file does when it's imported, or in what a class prepares
+        why = str(error) if isinstance(error, TimeoutError) else f"can't be read: {type(error).__name__}: {error}"
+        return [(f"{file}.{kind}.{name}", line, False, why) for (kind, name), line in lines(file).items() if name.startswith("test")]
     finally:
         arm(0)
     for test in tests:
@@ -134,16 +133,15 @@ def show(files: list[str]) -> None:
     tried = {test.partition(".")[0] for test in moved}
     files = files or sorted(path.stem for path in (ROOT / "tests").glob("test_*.py"))
     total, kinds = collections.Counter(), collections.Counter()
-    with ProcessPoolExecutor(8, mp_context=get_context("spawn")) as pool:
-        for file, tests in zip(files, pool.map(reasons, files)):
-            words = [(judged(test, canTry, why, tried), test, line) for test, line, canTry, why in tests if test not in moved]
-            count = collections.Counter(word for (word, *_), *_ in words)
-            kinds.update((word, kind) for (word, kind, _), *_ in words)
-            total += count + collections.Counter(moved=len(tests) - len(words))
-            if words:
-                print(f"{file}: {len(words)} of {len(tests)}: {', '.join(f'{number} {word}' for word, number in count.most_common())}")
-            for (word, kind, why), test, line in words:
-                print(f"  tests/{file}.py:{line}: {word}: {test.partition('.')[2]}: {kind}{f' ({why})' if why else ''}", flush=True)
+    for file, tests in zip(files, literal.apart(reasons, files)):
+        words = [(judged(test, canTry, why, tried), test, line) for test, line, canTry, why in tests if test not in moved]
+        count = collections.Counter(word for (word, *_), *_ in words)
+        kinds.update((word, kind) for (word, kind, _), *_ in words)
+        total += count + collections.Counter(moved=len(tests) - len(words))
+        if words:
+            print(f"{file}: {len(words)} of {len(tests)}: {', '.join(f'{number} {word}' for word, number in count.most_common())}")
+        for (word, kind, why), test, line in words:
+            print(f"  tests/{file}.py:{line}: {word}: {test.partition('.')[2]}: {kind}{f' ({why})' if why else ''}", flush=True)
     for (word, kind), number in sorted(kinds.items(), key=lambda each: (each[0][0], -each[1])):
         print(f"{number:5} {word}: {kind}")
     print(", ".join(f"{number} {word}" for word, number in total.most_common()))

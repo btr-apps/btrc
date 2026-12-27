@@ -1,0 +1,186 @@
+//! A client that keeps to RFC 8446 except in one place, which a test names, for a server under test.
+
+import Library.Core.Bytes.{ByteWriter, Hex};
+import Library.Net.{TLSKeySchedule, TLSWireTable, Transport};
+import NetTests.{PlayedTLS, PlayedTLSServer, Wire};
+
+const u16 X25519_GROUP = 0x001D;
+const u16 P384_GROUP = 0x0018;
+
+/// A new key for the exchange. This is the library's own class, which has its own tests.
+ECDHEKeyExchange keyFor(u16 group) {
+	return ECDHEKeyExchange.generate(group == X25519_GROUP ? TLSNamedGroup.X25519 : TLSNamedGroup.Secp384r1);
+}
+
+/// The half of a new key that the other side may see.
+MemoryRange<u8> publicKeyFor(u16 group) {
+	ECDHEKeyExchange made = keyFor(group);
+	try {
+		return made.publicKey();
+	} finally {
+		made.close();
+	}
+}
+
+/// One entry of a key_share.
+MemoryRange<u8> share(u16 group, const MemoryRange<u8> key) {
+	return joined([single(u8(group >> 8)), single(u8(group & 0xFF)), counted(2, key)]);
+}
+
+class PlayedTLSClient extends TLSPeer implements IPlayedSide {
+	private const string twist;
+	private const MemoryRange<u8> sessionId = anyBytes(32, 2);
+	private ECDHEKeyExchange own = keyFor(X25519_GROUP);
+	private u16 group = X25519_GROUP;
+	private string? cookie = null;
+	private i64 turns = 0;
+	private bool isDone = false;
+	private bool hasRetried = false;
+	/// What a HelloRetryRequest wanted.
+	string asked = "";
+
+	PlayedTLSClient(ITransport wire, string twist) {
+		super(wire, false);
+		self.twist = twist;
+	}
+
+	~PlayedTLSClient() {
+		self.own.close();
+	}
+
+	public void turn() {
+		self.turns += 1;
+		if (self.turns > 1) {
+			if (!self.isDone) {
+				self.answer();
+			}
+			return;
+		}
+		if (self.twist == "ChangeCipherSpec before ClientHello") {
+			self.sendRaw("140303000101");
+		}
+		self.hello();
+		if (self.twist.startsWith("early data")) {
+			// Nobody has a key for these two records.
+			self.sendRaw("1703030014000102030405060708090a0b0c0d0e0f10111213".repeat(2));
+		}
+		if (self.twist == "early data over the limit") {
+			self.sendRaw(("1703032001" + "00".repeat(8193)).repeat(2));
+		}
+	}
+
+	private void hello() {
+		string t = self.twist;
+		Extensions says = Extensions();
+		says.addBytes(0, counted(2, joined([single(0), counted(2, "localhost".toBytes())])));
+		says.add(10, "0004001d0018");
+		says.add(13, "00080403050308040807");
+		says.add(43, "020304");
+		says.addBytes(51, counted(2, share(self.group, self.own.publicKey())));
+		says.add(45, "0101");
+		string? cookie = self.cookie;
+		if (cookie != null) {
+			says.add(44, cookie);
+		}
+		if (t == "no key_share") {
+			says.drop(51);
+		} else if (t == "no supported_groups") {
+			says.drop(10);
+		} else if (t == "no signature_algorithms") {
+			says.drop(13);
+		} else if (t == "TLS 1.2 only") {
+			says.drop(43);
+		} else if (t == "extension twice") {
+			says.repeatFirst();
+		} else if (t == "oid_filters in ClientHello") {
+			says.add(48, "0000");
+		} else if (t == "pre-shared key") {
+			says.add(41, "0000");
+		} else if (t == "pre-shared key isn't last") {
+			says.drop(45);
+			says.add(41, "0000");
+			says.add(45, "0101");
+		} else if (t == "pre-shared key without modes") {
+			says.drop(45);
+			says.add(41, "0000");
+		} else if (t == "reserved protocol names") {
+			says.add(16, "0006" + "02fafa" + "026832");
+		} else if (t == "other protocol names") {
+			says.add(16, "0004" + "03666f6f");
+		} else if (t == "server name that isn't ASCII") {
+			says.drop(0);
+			says.add(0, "0005" + "000002" + "c3a9");
+		} else if (t == "share of zero") {
+			says.drop(51);
+			says.add(51, "0024" + "001d0020" + "00".repeat(32));
+		} else if (t == "two shares" || (t == "keeps its share" && self.hasRetried)) {
+			u16 second = self.group == X25519_GROUP ? P384_GROUP : X25519_GROUP;
+			says.drop(51);
+			says.addBytes(51, counted(2, joined([share(self.group, self.own.publicKey()), share(second, publicKeyFor(second))])));
+		} else if (t == "changed cookie" && self.hasRetried) {
+			says.drop(44);
+			says.add(44, "00020102");
+		}
+		if ((t.startsWith("early data") && !self.hasRetried && t != "early data unannounced") || t == "early data in both") {
+			says.add(42, "");
+		}
+		string version = t == "legacy version 0x0304" ? "0304" : t == "SSL 3.0" ? "0300" : "0303";
+		self.say(message(CLIENT_HELLO, joined([Hex.decode(version), anyBytes(32, 3), counted(1, self.sessionId), Hex.decode("000213030100"), t == "no extensions" ? nothing() : says.toBytes()])));
+	}
+
+	private void answer() {
+		MemoryRange<u8> hello = self.nextMessage();
+		Extensions says = Extensions.read(hello, 39 + i64(hello[38]) + 3);
+		const MemoryRange<u8> keyShare = says.find(51) || nothing();
+		if (hello.subrange(6, 32) == sha256Of("HelloRetryRequest".toBytes())) {
+			self.hasRetried = true;
+			self.rememberTheHashAlone();
+			self.remember(hello);
+			const MemoryRange<u8>? cookie = says.find(44);
+			self.cookie = cookie == null ? null : Hex.encode(cookie);
+			self.asked = keyShare.isEmpty ? "only a cookie" : "a share";
+			if (!keyShare.isEmpty) {
+				self.group = u16(i64(keyShare[0]) * 256 + i64(keyShare[1]));
+				self.own.close();
+				self.own = keyFor(self.group);
+			}
+			self.hello();
+			return;
+		}
+		self.remember(hello);
+		var (clientKey, serverKey) = self.keysFrom(self.own.decapsulate(keyShare.sliceFrom(4)));
+		self.reading = serverKey;
+		self.writing = clientKey;
+		bool isAsked = false;
+		u8 kind = 0;
+		while (kind != FINISHED) {
+			MemoryRange<u8> next = self.nextMessage();
+			self.remember(next);
+			kind = next[0];
+			isAsked = isAsked || kind == CERTIFICATE_REQUEST;
+		}
+		var (clientData, serverData) = self.keysFrom(null);
+		// The server has sent its Finished, so all that it says from here on is under its key for data, alerts too.
+		self.reading = serverData;
+		self.isDone = true;
+		self.sendRaw("140303000101");
+		if (isAsked) {
+			self.say(message(CERTIFICATE, Hex.decode("00000000")));
+		}
+		self.say(self.finished(self.twist == "tampered Finished"));
+		self.writing = clientData;
+		self.write("hello");
+	}
+
+	/// What the server says at the end, after a last turn.
+	string lastWordAfterATurn() {
+		try {
+			self.turn();
+		} catch (AlertCame alert) {
+			return alert.message();
+		} catch (IError cutOff) {
+			return "no alert";
+		}
+		return self.lastWord();
+	}
+}

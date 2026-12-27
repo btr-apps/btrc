@@ -1,0 +1,94 @@
+//! Moved from test_ui_text.Text.
+
+import Library.Commands.{Commands, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Testing.Test;
+import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.FrameBuffer;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.{Session, ValueText};
+import Library.UI.View.{UI, View};
+
+/// Pictures of the texts of `changes`, one after the other, each at all `widths`.
+Vector<FrameBuffer> shown(bool hasMenu, Vector<string> changes, Vector<f64> widths) {
+	Vector<FrameBuffer> pictures = [];
+	State<string> text = State(changes[0]);
+	AppKitWindow window = AppKitWindow.create("Text", ThemeMode.Dark);
+	try {
+		window.setContentSize(400.0, 300.0);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 400.0, 300.0, 60.0, backend, ThemeMode.Dark, 1.0, 128, true);
+			try {
+				backend.attachSession(session);
+				Vector<View> labels = [UI.label(text.value), UI.label(text.value).lines(2), UI.label(text.value).font(Font.Title).height(50.0), UI.row([UI.label("Name"), UI.label(text.value)])];
+				if (hasMenu) { for label in labels { label.menu(() => []); } }
+				UI.window("Text", 400, 300).body(UI.column(labels)).mount(session.host);
+				for change in changes {
+					text.value = change;
+					for width in widths {
+						window.setContentSize(width, 300.0);
+						session.sync();
+						FrameBuffer picture = FrameBuffer();
+						session.captureFrame(picture);
+						pictures.push(picture);
+					}
+				}
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { window.close(); }
+	return pictures;
+}
+
+@test void aLabelOfAppkitIsAsWideAsItsLongestLine() {
+	Test.prints(["24 pictures, 24 with text"]);
+	Vector<string> changes = ["The quick brown fox jumps over the lazy dog, and runs away.", "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。", "Short", "الخط العربي هو فن وتصميم الكتابة في مختلف اللغات"];
+	Vector<f64> widths = [400.0, 260.0, 255.0, 180.0, 90.0, 300.0];
+	Vector<FrameBuffer> narrow = shown(false, changes, widths);
+	Vector<FrameBuffer> whole = shown(true, changes, widths);
+	i64 inked = 0;
+	for (i64 i = 0; i < narrow.length; i += 1) {
+		i64 other = 0;
+		bool hasInk = false;
+		for (i64 y = 0; y < narrow[i].height; y += 1) {
+			for (i64 x = 0; x < narrow[i].width; x += 1) {
+				other += narrow[i].surface.pixelAt(x, y) != whole[i].surface.pixelAt(x, y) ? 1 : 0;
+				hasInk = hasInk || narrow[i].surface.pixelAt(x, y) != narrow[i].surface.pixelAt(0, narrow[i].height - 1);
+			}
+		}
+		inked += hasInk ? 1 : 0;
+		if (other > 0 || narrow[i].width != whole[i].width) { Console.print(f"{changes[i / widths.length]} at {widths[i % widths.length]}: {other} pixels differ"); }
+	}
+	Console.print(f"{narrow.length} pictures, {inked} with text");
+}
+
+@test void aSliderSaysItsValueAsAPersonReadsIt() {
+	Test.prints(["[-6 dB][12][]", "[12 dB][20][]"]);
+	Commands commands = Commands();
+	Parameter gain = commands.number("gain", "Gain", -6.0, min = -60.0, max = 12.0, unit = Unit.Decibels);
+	State<f64> size = State(12.0);
+	State<f64> share = State(0.5);
+	UISession session = UISession.headless(300, 200, 60.0);
+	try {
+		
+		Vector<View> values = [UI.slider(gain), UI.slider(size, 8.0, 40.0), UI.slider(share)];
+		UI.window("Values", 300, 200).body(UI.column([values[0], values[1], values[2]])).mount(session.host);
+		session.sync();
+		string first = "";
+		for each in values { first = f"{first}[{valueTextOf(session.host, each.handle)}]"; }
+		Console.print(first);
+		session.host.dispatchSlider(values[0].handle, 1.0, true);
+		size.value = 20.0;
+		share.value = 0.75;
+		session.sync();
+		string then = "";
+		for each in values { then = f"{then}[{valueTextOf(session.host, each.handle)}]"; }
+		Console.print(then);
+	} finally { session.close(); }
+	
+}

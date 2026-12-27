@@ -38,7 +38,11 @@ class Module {
 	Module(Vector<Form> forms) {
 		for form in forms {
 			if (form.head == "macro") {
-				self.macros[form.word(1)] = Macro(form);
+				string name = form.word(1);
+				if (self.macros.has(name)) {
+					throw FormatError(f"the macro '{name}' has two definitions");
+				}
+				self.macros[name] = Macro(form);
 			}
 		}
 		for form in forms {

@@ -43,11 +43,11 @@ public const u32 TEXTURE_USAGE_RENDER_TARGET = 16;
 const u32 ALL_BUFFER_USAGES = 255;
 const u32 ALL_TEXTURE_USAGES = 31;
 
-/// What a device can do. The numbers here are what a program can count on nearly everywhere.
+/// What a device can do. The numbers here are what a program can count on: they are WebGPU's, which every GPU has that btrc draws with.
 public struct GPULimits {
 	public i64 maxBufferBytes = 268435456;
-	public i32 maxTextureDimension2D = 16384;
-	public i32 maxTextureArrayLayers = 2048;
+	public i32 maxTextureDimension2D = 8192;
+	public i32 maxTextureArrayLayers = 256;
 	/// What the offsets of buffers in a uniform or storage slot, and the row pitch of a texture that is read back, are
 	/// multiples of. Each is a power of two.
 	public i64 minUniformBufferOffsetAlignment = 256;
@@ -60,19 +60,19 @@ public struct GPULimits {
 	public i32 maxComputeWorkgroupSizeY = 256;
 	public i32 maxComputeWorkgroupSizeZ = 64;
 	/// How many invocations a workgroup can have: the product of its three sizes.
-	public i32 maxComputeInvocationsPerWorkgroup = 1024;
+	public i32 maxComputeInvocationsPerWorkgroup = 256;
 	public i32 maxComputeWorkgroupsPerDimension = 65535;
 	public i32 maxColorAttachments = 8;
 	public i32 maxTextureDimension3D = 2048;
 	/// How many storage buffers, and how many storage textures, one shader can use.
-	public i32 maxStorageBuffersPerStage = 16;
-	public i32 maxStorageTexturesPerStage = 16;
+	public i32 maxStorageBuffersPerStage = 8;
+	public i32 maxStorageTexturesPerStage = 4;
 	/// The largest uniform block of a shader.
 	public i64 maxUniformBufferBindingBytes = 65536;
 	/// The bytes that all color attachments of a render pass can have together for one sample.
-	public i64 maxColorAttachmentBytesPerSample = 128;
+	public i64 maxColorAttachmentBytesPerSample = 32;
 	/// The most bytes that a storage buffer can have from its offset to its end when it's bound.
-	public i64 maxStorageBufferBindingBytes = I64_MAX;
+	public i64 maxStorageBufferBindingBytes = 134217728;
 	/// The bytes that the threads of a workgroup can share. The compiler holds a `@gpu` function to 16 KiB, which every device has.
 	public i64 maxComputeWorkgroupStorageBytes = 16384;
 
@@ -424,10 +424,31 @@ public class GPUDevice {
 		return GPUDevice(backend, limits.within(backend.limits));
 	}
 
-	/// Creates the software device, which works on every system and needs no library. Without `limits` it has those of
-	/// `GPULimits()`, so that what works on it works on nearly every GPU.
-	public static GPUDevice createSoftware(GPULimits? limits = null) {
-		return GPUDevice.create(SoftwareBackend(), limits || GPULimits());
+	/// Creates the software device, which works on every system and needs no library. It refuses what some GPU can't do, so that a
+	/// program that works on it works on all of them.
+	///
+	/// A program that wants more than that asks a device first, with `limits`, `features` and `formatSupport`. A test names what its
+	/// software device can do beside:
+	///
+	/// ```btrc
+	/// import Library.GPU.{Device, Features, Format};
+	///
+	/// void main() {
+	/// 	GPUDevice plain = GPUDevice.createSoftware();
+	/// 	Console.print(plain.formatSupport(GPUFormat.R32Float).canFilter); // => false
+	/// 	GPUDevice more = GPUDevice.createSoftware(features = GPUFeatures(borderColors = true), formats = [GPUFormat.R32Float]);
+	/// 	Console.print(more.formatSupport(GPUFormat.R32Float).canFilter); // => true
+	/// 	more.close();
+	/// 	plain.close();
+	/// }
+	/// ```
+	///
+	/// With one of the `formats` it can do all that btrc allows. `GPUDevice.create(SoftwareBackend())` can do that with every format, and has
+	/// every feature.
+	public static GPUDevice createSoftware(GPULimits? limits = null, GPUFeatures? features = null, Vector<GPUFormat> formats = []) {
+		SoftwareBackend backend = SoftwareBackend();
+		backend.promise(features || GPUFeatures(), formats);
+		return GPUDevice.create(backend, limits || GPULimits());
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }
