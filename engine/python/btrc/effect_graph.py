@@ -195,8 +195,10 @@ def owners(key: tuple) -> list[tuple]:
 PLAIN, OWNED, GIVEN, SENT, LATER = range(5)  # what a search knows of the objects that some code has: see verify()
 
 
-def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, str, int, int, str, str]]:
-    """Finds each restriction that something it reaches breaks (`E0136`), across the whole program.
+def verify(modules: list[tuple[str, str, dict]], language, package: set[str]) -> list[tuple]:
+    """Finds each restriction that something it reaches breaks (`E0136`), across the whole program. Where a call breaks
+    several in the same way, the first of them is the error. Where code of another package reaches a function in the
+    files of this `package` on the way, such as a destructor, the error is there, once.
 
     The search goes backwards from the code that breaks a restriction, once for each effect that is
     forbidden, so it finds the shortest way there from everything that reaches it. A method that another
@@ -383,23 +385,29 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
     for place, what, token, code, text in later:
         if holds(what):
             found.setdefault((*place, token, code), (*place, token, code, text))
+    told: set[tuple] = set()  # each place with a restriction that is broken there
+    ways: dict[tuple, tuple] = {}  # each place with the way on from there: which restriction comes first, and the error
+    homes = {(mod, lbl, n): path for path, mod, summary in modules for lbl, n, *_ in summary["items"]}
     for forbid in dict.fromkeys(forbid for _, forbid, *_ in starts):
         ahead = search(forbid, forbid in shared and bool(changes))
         for what, own, given, (path, lbl, n), who, me, calls in starts:
             if own != forbid or not holds(what):
                 continue
-            ways = [(place, token, (*at, needs)) for key, caught, made, _, has, token in calls
-                    if not (caught and forbid == err_eff) and (at := (key, after(given, key, made, forbid))) in ahead
-                    for needs, (place, _) in ahead[at].items() if back(needs, me, has) is not False]
-            if not ways:
+            nexts = [(place, token, (*at, needs)) for key, caught, made, _, has, token in calls
+                     if not (caught and forbid == err_eff) and (at := (key, after(given, key, made, forbid))) in ahead
+                     for needs, (place, _) in ahead[at].items() if back(needs, me, has) is not False]
+            if not nexts:
                 continue
-            _, token, at = min(ways)
+            _, token, at = min(nexts)
             chain, why = [lbl], who[1] if forbid in shared and at[1] is not OWNED else ""
+            mine: list[tuple] = []  # the package's functions on the way, each with where its part of that begins
             while at is not None:
                 last, at = at, ahead[at[:2]][at[2]][1]
                 key = last[0]
                 step = re.split("[#$@']", key[1])[0] if key[0] else key[1][:-1]
                 chain += [step] * (chain[-1] != step)
+                if path not in package and homes.get((key[0], step, key[2])) in package and not ends(key):
+                    mine.append((homes[key[0], step, key[2]], step, key[2], len(chain) - 1))
                 if ends(key) and last[1] is not GIVEN:
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
@@ -418,7 +426,15 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
             itself = forbid[0] == WRITE and forbid not in shared
             text = (f"{who[0].removesuffix(' reaches')} needs itself: {' > '.join(chain[1:])}" if itself else
                     f"{who[0]} {what} via {' > '.join([*chain, *call])}")
-            found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
+            place, same, rank = (path, lbl, n, token), (*chain, *call), who[2].index(forbid)
+            if mine:
+                (*place, begins), same, rank = (*mine[0][:3], 0, min(mine[0][3], len(chain) - 1)), (), 0
+                text, why = f"{me[0]} runs this, and {who[0]} {what} via {' > '.join([*chain[begins:], *call])}", ""
+            elif (*place, forbid) in told:
+                continue
+            told.add((*place, forbid))
+            if rank < ways.get((*place, same), (rank + 1,))[0]:
+                ways[*place, same] = rank, (*place, "E0136", text + why)
 
     needed = sharing.ways((key, each) for key, (_, reads) in constants.items() for each in reads)
     for key, (place, reads) in constants.items():
@@ -443,4 +459,4 @@ def verify(modules: list[tuple[str, str, dict]], language) -> list[tuple[str, st
                         f"'{one[1][:-1]}' can run before '{own}' has set its fields, because '{maker[1]}', which makes "
                         f"the object, uses '{method[1][:-1]}' on it: call it when the object is made, or let "
                         f"'{maker[1]}' use a private member function")))
-    return list(found.values())
+    return [*found.values(), *(row for _, row in ways.values())]
