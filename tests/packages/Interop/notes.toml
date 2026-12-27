@@ -1,5 +1,7 @@
 # What a person says about the tests in this package that stand for Python ones. The tables are those of ../notes.toml.
 
+[written]
+
 [stays]
 "test_interop_safety.WhatTheCompilerSees.test_a_binding_without_headers_needs_no_compiler" = "builds with a C compiler that isn't there"
 "test_libraries.Libraries.test_zig_links_it_for_other_systems" = "links for other systems, with a library that it makes"

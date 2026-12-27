@@ -1,0 +1,45 @@
+//! Objects that Objective-C lends to a method of the program for one call.
+//! Written by hand.
+
+import InteropTests.Parsing;
+import Library.Testing.{Expect, Test};
+
+class Held {
+	public Any? attributes = null;
+	public Any? space = null;
+	public i64 calls = 0;
+}
+
+/// Reads one element with `Elements`, and lets go of the parser and of all that it made.
+void readElement(string text, Elements elements) {
+	Pool pool = Expect.notNull(NSAutoreleasePool_new());
+	MemoryRange<u8> bytes = text.toNullTerminatedBytes();
+	Any data = Expect.notNull(NSData_dataWithBytes_length(bytes.subrange(0, text.length)));
+	Any parser = Expect.notNull(NSXMLParser_initWithData(Expect.notNull(NSXMLParser_alloc()), data));
+	NSXMLParser_setDelegate(parser, elements);
+	const bool isRead = NSXMLParser_parse(parser);
+	NSXMLParser_setDelegate(parser, null);
+	NSAutoreleasePool_drain(pool);
+	Expect.isTrue(isRead);
+}
+
+/// An element without a namespace has null there.
+@test void aMethodKeepsAnObjectThatItsCallerLentIt() {
+	Held held = Held();
+	Elements elements = Elements((u64 parser, Any? element, Any? space, Any? qualified, Any? attributes) => {
+		held.attributes = attributes;
+		held.space = space;
+		held.calls += 1;
+	});
+	try {
+		readElement("<list first='1' second='2' third='3'/>", elements);
+		Any kept = Expect.notNull(held.attributes);
+		readElement("<list/>", elements);
+		Expect.equal(NSDictionary_count(kept), 3);
+		Expect.equal(NSDictionary_count(Expect.notNull(held.attributes)), 0);
+		Expect.isTrue(held.space == null);
+		Expect.equal(held.calls, 2);
+	} finally {
+		elements.close();
+	}
+}
