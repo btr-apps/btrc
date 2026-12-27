@@ -4,6 +4,7 @@
 //! or `(`. The words of the language come from the convention.
 
 import Binder.{Convention, Names, Numbers, Rows, Source};
+import ToolRequests.Requests;
 
 /// How many types can be inside each other.
 const i64 MAX_DEPTH = 200;
@@ -102,6 +103,8 @@ class Grammar {
 	/// The header by the name that includes it, and by its path.
 	Place place = Place("", null);
 	Vector<Packing> packs = [Packing(0, 0)];
+	/// The headers that the binding names itself. C compiles these for it, so a type that they use has to be declared by then.
+	const Set<string> named = Set<string>();
 	/// Whether the token at each place isn't part of a type.
 	private Vector<bool> dropped = [];
 	/// The names of the classes and protocols of Objective-C.
@@ -147,6 +150,22 @@ class Grammar {
 
 	void knowFunction(string name, CFunction made) {
 		self.found.functions[name] = made;
+	}
+
+	/// Refuses a type that a header of the binding uses, and that nothing before it has the name of. A name with `_` at its start can be one
+	/// of the compiler's.
+	private void checkKnown(i64 token) {
+		string? path = self.place.path;
+		string name = self.names[token];
+		if (path == null || !self.named.has(path) || name.startsWith("_") || self.convention.types.has(name) || self.found.types.has(name)) {
+			return;
+		}
+		for (i64 at = 0; at < self.at; at += 1) {
+			if (self.tokens[at] == token) {
+				return;
+			}
+		}
+		throw Refusal([f"{self.place.header || path} uses the type '{name}', which none of the headers before it declares"]);
 	}
 
 	/// Reads a declaration of C that stands among the methods of a class, where it counts for the whole file.
@@ -360,6 +379,7 @@ class Grammar {
 				found.words.push(self.names[token]);
 				isTyped = isTyped || kind == WordKind.Part;
 			} else if (kind == WordKind.None && !isTyped && self.names.isName(token)) {
+				self.checkKnown(token);
 				found.words.push(self.names[token]);
 				isTyped = true;
 			} else if (kind != WordKind.Dropped) {

@@ -225,27 +225,33 @@ Unit unitOf(HeadersRead read, Reader plain, JSONNode said) {
 }
 
 /// The answer to a request for a module: what the linker and other bindings need, and its text. For headers it can also be the lines that
-/// include Objective-C, or that the text as Objective-C is needed too.
+/// include Objective-C, that the text as Objective-C is needed too, or why the binding is refused.
 public Vector<MemoryRange<u8>> moduleOf(JSONNode said, Vector<MemoryRange<u8>> parts) {
 	if (said["reader"].text != "c") {
 		Answer head = Answer();
 		MemoryRange<u8> text = Binding(said, Unit(Declarations(), parts)).write(head);
 		return [head.toBytes(), text];
 	}
-	HeadersRead read = readHeaders(said, parts);
-	const Reader? plain = read.plain;
-	if (plain == null) {
-		return [read.answer.toBytes()];
+	HeadersRead read = HeadersRead(said, parts);
+	Vector<MemoryRange<u8>> texts = [];
+	try {
+		readHeaders(read);
+		const Reader? plain = read.plain;
+		if (plain != null) {
+			texts.push(Binding(said, unitOf(read, plain, said), plain.convention.held).write(read.answer));
+		}
+	} catch (Error error) {
+		read.answer.set("refused", JSONValue.Text(error.message()));
 	}
-	Binding made = Binding(said, unitOf(read, plain, said), plain.convention.held);
-	MemoryRange<u8> text = made.write(read.answer);
-	return [read.answer.toBytes(), text];
+	texts.insert(0, read.answer.toBytes());
+	return texts;
 }
 
 /// The answer to a request of `btrc-build bind`: what the headers have of a binding, for the file with its declarations. `bound` has the
 /// entry in btrc.toml for all systems, and then the one with what the system adds.
 Vector<MemoryRange<u8>> declaredOf(JSONNode said, Vector<MemoryRange<u8>> texts) {
-	HeadersRead read = readHeaders(said, texts);
+	HeadersRead read = HeadersRead(said, texts);
+	readHeaders(read);
 	const Reader? plain = read.plain;
 	if (plain == null) {
 		return [read.answer.toBytes()];
@@ -278,7 +284,11 @@ Vector<MemoryRange<u8>> declaredOf(JSONNode said, Vector<MemoryRange<u8>> texts)
 		own[owner] = JSONValue.Text(each.name);
 	}
 	all.set("own", JSONValue.Object(own));
-	all.set("methods", JSONValue.Array(said["bound"].items.map((JSONNode entry) => JSONValue.Array(methodsOf(entry)))));
+	Vector<JSONValue> methods = [];
+	for entry in said["bound"].items {
+		methods.push(JSONValue.Array(methodsOf(entry)));
+	}
+	all.set("methods", JSONValue.Array(methods));
 	return [read.answer.toBytes(), all.toBytes()];
 }
 

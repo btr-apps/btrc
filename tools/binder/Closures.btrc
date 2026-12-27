@@ -216,7 +216,8 @@ class Closures {
 			return (name, choice);
 		}
 		refuse(type.pointers > 0 || !self.rules.types.has(name), () => f"{what}: unbindable {place}");
-		return (name, self.rules.type(name)["to"]);
+		Row known = self.rules.type(name);
+		return (known.has("c") ? known["c"] : name, known["to"]);
 	}
 
 	/// The class of the first rule with a name, or of a lent struct, whose pattern fits a type.
