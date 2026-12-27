@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Compression.Zlib;
+import Library.Core.Concurrency.Thread;
 import Library.Image.{ColorProfile, ColorSpace, Image, PixelFormat, TIFFBytes, TIFFCompression};
 
 /// About how many bytes of pixels go into one strip, which a reader unpacks as a whole.
@@ -107,6 +108,7 @@ public class TIFFWriter {
 			self.rowsTaken += count;
 			if (self.stripRows == self.rowsPerStrip || self.rowsTaken == self.height) {
 				self.writeStrip();
+				Thread.giveWay();
 			}
 		}
 	}
@@ -152,6 +154,7 @@ public class TIFFWriter {
 					out[start + i] = u8((i32(pixels[start + i]) - before) & 0xFF);
 				}
 			}
+			Thread.giveWay();
 		}
 		return out;
 	}
