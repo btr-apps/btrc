@@ -18,7 +18,7 @@ const i32 WHOLE = 200;
 const i32 PART = 206;
 const i32 NOT_FOUND = 404;
 
-/// The files that the server has for the app, and how long each is. A program with threads keeps the list once it has come.
+/// The files that the server has for the app, and how long each is. A program that can wait keeps the list once it has come.
 class BroughtFiles {
 	private static Mutex<Map<string, i64>> lengths = Mutex<Map<string, i64>>({});
 	private static Atomic<bool> isRead = Atomic<bool>(false);
@@ -72,9 +72,9 @@ string addressOf(string place) {
 
 /// Gets `place`, a path from the folder with the program. `range` is what to ask for of it, or "" for everything.
 WebAnswer ask(string operation, string name, string place, string range = "") {
-	if (!Runtime.hasThreads()) {
+	if (!Runtime.canWait()) {
 		throw PlatformError(operation, path = name, kind = ErrorKind.Unsupported,
-			detail = "a page with one thread can't wait for the network. `AppFile.load` reads a file without that");
+			detail = "this page has one thread, and it can't wait for the network here: see Runtime.canWait. `AppFile.load` reads a file without that");
 	}
 	Vector<(string, string)> headers = [];
 	if (!range.isEmpty) {

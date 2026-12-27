@@ -1,0 +1,24 @@
+//! What a constant can be, and where a program can use one as a number.
+
+i32 seven() {
+	return 7;
+}
+
+struct Way {
+	public i32 to;
+	public i32 cost = seven();
+}
+
+const Way HOME = Way(3); // 18: error E0118: this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them
+
+void aStructCanLeaveOutWhatHasADefault() {}
+
+const i32 NONE = 0;
+
+const i32 BAD = 4 / NONE; // 19: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+const i8 LEAST = -128;
+
+const i8 PAST = LEAST / -1; // 23: error E0118: the value of a module's constant is made of numbers, texts, operators and other constants
+
+void whatIsWorkedOutFromOtherConstants() {}

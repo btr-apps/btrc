@@ -6,7 +6,7 @@ import Library.Core.Concurrency.{Atomic, BlockingQueue, Mutex, Task};
 import Library.Core.Time.Clock;
 import Library.Net.{HTTP, HTTPClient, HTTPFraming, HTTPRoutes, HTTPServer, WebSocket};
 import Library.Testing.{Expect, Test};
-import NetTests.{CertificatesOfTests, PlayedServer, Resources, Wire};
+import NetTests.{MessagesInMemory, PlayedServer, Wire};
 
 /// A client that has room for four connections and for messages of 100000 bytes.
 HTTPClient fourConnections() {

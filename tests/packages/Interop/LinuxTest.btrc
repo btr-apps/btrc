@@ -7,11 +7,14 @@ import Library.System.Env;
 import Library.Testing.{Expect, Test};
 
 @test void aListOfTextThatEndsWithNullIsAVector() {
-	Env.set("BTRC_PROBE", "zwölf");
-	try {
-		Expect.containsItem(environ(), "BTRC_PROBE=zwölf");
-	} finally {
-		Env.unset("BTRC_PROBE");
+	// The second one ends in the middle of a letter, and its bytes come as they are.
+	for value in ["zwölf", "zwölf".slice(0, 3)] {
+		Env.set("BTRC_PROBE", value);
+		try {
+			Expect.containsItem(environ(), f"BTRC_PROBE={value}");
+		} finally {
+			Env.unset("BTRC_PROBE");
+		}
 	}
 }
 
