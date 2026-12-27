@@ -840,6 +840,7 @@ public class ControlHost {
 		if (cb != null) {
 			cb(target, text);
 		}
+		self.commands?.followTyping();
 		return true;
 	}
 
@@ -866,6 +867,7 @@ public class ControlHost {
 		if (cb != null) {
 			cb(field, self.tree.textOf(field), isKept);
 		}
+		self.commands?.followTyping();
 		return true;
 	}
 
