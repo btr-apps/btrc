@@ -19,6 +19,7 @@ import Library.Testing.Test;
             }
 
 @test void aTaskCanLetGoOfItself() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true", "ended"]);
 	
             Atomic<bool> isOver = Atomic<bool>(false);
