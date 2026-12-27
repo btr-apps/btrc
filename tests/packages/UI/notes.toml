@@ -2,6 +2,3 @@
 
 # Tests written by hand in place of one in Python.
 [written]
-"test_ui_contract.Contract.test_the_room_of_a_scroll_bar" = ["UI theRoomOfAScrollBar"]
-"test_ui_contract.Contract.test_what_a_view_has_from_the_look_of_the_system" = ["UI whatAViewHasFromTheLookOfTheSystem"]
-"test_ui_dialogs.Dialogs.test_a_dialog_keeps_the_keyboard_and_gives_the_focus_back" = ["UI aDialogKeepsTheKeyboardAndGivesTheFocusBack"]
