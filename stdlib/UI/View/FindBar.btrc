@@ -207,7 +207,11 @@ View findBarView(FindState state, @ui Function<string()> haystack, Commands? com
 		};
 		host.onKey(node, (pressed) => {
 			if (pressed.key == "escape") {
-				state.close();
+				if (!state.query.peek().isEmpty) {
+					state.query.value = "";
+				} else {
+					state.close();
+				}
 				return true;
 			}
 			if (pressed.key == "return" || pressed.key == "enter") {
@@ -219,6 +223,27 @@ View findBarView(FindState state, @ui Function<string()> haystack, Commands? com
 	return View(ControlKind.Surface, [UI.row([field, countLbl, prevBtn, nextBtn, closeBtn], gap = 6.0, align = LayoutAlign.Center).pad(6.0).grow()]).id("findBar").visible(() => state.isOpen.value).with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		host.tree.setMaterial(node, MaterialKind.Toolbar);
+		host.onKey(node, (pressed) => {
+			ControlHost? live = @weak(host);
+			bool apple = live != null && live.isApple;
+			KeyChord? openFind = KeyChord.parse("Primary+F");
+			KeyChord? findNext = KeyChord.parse("Primary+G");
+			KeyChord? findPrev = KeyChord.parse("Primary+Shift+G");
+			if (openFind != null && pressed.matches(openFind, apple)) {
+				state.open();
+				if (live != null && !field.handle.isNone && live.tree.isValid(field.handle)) {
+					live.setFocus(field.handle);
+				}
+				return true;
+			}
+			if (findPrev != null && pressed.matches(findPrev, apple) && state.isOpen.peek()) {
+				return state.previous();
+			}
+			if (findNext != null && pressed.matches(findNext, apple) && state.isOpen.peek()) {
+				return state.next();
+			}
+			return false;
+		});
 		host.onDismissed(node, () => {
 			state.close();
 		});

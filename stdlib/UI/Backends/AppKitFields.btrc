@@ -2,12 +2,21 @@
 
 import Library.Core.Collections.Handle;
 import Library.Core.Text.SecretText;
+import Library.Core.Time.DateTime;
+import Library.Geometry.Rect;
+import Library.Image.Color;
 import Library.UI.ControlCatalog;
-import Library.UI.Backends.{AppKitAreas, AppKitControls};
+import Library.UI.Backends.{AppKitAreas, AppKitControls, AppKitLook};
 import Library.UI.Input.TextPurpose;
 import Library.UI.RawAppKit;
-import Library.UI.Tree.{ControlHost, FieldParts, ViewTree};
-import Library.UI.View.View;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, FieldParts, FormParts, NodeExtras, ViewTree};
+import Library.UI.View.{FormControls, View};
+
+const f64 SECONDS_PER_DAY = 86400.0;
+const f64 STEPPER_WIDTH = 15.0;
+const f64 STEPPER_GAP = 3.0;
+const f64 STEPPER_HEIGHT = 22.0;
 
 /// AppKit's own field for a text of this `kind`.
 NSView? makeAppKitField(ControlKind kind) {
@@ -125,4 +134,190 @@ void showPurpose(NSView field, TextPurpose purpose) {
 			// The names of the others are newer than the oldest macOS that an app runs on.
 			NSTextContent_setContentType(field, null);
 	}
+}
+
+/// Native macOS `NSTextField` + `NSStepper` composite peer for `ControlKind.NumberField`.
+class NumberPeer {
+	const NSView container;
+	const NSView field;
+	const NSView stepper;
+	private const ActionTarget fieldTarget;
+	private const UIActionTarget stepperTarget;
+	private f64 lastStepperValue = 0.0;
+
+	NumberPeer(NSView container, i64 tag, @ui Function<void()> onFieldAction, @ui Function<void(bool)> onTyping, @ui Function<void(i64)> onStep) {
+		NSView? field = NSTextField_textFieldWithString(makeAppKitString(""));
+		NSView? stepper = NSStepper_new();
+		if (field == null || stepper == null) {
+			throw PlatformError("NumberPeer controls", -1);
+		}
+		if (tag > 0) {
+			NSControl_setTag(field, tag);
+		}
+		NSControl_setAlignment(field, NSTextAlignmentRight());
+		NSStepper_setValueWraps(stepper, false);
+		NSStepper_setMinValue(stepper, -1e12);
+		NSStepper_setMaxValue(stepper, 1e12);
+		NSStepper_setIncrement(stepper, 1.0);
+		NSView_addSubview(container, field);
+		NSView_addSubview(container, stepper);
+		ActionTarget ft = ActionTarget(UIActionTarget((u64 _sender) => {
+			try {
+				onFieldAction();
+			} catch (IError ignored) {}
+		}), UIFieldEvents((u64 _changed) => {
+			try {
+				onTyping(false);
+			} catch (IError ignored) {}
+		}, (u64 _ended) => {
+			try {
+				onTyping(true);
+			} catch (IError ignored) {}
+		}));
+		UIActionTarget st = UIActionTarget((u64 _sender) => {
+			try {
+				NumberPeer? peer = @weak(self);
+				if (peer != null) {
+					f64 now = NSControl_doubleValue(peer.stepper);
+					f64 diff = now - peer.lastStepperValue;
+					peer.lastStepperValue = now;
+					if (diff > 0.0) {
+						onStep(1);
+					} else if (diff < 0.0) {
+						onStep(-1);
+					}
+				}
+			} catch (IError ignored) {}
+		});
+		self.container = container;
+		self.field = field;
+		self.stepper = stepper;
+		self.fieldTarget = ft;
+		self.stepperTarget = st;
+		NSControl_setTarget(field, ft.target);
+		NSControl_setAction(field, actionSelector());
+		NSTextField_setDelegate(field, ft.typing);
+		NSControl_setTarget(stepper, st);
+		NSControl_setAction(stepper, actionSelector());
+	}
+
+	/// Positions the inner `NSTextField` and `NSStepper` cleanly within `size`.
+	void place(Size size) {
+		f64 w = Math.max(0.0, size.width);
+		f64 h = Math.max(0.0, size.height);
+		f64 stepW = Math.min(STEPPER_WIDTH, w);
+		f64 fieldW = Math.max(0.0, w - stepW - STEPPER_GAP);
+		f64 stepH = Math.min(STEPPER_HEIGHT, h);
+		f64 stepY = Math.max(0.0, (h - stepH) * 0.5);
+		NSView_setFrame(self.field, CGRect(CGPoint(0.0, 0.0), CGSize(fieldW, h)));
+		NSView_setFrame(self.stepper, CGRect(CGPoint(Math.max(0.0, w - stepW), stepY), CGSize(stepW, stepH)));
+	}
+
+	/// Synchronizes dirty tree properties onto both `field` and `stepper`.
+	void show(ViewTree tree, Handle<View> handle, u64 dirtyMask, AppKitColors colors, bool boldText = false) {
+		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
+			bool enabled = tree.isEnabled(handle);
+			NSControl_setEnabled(self.field, enabled);
+			NSControl_setEnabled(self.stepper, enabled);
+		}
+		if ((dirtyMask & PROP_BIT_TEXT) != 0) {
+			showText(tree, handle, self.field);
+		}
+		if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0) {
+			NSTextField_setPlaceholderString(self.field, makeAppKitString(tree.placeholderOf(handle)));
+		}
+		if ((dirtyMask & PROP_BIT_MIN_VALUE) != 0) {
+			NSStepper_setMinValue(self.stepper, tree.minValueOf(handle));
+		}
+		if ((dirtyMask & PROP_BIT_MAX_VALUE) != 0) {
+			NSStepper_setMaxValue(self.stepper, tree.maxValueOf(handle));
+		}
+		if ((dirtyMask & PROP_BIT_STEP) != 0) {
+			NSStepper_setIncrement(self.stepper, stepOf(tree, handle));
+		}
+		if ((dirtyMask & PROP_BIT_VALUE) != 0) {
+			f64 val = tree.valueOf(handle);
+			self.lastStepperValue = val;
+			NSControl_setDoubleValue(self.stepper, val);
+		}
+		if ((dirtyMask & PROP_BIT_FONT) != 0) {
+			NSFont? font = appKitFontOf(tree.fontOf(handle), boldText);
+			if (font != null) {
+				NSControl_setFont(self.field, font);
+			}
+		}
+		if ((dirtyMask & PROP_BIT_FOREGROUND) != 0) {
+			NSColor? color = textColorOf(tree, handle, colors);
+			if (color != null) {
+				NSTextField_setTextColor(self.field, color);
+			}
+		}
+		if ((dirtyMask & PROP_BIT_HINT) != 0) {
+			string tip = hintOf(tree, handle);
+			NSString? nsTip = tip.isEmpty ? null : makeAppKitString(tip);
+			NSView_setToolTip(self.field, nsTip);
+			NSView_setToolTip(self.stepper, nsTip);
+		}
+		if ((dirtyMask & (PROP_BIT_ARIA_LABEL | PROP_BIT_TITLE)) != 0) {
+			string spoken = tree.ariaLabelOf(handle);
+			NSAccessibility_setAccessibilityLabel(self.field, spoken.isEmpty ? null : makeAppKitString(spoken));
+		}
+	}
+
+	@noThrow void end() {
+		try {
+			NSControl_setTarget(self.field, null);
+			NSControl_setAction(self.field, null);
+			NSTextField_setDelegate(self.field, null);
+			NSControl_setTarget(self.stepper, null);
+			NSControl_setAction(self.stepper, null);
+		} catch (IError ignored) {}
+		self.fieldTarget.close();
+		self.stepperTarget.close();
+	}
+}
+
+/// Formats `n` with at least two digits (`04`, `12`).
+string twoDigits(i64 n) {
+	return n < 10 ? f"0{n}" : f"{n}";
+}
+
+/// Synchronizes the parsed date text (or epoch-day fallback) of `handle` onto native `NSDatePicker`.
+void syncDatePicker(ViewTree tree, Handle<View> handle, NSView picker) {
+	DateTime? parsed = parseDateText(tree.textOf(handle));
+	f64 days = parsed != null ? f64(DateTime.daysFromCivil(parsed.year, parsed.month, parsed.day)) : tree.valueOf(handle);
+	if (!Math.isFinite(days)) {
+		return;
+	}
+	f64 secs = Math.floor(days) * SECONDS_PER_DAY + SECONDS_PER_DAY * 0.5;
+	NSDate? date = NSDate_dateWithTimeIntervalSince1970(secs);
+	if (date != null) {
+		NSDatePicker_setDateValue(picker, date);
+	}
+}
+
+/// Reads the current date of `picker` as an ISO `YYYY-MM-DD` string.
+string dateTextFromPicker(NSView picker) {
+	NSDate? date = NSDatePicker_dateValue(picker);
+	if (date == null) {
+		return "";
+	}
+	f64 secs = NSDate_timeIntervalSince1970(date);
+	i64 epochDays = i64(Math.floor(secs / SECONDS_PER_DAY));
+	var (y, m, d) = DateTime.civilFromDays(epochDays);
+	return f"{y}-{twoDigits(m)}-{twoDigits(d)}";
+}
+
+/// Synchronizes `swatchColorOf(tree, handle)` onto native `NSColorWell`.
+void syncColorWell(ViewTree tree, Handle<View> handle, NSView well) {
+	Color swatch = swatchColorOf(tree, handle);
+	NSColor? color = nsColorOf(swatch);
+	if (color != null) {
+		NSColorWell_setColor(well, color);
+	}
+}
+
+/// Reads the current sRGB `Color` from an `NSColorWell`.
+Color colorFromWell(NSView well) {
+	return colorNow(NSColorWell_color(well));
 }

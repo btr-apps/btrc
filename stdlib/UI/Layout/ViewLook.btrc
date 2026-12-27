@@ -47,8 +47,10 @@ public struct ViewLook {
 	public const Insets areaInsets;
 	/// Whether a menu at the pointer leaves out the commands that can't run now. Otherwise it shows them gray, as a menu bar and the menu of a button do everywhere.
 	public const bool menusLeaveOut;
+	/// Default square size for icon-only buttons (`UI.iconButton`): `32` on macOS, `44` on touch platforms, `36` on other desktops.
+	public const f64 iconButtonSize;
 
-	public ViewLook(f64 gap = 8.0, f64 padding = 12.0, Insets toolbarInsets = Insets.uniform(8.0), f64 smallCorner = 4.0, f64 mediumCorner = 8.0, f64 largeCorner = 12.0, Corner surfaceCorner = Corner.Medium, Corner sheetCorner = Corner.Large, f64 rowHeight = 32.0, f64 sheetsBelow = 0.0, f64 dimming = 0.2, f64 openerWidth = 24.0, f64 barRoom = 0.0, f64 rowMargin = 16.0, f64 selectionMargin = 0.0, Font questionFont = Font.Title, bool answersAtEnd = false, f64 answersRoom = 0.0, Insets areaInsets = Insets.symmetric(8.0, 6.0), bool menusLeaveOut = false) {
+	public ViewLook(f64 gap = 8.0, f64 padding = 12.0, Insets toolbarInsets = Insets.uniform(8.0), f64 smallCorner = 4.0, f64 mediumCorner = 8.0, f64 largeCorner = 12.0, Corner surfaceCorner = Corner.Medium, Corner sheetCorner = Corner.Large, f64 rowHeight = 32.0, f64 sheetsBelow = 0.0, f64 dimming = 0.2, f64 openerWidth = 24.0, f64 barRoom = 0.0, f64 rowMargin = 16.0, f64 selectionMargin = 0.0, Font questionFont = Font.Title, bool answersAtEnd = false, f64 answersRoom = 0.0, Insets areaInsets = Insets.symmetric(8.0, 6.0), bool menusLeaveOut = false, f64 iconButtonSize = 0.0) {
 		self.gap = gap;
 		self.padding = padding;
 		self.toolbarInsets = toolbarInsets;
@@ -69,11 +71,12 @@ public struct ViewLook {
 		self.answersRoom = answersRoom;
 		self.areaInsets = areaInsets;
 		self.menusLeaveOut = menusLeaveOut;
+		self.iconButtonSize = iconButtonSize > 0.0 ? iconButtonSize : (openerWidth >= 44.0 || rowHeight >= 44.0 ? 44.0 : 36.0);
 	}
 
 	/// The same look with other corners.
 	ViewLook withCorners(f64 small, f64 medium, f64 large) {
-		return ViewLook(self.gap, self.padding, self.toolbarInsets, small, medium, large, self.surfaceCorner, self.sheetCorner, self.rowHeight, self.sheetsBelow, self.dimming, self.openerWidth, self.barRoom, self.rowMargin, self.selectionMargin, self.questionFont, self.answersAtEnd, self.answersRoom, self.areaInsets, self.menusLeaveOut);
+		return ViewLook(self.gap, self.padding, self.toolbarInsets, small, medium, large, self.surfaceCorner, self.sheetCorner, self.rowHeight, self.sheetsBelow, self.dimming, self.openerWidth, self.barRoom, self.rowMargin, self.selectionMargin, self.questionFont, self.answersAtEnd, self.answersRoom, self.areaInsets, self.menusLeaveOut, self.iconButtonSize);
 	}
 
 	/// How round `corner` is.

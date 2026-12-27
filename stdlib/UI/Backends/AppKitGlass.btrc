@@ -1,11 +1,13 @@
 //! AppKitGlass: macOS 26+ Liquid Glass containers, capsule control shapes, and corner clamping helpers.
 
 import Library.Core.Collections.{Handle, HandleMap};
-import Library.UI.Backends.{AppKitControls, AppKitPeers};
+import Library.Image.Color;
+import Library.UI.Backends.{AppKitControls, AppKitLook, AppKitPeers};
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.ViewLook;
 import Library.UI.MaterialCatalog;
 import Library.UI.RawAppKit;
+import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
 
@@ -20,8 +22,10 @@ bool respondsTo(NSView view, string name) {
 }
 
 /// Whether `kind` renders as an `NSGlassEffectView` on macOS 26+.
+/// Full-width `Toolbar` strips stay on `NSVisualEffectView` so native macOS 26/27 Liquid Glass toolbar controls
+/// (`NSSearchField`, circular `NSButton`, capsule `NSSegmentedControl`) never nest glass-on-glass.
 bool isGlassView(ControlKind kind) {
-	return hasAppKitGlass() && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog);
+	return hasAppKitGlass() && (kind == ControlKind.Surface || kind == ControlKind.Popover || kind == ControlKind.Dialog);
 }
 
 /// Creates and attaches the flipped `contentView` inside an `NSGlassEffectView` container, or returns `null` for non-glass views.
@@ -37,12 +41,56 @@ NSView? makeGlassContent(ControlKind kind, NSView view) {
 }
 
 /// Applies `material` to an `NSGlassEffectView` using typed SDK 26+ `NSGlassEffectViewStyle` and runtime-guarded macOS 27 `effectIsInteractive`.
-void applyGlassMaterial(NSView view, MaterialKind material) {
-	NSGlassEffectView_setStyle(view, material == MaterialKind.HUD ? NSGlassEffectViewStyleClear() : NSGlassEffectViewStyleRegular());
-	// `effectIsInteractive` was introduced in macOS 27.0 (not in the macOS 26.4 SDK headers), so guard at runtime before KVC.
-	if (respondsTo(view, "setEffectIsInteractive:")) {
-		bool interactive = material == MaterialKind.Toolbar || material == MaterialKind.Overlay || material == MaterialKind.HUD;
-		NSView_setValue_forKey(view, NSNumber_numberWithBool(interactive), makeAppKitString("effectIsInteractive"));
+/// When `lessTransparency` or `moreContrast` is enabled (`Person.lessTransparency` / `Person.moreContrast`), falls back cleanly to a solid rounded opaque surface
+/// with a crisp contrast border on floating surfaces or whenever `moreContrast` is active.
+void applyGlassMaterial(NSView view, MaterialKind material, AppKitColors colors, bool lessTransparency = false, bool moreContrast = false, NSView? content = null, ControlKind kind = ControlKind.Surface, bool hasExplicitBackground = false, f64 cornerRadius = 0.0) {
+	bool opaque = lessTransparency || moreContrast || material == MaterialKind.None;
+	NSGlassEffectView_setStyle(view, material == MaterialKind.HUD && !opaque ? NSGlassEffectViewStyleClear() : NSGlassEffectViewStyleRegular());
+	// `effectIsInteractive` was introduced in macOS 27.0 (not in the macOS 26.4 SDK headers); only enable on creation when translucent,
+	// because toggling it off on an already-mounted macOS 27 `NSGlassEffectView` blanks its content during offscreen capture.
+	if (!opaque && respondsTo(view, "setEffectIsInteractive:") && (material == MaterialKind.Toolbar || material == MaterialKind.Overlay || material == MaterialKind.HUD)) {
+		NSView_setValue_forKey(view, NSNumber_numberWithBool(true), makeAppKitString("effectIsInteractive"));
+	}
+	if (!hasExplicitBackground) {
+		NSView target = content || view;
+		NSView_setWantsLayer(target, true);
+		CALayer? layer = NSView_layer(target);
+		if (layer != null) {
+			CGRect bounds = NSView_frame(view);
+			f64 radius = clampCornerRadius(cornerRadius, bounds.size.width, bounds.size.height);
+			if (opaque) {
+				bool isFloating = kind == ControlKind.Dialog || kind == ControlKind.Popover || material == MaterialKind.Overlay || material == MaterialKind.HUD;
+				Color fill = colors.colorOf(material == MaterialKind.Sidebar || material == MaterialKind.Toolbar ? Ink.Surface : Ink.Elevated);
+				CALayer_setBackgroundColor(layer, cgColorOf(fill));
+				CALayer_setCornerRadius(layer, radius);
+				CALayer_setMasksToBounds(layer, radius > 0.0);
+				if (moreContrast || isFloating) {
+					CALayer_setBorderColor(layer, cgColorOf(colors.colorOf(Ink.Border)));
+					CALayer_setBorderWidth(layer, moreContrast ? 1.5 : 1.0);
+				} else {
+					CALayer_setBorderWidth(layer, 0.0);
+				}
+			} else {
+				CALayer_setBackgroundColor(layer, null);
+				CALayer_setBorderWidth(layer, 0.0);
+			}
+		}
+	}
+	applyGlassElevation(kind, view);
+}
+
+/// Applies subtle native macOS drop shadow elevation to floating `Popover` and `Dialog` surfaces.
+void applyGlassElevation(ControlKind kind, NSView view) {
+	if (kind != ControlKind.Popover && kind != ControlKind.Dialog) {
+		return;
+	}
+	NSView_setWantsLayer(view, true);
+	CALayer? layer = NSView_layer(view);
+	if (layer != null) {
+		CALayer_setShadowColor(layer, cgColorOf(Color(0, 0, 0, 255)));
+		CALayer_setShadowOpacity(layer, kind == ControlKind.Dialog ? f32(0.28) : f32(0.20));
+		CALayer_setShadowRadius(layer, kind == ControlKind.Dialog ? 22.0 : 14.0);
+		CALayer_setShadowOffset(layer, CGSize(0.0, -6.0));
 	}
 }
 
@@ -74,13 +122,21 @@ void applyGlassSearchField(NSView view, f64 wantedH) {
 }
 
 /// Keeps glass corner radii and `Corner.Full` pill radii clamped to live arranged dimensions.
-void syncArrangedCorners(ViewTree? tree, Handle<View> handle, ControlKind kind, NSView view, f64 width, f64 height) {
+void syncArrangedCorners(ViewTree? tree, Handle<View> handle, ControlKind kind, NSView view, f64 width, f64 height, NSView? content = null) {
 	if (tree == null || !tree.isValid(handle)) {
 		return;
 	}
 	f64 rawRadius = tree.cornerRadiusOf(handle);
 	if (isGlassView(kind)) {
-		NSGlassEffectView_setCornerRadius(view, clampCornerRadius(rawRadius, width, height));
+		f64 clamped = clampCornerRadius(rawRadius, width, height);
+		NSGlassEffectView_setCornerRadius(view, clamped);
+		if (content != null) {
+			CALayer? contentLayer = NSView_layer(content);
+			if (contentLayer != null) {
+				CALayer_setCornerRadius(contentLayer, clamped);
+				CALayer_setMasksToBounds(contentLayer, clamped > 0.0);
+			}
+		}
 	} else if (rawRadius >= FULL_CORNER * 0.5) {
 		CALayer? layer = NSView_layer(view);
 		if (layer != null) {

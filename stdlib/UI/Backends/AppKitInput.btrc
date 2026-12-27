@@ -10,7 +10,7 @@ import Library.UI.Input.{Drag, GestureRecognizer, HeldKeys, Keymap, Pointer, Raw
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.RawAppKit;
-import Library.UI.Tree.{ControlHost, Session, TextParts};
+import Library.UI.Tree.{ControlHost, FormParts, Session, TextParts};
 import Library.UI.View.View;
 
 const u64 APPKIT_MOUSE_DOWN = 1;
@@ -276,6 +276,14 @@ class AppKitInput {
 				if (kind == ControlKind.TextField && !self.isAfterReturn) {
 					host.endTextEditing();
 				}
+			case ControlKind.DateField:
+				string iso = dateTextFromPicker(view);
+				if (!iso.isEmpty) {
+					host.dispatchSetText(node, iso);
+					host.endTextEditing();
+				}
+			case ControlKind.ColorField:
+				dispatchColor(host, node, colorFromWell(view));
 			default:
 				return;
 		}

@@ -1,13 +1,14 @@
 //! RegionCycle: F6 / Shift+F6 cycling across window regions (toolbar -> sidebar -> content -> inspector -> custom).
 
 import Library.Core.Collections.Handle;
-import Library.UI.Backends.UIBackend;
-import Library.UI.ControlCatalog;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.{ControlCatalog, IconCatalog, Person, ThemeCatalog};
 import Library.UI.Input.{HeldKeys, Keymap, RawInput};
 import Library.UI.Inspection;
+import Library.UI.Items.ItemLead;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Question;
-import Library.UI.Tree.{BackNavigation, ControlHost, FieldParts, FocusScopes, FormParts, GamepadFocus, Landmarks, NodeHandlers, NodeStorage, OptionParts, Popovers, RunningApp, Session, ViewTree, ViewportScroll};
+import Library.UI.Tree.{BackNavigation, ControlHost, FieldParts, FocusScopes, FormParts, GamepadFocus, Landmarks, NodeHandlers, NodeMenu, NodeStorage, OptionParts, Popovers, RunningApp, Session, ViewTree, ViewportScroll};
 import Library.UI.View.View;
 
 /// Major landmark region of a window visited by F6 / Shift+F6.
@@ -151,7 +152,24 @@ bool sendCapturedInput(ControlHost host, InputEvent event) {
 	return true;
 }
 
-/// Cycles the active tab (`PickerStyle.Tabs` segmented control) by `step` (+1 next, -1 previous), wrapping around.
+/// Collects interactive tab/place buttons in paint order inside `container` whose tag starts with `prefix`.
+Vector<Handle<View>> taggedButtonsIn(ControlHost host, Handle<View> container, string prefix) {
+	Vector<Handle<View>> out = [];
+	if (container.isNone || !host.tree.isValid(container)) {
+		return out;
+	}
+	LayoutFrame painted = host.layout.frame;
+	ViewTree tree = host.tree;
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = tree.handleAtSlot(painted.topoSlotAt(i));
+		if (tree.kindOf(node) == ControlKind.Button && host.isInteractable(node) && FocusScopes.isIn(tree, node, container) && tree.tagOf(node).startsWith(prefix)) {
+			out.push(node);
+		}
+	}
+	return out;
+}
+
+/// Cycles the active tab (`PickerStyle.Tabs`, `UI.tabs`, or `UI.places`) by `step` (+1 next, -1 previous), wrapping around.
 bool cycleTabs(ControlHost host, i64 step) {
 	if (host.hasDialog) {
 		return false;
@@ -177,13 +195,277 @@ bool cycleTabs(ControlHost host, i64 step) {
 		}
 	}
 	Handle<View> target = !nearTabs.isNone ? nearTabs : firstTabs;
-	if (target.isNone) {
+	if (!target.isNone) {
+		i64 count = tree.optionsOf(target).length;
+		i64 cur = Math.clamp(tree.selectedIndexOf(target), 0, count - 1);
+		i64 next = (cur + step + count) % count;
+		return host.dispatchSelect(target, next);
+	}
+	for pair in [("tabs.strip", "tab.select."), ("places.nav", "place.")] {
+		var (stripTag, btnPrefix) = pair;
+		Handle<View> strip = tree.findByTag(stripTag);
+		Vector<Handle<View>> buttons = taggedButtonsIn(host, strip, btnPrefix);
+		if (buttons.length >= 2) {
+			i64 cur = 0;
+			for (i64 i = 0; i < buttons.length; i += 1) {
+				if (tree.isChecked(buttons[i])) {
+					cur = i;
+					break;
+				}
+			}
+			i64 next = (cur + step + buttons.length) % buttons.length;
+			return host.dispatchClick(buttons[next]);
+		}
+	}
+	return false;
+}
+
+/// Jumps directly to 0-based tab or place `index` (`Primary+1..9` -> `0..8`) across `PickerStyle.Tabs`, `UI.tabs`, or `UI.places`.
+bool selectTabOrPlace(ControlHost host, i64 index) {
+	if (host.hasDialog || index < 0) {
 		return false;
 	}
-	i64 count = tree.optionsOf(target).length;
-	i64 cur = Math.clamp(tree.selectedIndexOf(target), 0, count - 1);
-	i64 next = (cur + step + count) % count;
-	return host.dispatchSelect(target, next);
+	LayoutFrame painted = host.layout.frame;
+	ViewTree tree = host.tree;
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = tree.handleAtSlot(painted.topoSlotAt(i));
+		if (tree.kindOf(node) == ControlKind.SegmentedControl && host.isInteractable(node) && isTabs(tree, node)) {
+			i64 count = tree.optionsOf(node).length;
+			if (index < count) {
+				return host.dispatchSelect(node, index);
+			}
+		}
+	}
+	for pair in [("tabs.strip", "tab.select."), ("places.nav", "place.")] {
+		var (stripTag, btnPrefix) = pair;
+		Handle<View> strip = tree.findByTag(stripTag);
+		Vector<Handle<View>> buttons = taggedButtonsIn(host, strip, btnPrefix);
+		if (index < buttons.length) {
+			return host.dispatchClick(buttons[index]);
+		}
+	}
+	return false;
+}
+
+/// Opens a mounted `UI.findBar` (even if currently hidden) or focuses the first visible `SearchField` in the window.
+bool openOrFocusFind(ControlHost host, KeyChord pressed) {
+	if (host.hasDialog) {
+		return false;
+	}
+	Handle<View> bar = host.tree.findByTag("findBar");
+	if (!bar.isNone && host.tree.isValid(bar)) {
+		@ui Function<bool(KeyChord)>? handler = host.handlers[bar].key;
+		if (handler != null && handler(pressed)) {
+			return true;
+		}
+	}
+	LayoutFrame painted = host.layout.frame;
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = host.tree.handleAtSlot(painted.topoSlotAt(i));
+		if (host.tree.kindOf(node) == ControlKind.SearchField && host.isInteractable(node)) {
+			return host.setFocus(node);
+		}
+	}
+	return false;
+}
+
+/// Steps matches forward/backward on an open `UI.findBar`.
+bool stepFindBar(ControlHost host, KeyChord pressed) {
+	Handle<View> bar = host.tree.findByTag("findBar");
+	if (!bar.isNone && host.isInteractable(bar)) {
+		@ui Function<bool(KeyChord)>? handler = host.handlers[bar].key;
+		if (handler != null && handler(pressed)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Handles Arrow / Shift+Arrow (10x) / Home / End / PageUp / PageDown keyboard control on a focused `UI.slider`.
+/// Leaves plain arrows to native OS slider controls on native backends (where the toolkit slider moves itself).
+public bool handleSliderKey(ControlHost host, Handle<View> node, KeyChord pressed, f64 stepFrac) {
+	HeldKeys held = pressed.held(host.isApple);
+	if (held.ctrl || held.alt || held.meta) {
+		return false;
+	}
+	bool isPlainArrow = !held.shift && (pressed.move == MoveKey.Left || pressed.move == MoveKey.Right || pressed.move == MoveKey.Up || pressed.move == MoveKey.Down);
+	if (isPlainArrow && (host.backend as DrawnUIBackend?) == null) {
+		return false;
+	}
+	bool isRTL = host.look.person.direction == Direction.RightToLeft;
+	f64 mult = held.shift ? 10.0 : 1.0;
+	f64 cur = host.tree.valueOf(node);
+	f64 next = cur;
+	switch (pressed.move) {
+		case MoveKey.Home:
+			next = 0.0;
+		case MoveKey.End:
+			next = 1.0;
+		case MoveKey.PageUp:
+			next = Math.clamp(cur + stepFrac * 10.0, 0.0, 1.0);
+		case MoveKey.PageDown:
+			next = Math.clamp(cur - stepFrac * 10.0, 0.0, 1.0);
+		case MoveKey.Up:
+			next = Math.clamp(cur + stepFrac * mult, 0.0, 1.0);
+		case MoveKey.Down:
+			next = Math.clamp(cur - stepFrac * mult, 0.0, 1.0);
+		case MoveKey.Right:
+			next = Math.clamp(cur + (isRTL ? -stepFrac : stepFrac) * mult, 0.0, 1.0);
+		case MoveKey.Left:
+			next = Math.clamp(cur + (isRTL ? stepFrac : -stepFrac) * mult, 0.0, 1.0);
+		default:
+			return false;
+	}
+	return host.dispatchSlider(node, next, true);
+}
+
+/// Handles Left/Right collapse/expand on focused `Disclosure` controls and `UI.items` tree rows (`UI.branch`),
+/// plus Home/End on `RangeSlider` controls.
+bool handleControlDefaultKey(ControlHost host, KeyChord pressed) {
+	Handle<View> focused = host.focusedHandle;
+	if (focused.isNone || !host.tree.isValid(focused)) {
+		return false;
+	}
+	HeldKeys held = pressed.held(host.isApple);
+	if (held.ctrl || held.alt || held.meta) {
+		return false;
+	}
+	ControlKind kind = host.tree.kindOf(focused);
+	bool isRTL = host.look.person.direction == Direction.RightToLeft;
+	if (kind == ControlKind.Disclosure && held == HeldKeys()) {
+		bool expand = isRTL ? pressed.move == MoveKey.Left : pressed.move == MoveKey.Right;
+		bool collapse = isRTL ? pressed.move == MoveKey.Right : pressed.move == MoveKey.Left;
+		if (expand && !host.tree.isChecked(focused) || collapse && host.tree.isChecked(focused)) {
+			return host.dispatchToggle(focused);
+		}
+	}
+	if (host.handlers[focused].isList == true && held == HeldKeys() && (pressed.move == MoveKey.Left || pressed.move == MoveKey.Right)) {
+		@ui Function<ItemLead(bool)>? leadFn = host.handlers[focused].lead;
+		Handle<View> cell = leadFn != null ? leadFn(false).cell : Handle();
+		if (!cell.isNone && host.tree.isValid(cell)) {
+			@ui Function<(i64, bool?)()>? branchFn = host.handlers[cell].branch;
+			@ui Function<void()>? openFn = host.handlers[cell].open;
+			if (branchFn != null && openFn != null) {
+				var (_depth, isOpen) = branchFn();
+				bool expand = isRTL ? pressed.move == MoveKey.Left : pressed.move == MoveKey.Right;
+				bool collapse = isRTL ? pressed.move == MoveKey.Right : pressed.move == MoveKey.Left;
+				if (isOpen != null && (expand && !isOpen || collapse && isOpen)) {
+					openFn();
+					return true;
+				}
+			}
+		}
+	}
+	if (kind == ControlKind.RangeSlider && (pressed.move == MoveKey.Home || pressed.move == MoveKey.End)) {
+		f64 lo = host.tree.valueOf(focused);
+		f64 hi = highValueOf(host.tree, focused);
+		if (pressed.move == MoveKey.Home) {
+			return held.shift ? dispatchRange(host, focused, lo, lo, true) : dispatchRange(host, focused, 0.0, hi, true);
+		}
+		return held.shift ? dispatchRange(host, focused, hi, hi, true) : dispatchRange(host, focused, lo, 1.0, true);
+	}
+	return false;
+}
+
+/// Topmost visible open `ControlKind.Popover` in paint order, or none.
+Handle<View> topmostOpenPopover(ControlHost host) {
+	LayoutFrame painted = host.layout.frame;
+	for (i64 i = painted.visibleNodeCount - 1; i >= 0; i -= 1) {
+		Handle<View> node = host.tree.handleAtSlot(painted.topoSlotAt(i));
+		if (host.tree.kindOf(node) == ControlKind.Popover && host.isShown(node)) {
+			return node;
+		}
+	}
+	return Handle();
+}
+
+/// Keyboard navigation inside an open `Popover` (`Up`/`Down`/`Home`/`End`, `Right` submenu open, `Left` close).
+bool navigatePopover(ControlHost host, KeyChord pressed) {
+	if (pressed.held(host.isApple) != HeldKeys()) {
+		return false;
+	}
+	Handle<View> popover = topmostOpenPopover(host);
+	if (popover.isNone) {
+		return false;
+	}
+	Handle<View> focused = host.focusedHandle;
+	if (pressed.move == MoveKey.Right && !focused.isNone && host.tree.isValid(focused) && FocusScopes.isIn(host.tree, focused, popover) && opensMenu(host.tree, focused)) {
+		return NodeMenu.open(host, focused);
+	}
+	if (pressed.move == MoveKey.Left && !focused.isNone && host.tree.isValid(focused) && FocusScopes.isIn(host.tree, focused, popover)) {
+		host.dismiss(popover);
+		return true;
+	}
+	if (pressed.move != MoveKey.Up && pressed.move != MoveKey.Down && pressed.move != MoveKey.Home && pressed.move != MoveKey.End) {
+		return false;
+	}
+	LayoutFrame painted = host.layout.frame;
+	Vector<Handle<View>> stops = [];
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = host.tree.handleAtSlot(painted.topoSlotAt(i));
+		if (FocusScopes.isIn(host.tree, node, popover) && host.focus.isStop(host, node)) {
+			stops.push(node);
+		}
+	}
+	if (stops.isEmpty) {
+		return false;
+	}
+	i64 at = -1;
+	for (i64 i = 0; i < stops.length; i += 1) {
+		if (stops[i] == focused) {
+			at = i;
+			break;
+		}
+	}
+	i64 target = 0;
+	switch (pressed.move) {
+		case MoveKey.Home:
+			target = 0;
+		case MoveKey.End:
+			target = stops.length - 1;
+		case MoveKey.Down:
+			target = at < 0 ? 0 : (at + 1) % stops.length;
+		case MoveKey.Up:
+			target = at < 0 ? stops.length - 1 : (at - 1 + stops.length) % stops.length;
+		default:
+			return false;
+	}
+	if (!host.setFocus(stops[target])) {
+		return false;
+	}
+	host.focus.mark(host, true);
+	return true;
+}
+
+/// Finds the default non-destructive primary action button inside `dialog` for Return activation (prefers `Ink.Accent`, skips Cancel/Close/destructive).
+Handle<View> defaultDialogButton(ControlHost host, Handle<View> dialog) {
+	LayoutFrame painted = host.layout.frame;
+	ViewTree tree = host.tree;
+	Handle<View> accent = Handle();
+	Handle<View> fallback = Handle();
+	for (i64 i = 0; i < painted.visibleNodeCount; i += 1) {
+		Handle<View> node = tree.handleAtSlot(painted.topoSlotAt(i));
+		if (tree.kindOf(node) != ControlKind.Button || !host.isInteractable(node) || !FocusScopes.isIn(tree, node, dialog)) {
+			continue;
+		}
+		if (tree.isDestructive(node) || tree.backgroundInkOf(node) == Ink.Danger) {
+			continue;
+		}
+		string title = tree.titleOf(node).trim().toLowerASCII();
+		string spoken = tree.ariaLabelOf(node).trim().toLowerASCII();
+		if (title == "cancel" || title == "close" || title == "dismiss") {
+			continue;
+		}
+		if (title.isEmpty && (tree.iconOf(node) == IconKind.Close || spoken == "close" || spoken == "cancel")) {
+			continue;
+		}
+		if (tree.backgroundInkOf(node) == Ink.Accent) {
+			accent = node;
+		} else {
+			fallback = node;
+		}
+	}
+	return !accent.isNone ? accent : fallback;
 }
 
 /// Handles platform default key outcomes (window close, quit, minimize, settings, full screen, tabs, back/forward, refresh)
@@ -237,6 +519,13 @@ bool handleDefaultKey(UISession session, KeyDispatchOutcome outcome, KeyChord pr
 			session.host.dispatchKey(pressed);
 			session.askForFrame();
 			return true;
+		case KeyDispatchOutcome.Find:
+			return openOrFocusFind(session.host, pressed) || session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.FindNext, KeyDispatchOutcome.FindPrev:
+			return stepFindBar(session.host, pressed) || session.host.dispatchKey(pressed);
+		case KeyDispatchOutcome.SelectSlot:
+			i64? digit = pressed.key.parseI64();
+			return digit != null && digit >= 1 && digit <= 9 && selectTabOrPlace(session.host, digit - 1) || session.host.dispatchKey(pressed);
 		default:
 			return false;
 	}
@@ -280,7 +569,8 @@ bool cancelSession(UISession session) {
 	}
 	session.host.focus.follow(session.host);
 	Handle<View> focused = session.host.focusedHandle;
-	if (session.host.tree.isValid(focused) && session.host.tree.kindOf(focused) == ControlKind.SearchField && !session.host.tree.textOf(focused).isEmpty) {
+	bool isSearch = session.host.tree.isValid(focused) && session.host.tree.kindOf(focused) == ControlKind.SearchField;
+	if (isSearch && !session.host.tree.textOf(focused).isEmpty) {
 		session.host.dispatchSetText(focused, "");
 		session.host.endTextEditing();
 		return true;
@@ -292,18 +582,29 @@ bool cancelSession(UISession session) {
 	if (edited && !isInFront || session.host.focus.dismiss(session.host) || dismissFocusedAncestor(session.host) || edited) {
 		return true;
 	}
+	if (isSearch) {
+		session.host.setFocus(Handle());
+		return true;
+	}
 	return cancelLocalMode(session.host);
 }
 
 /// Clicks or submits the focused control in `session`, as Space and Return do.
-bool activateSessionFocus(UISession session, bool isFromArea = false) {
+/// Inside a non-Question dialog, Return also invokes the dialog's primary non-destructive button when focus is not in a `TextArea` or `SearchField`.
+bool activateSessionFocus(UISession session, bool isFromArea = false, bool isReturn = false) {
 	if (session.host.focus.isSystemAsking) {
 		Question? question = session.question;
 		i64? usual = question != null ? question.usualPlace : null;
 		return question != null && usual != null && question.answer(usual);
 	}
 	Handle<View> focused = session.host.focusedHandle;
+	Handle<View> dialog = session.host.focus.dialog;
+	bool canDialogDefault = isReturn && !dialog.isNone && session.question == null && session.host.tree.isValid(dialog);
 	if (focused.isNone) {
+		if (canDialogDefault) {
+			Handle<View> primary = defaultDialogButton(session.host, dialog);
+			return !primary.isNone && session.host.dispatchClick(primary);
+		}
 		return false;
 	}
 	ControlKind kind = session.host.tree.kindOf(focused);
@@ -315,13 +616,31 @@ bool activateSessionFocus(UISession session, bool isFromArea = false) {
 			return true;
 		}
 		bool isEnded = session.host.endTextEditing();
-		return submitFrom(session.host, focused) || isEnded;
+		if (submitFrom(session.host, focused)) {
+			return true;
+		}
+		if (canDialogDefault && kind != ControlKind.SearchField && kind != ControlKind.TextArea) {
+			Handle<View> primary = defaultDialogButton(session.host, dialog);
+			if (!primary.isNone && session.host.dispatchClick(primary)) {
+				return true;
+			}
+		}
+		return isEnded;
 	}
 	bool clicks = kind == ControlKind.Button || kind == ControlKind.Switch || kind == ControlKind.Disclosure || kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video || kind == ControlKind.ColorField;
 	if (clicks && session.host.dispatchClick(focused)) {
 		return true;
 	}
-	return submitFrom(session.host, focused);
+	if (submitFrom(session.host, focused)) {
+		return true;
+	}
+	if (canDialogDefault) {
+		Handle<View> primary = defaultDialogButton(session.host, dialog);
+		if (!primary.isNone && session.host.dispatchClick(primary)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /// Dispatches `pressed` through raw input capture, keymap bindings, region/landmark cycling, and platform defaults.
@@ -347,12 +666,13 @@ bool dispatchSessionKey(UISession session, KeyChord pressed) {
 		case KeyDispatchOutcome.Cancel:
 			return session.cancel();
 		case KeyDispatchOutcome.Activate:
-			return session.activateFocused() || session.host.dispatchKey(pressed);
+			bool isReturn = pressed.key == "return" || pressed.key == "enter";
+			return activateSessionFocus(session, false, isReturn) || session.host.dispatchKey(pressed);
 		case KeyDispatchOutcome.Unhandled:
 			KeyChord? submit = KeyChord.parse("Primary+Return");
 			bool submits = submit != null && pressed == submit;
 			bool plainArrow = pressed.move != MoveKey.None && pressed.held(session.isAppleShortcuts) == HeldKeys();
-			return session.host.dispatchKey(pressed) || submits && session.activateFocused(true) || scrollFocusedByKey(session, pressed) || plainArrow && session.host.focus.moveByArrow(session.host, pressed.move);
+			return session.host.dispatchKey(pressed) || submits && session.activateFocused(true) || handleControlDefaultKey(session.host, pressed) || navigatePopover(session.host, pressed) || scrollFocusedByKey(session, pressed) || plainArrow && session.host.focus.moveByArrow(session.host, pressed.move);
 		case KeyDispatchOutcome.Command, KeyDispatchOutcome.Undo, KeyDispatchOutcome.Redo:
 			return true;
 		default:

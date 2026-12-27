@@ -1,0 +1,306 @@
+//! AppKitCraftTest: macOS live AppKit tests for Section 9c controls (`NumberField` with `NSStepper`,
+//! `DateField` with `NSDatePicker`, `ColorField` with `NSColorWell`), tooltips (`NSView.toolTip`), cursors (`NSCursor`),
+//! window properties (`isPrivate`, `above`, `representing`, `atLeast`, `fullScreen`, `quiet`, `TitleBar.None` clearance),
+//! `UI.announce`, `IUICapture`, `Person` accessibility overrides, and Retina Light/Dark visual showcase capture.
+
+import Library.Commands.{Command, Commands, Field, Parameter};
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Selection, State, StateList};
+import Library.Core.Text.LocaleFormat;
+import Library.Core.Time.DateTime;
+import Library.Geometry.{Point, Rect};
+import Library.Image.{Color, Image, PNGCodec};
+import Library.System.{Env, File, Path};
+import Library.Testing.{Expect, Test};
+import Library.UI.Backends.{AppKitBackend, AppKitWindow, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Input.{Cursor, Pointer};
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+import Library.UI.View.{Axis, Pane, UI, View, Window};
+
+Image captureAppKit(UISession session) {
+	FrameBuffer fb = FrameBuffer();
+	session.captureFrame(fb);
+	return fb.copy();
+}
+
+void maybeSaveCapture(Image img, string name) {
+	string dir = Env.getOr("BTRC_CAPTURE_DIR", "");
+	if (dir.isEmpty) {
+		return;
+	}
+	File.writeBytes(Path.join(dir, name), PNGCodec.encode(img));
+}
+
+i64 countNonBackground(Image img, Color bg) {
+	i64 count = 0;
+	for (i64 y = 0; y < img.height; y += 3) {
+		for (i64 x = 0; x < img.width; x += 3) {
+			if (img.colorAt(x, y) != bg) {
+				count += 1;
+			}
+		}
+	}
+	return count;
+}
+
+@test void liveAppKitControlsPropertiesTooltipsCursorsAndAccessibility() {
+	Test.needs(TestNeed.Window);
+	AppKitWindow win = AppKitWindow.create("CraftTest", ThemeMode.Dark);
+	try {
+		win.setContentSize(640.0, 440.0);
+		win.show();
+		AppKitBackend be = AppKitBackend(ThemeMode.Dark);
+		try {
+			be.attachWindow(win);
+			UISession ses = UISession.withBackend(be, 640.0, 440.0, 120.0, be, ThemeMode.Dark, win.backingScaleFactor, 128, true);
+			try {
+				be.attachSession(ses);
+				State<f64> count = State(42.0);
+				State<DateTime> when = State(DateTime(2026, 6, 15));
+				State<Color> accent = State(Color.hex(0x2A7BFFFF));
+				State<bool> capturing = State(false);
+				Command starCmd = ses.commands.action("fav.star", "Favorite", () => {});
+				View iconBtn = UI.iconButton(starCmd, IconKind.Star).id("craft.icon");
+				View hintedLbl = UI.label("Status").hint("Live connection speed").id("craft.hint");
+				View numField = UI.number(count, min = 0.0, max = 100.0, step = 1.0).hint("Item count").id("craft.num");
+				View dateField = UI.date(when, DateStyle.ISO).id("craft.date");
+				View colorField = UI.color(accent).id("craft.color");
+				View linkView = UI.link("Docs", "https://example.com").id("craft.link");
+				View crossView = UI.label("Canvas").cursor(Cursor.Crosshair).size(80.0, 24.0).id("craft.cross");
+				View capView = UI.label("Guest").input((_ev) => {}, captures = capturing).size(80.0, 24.0).id("craft.cap");
+				View glassCard = UI.surface(UI.label("Glass").pad(8.0), MaterialKind.Overlay).id("craft.glass");
+
+				Window w = UI.window("CraftTest", 640.0, 440.0, TitleBar.None).toolbar([iconBtn, UI.divider(Axis.Vertical), hintedLbl]).body(UI.column([
+					UI.row([numField, dateField, colorField], gap = 12.0, align = LayoutAlign.Center),
+					UI.divider(),
+					UI.row([linkView, crossView, capView], gap = 12.0, align = LayoutAlign.Center),
+					glassCard,
+				], gap = 12.0).pad(16.0));
+				w.mount(ses.host);
+				ses.sync();
+
+				// 1. IconButton default size is 32x32 on macOS with tooltip from Command.label.
+				Rect iconRect = ses.host.layout.frame.rectOf(ses.tree, iconBtn.handle) || Rect();
+				Expect.equal(iconRect.width, 32.0, "macOS iconButton defaults to 32pt wide");
+				Expect.equal(iconRect.height, 32.0, "macOS iconButton defaults to 32pt high");
+				Expect.equal(be.shown.toolTipOf(iconBtn.handle), "Favorite");
+
+				// 2. Native tooltips on any view (`PROP_BIT_HINT`).
+				Expect.equal(be.shown.toolTipOf(hintedLbl.handle), "Live connection speed");
+				Expect.equal(be.shown.toolTipOf(numField.handle), "Item count");
+
+				// 3. Native NumberField (NSTextField + NSStepper), DateField (NSDatePicker), ColorField (NSColorWell).
+				Expect.equal(be.shown.classOf(dateField.handle), "NSDatePicker");
+				Expect.equal(be.shown.textOf(dateField.handle), "2026-06-15");
+				Expect.equal(be.shown.classOf(colorField.handle), "NSColorWell");
+				Color? wellColor = be.shown.colorOf(colorField.handle);
+				Expect.isTrue(wellColor != null && Math.abs(i64(wellColor.r) - 0x2A) <= 2 && Math.abs(i64(wellColor.b) - 0xFF) <= 2, "NSColorWell mirrors swatch color");
+				Expect.equal(be.shown.textOf(numField.handle), "42");
+				Expect.isTrue(be.typeText(numField.handle, "75"));
+				Expect.equal(count.value, 75.0, "NumberField native NSTextField typing updates State");
+
+				// 4. Unified TitleBar.None reports macOS titlebar clearance and insets Toolbar for traffic lights.
+				Expect.isTrue(win.chromeClearance.top >= 20.0, f"TitleBar.None reports titlebar clearance (got {win.chromeClearance.top})");
+				Handle<View> tbNode = ses.tree.firstChildOf(ses.host.root);
+				Expect.equal(ses.tree.kindOf(tbNode), ControlKind.Toolbar);
+				Expect.isTrue(iconRect.x >= 78.0, f"Toolbar in TitleBar.None window clears macOS traffic lights (x={iconRect.x})");
+
+				// 5. Native IUIWindowProperties on live AppKitWindow.
+				be.setMinSize(Size(320.0, 240.0));
+				Expect.equal(win.minContentSize, Size(320.0, 240.0));
+				be.setPrivate(true);
+				Expect.isTrue(win.isPrivate, "NSWindowSharingNone enabled");
+				be.setPrivate(false);
+				Expect.isFalse(win.isPrivate);
+				be.setAbove(true);
+				Expect.isTrue(win.isAbove, "NSFloatingWindowLevel enabled");
+				be.setAbove(false);
+				Expect.isFalse(win.isAbove);
+				be.setRepresentedFile("/tmp/demo.btrc", true);
+				Expect.equal(win.representedFile, "/tmp/demo.btrc");
+				Expect.isTrue(win.isDocumentEdited);
+				be.setFullScreen(true);
+				Expect.isTrue(be.isFullScreen);
+				be.setFullScreen(false);
+				be.setQuiet(true);
+				Expect.isTrue(win.isQuiet);
+				be.minimize();
+				Expect.isTrue(win.isMinimized);
+
+				// 6. Native IUICursors, IUIAnnouncements, and IUICapture.
+				Rect crossRect = ses.host.layout.frame.rectOf(ses.tree, crossView.handle) || Rect();
+				ses.dispatchEvent(UISyntheticEvent.Hover(Pointer(Point(crossRect.x + 10.0, crossRect.y + 10.0))));
+				Expect.isTrue(cursorEquals(be.activeCursor, Cursor.Crosshair));
+				Rect linkRect = ses.host.layout.frame.rectOf(ses.tree, linkView.handle) || Rect();
+				ses.dispatchEvent(UISyntheticEvent.Hover(Pointer(Point(linkRect.x + 10.0, linkRect.y + 10.0))));
+				Expect.isTrue(cursorEquals(be.activeCursor, Cursor.Pointer));
+				Image customImg = Image.allocate(16, 16);
+				Cursor customCur = Cursor.Custom(customImg, Point(4.0, 4.0));
+				be.setCursor(customCur);
+				Expect.isTrue(cursorEquals(be.activeCursor, customCur));
+
+				ses.announce("Export complete", AnnouncementPriority.Assertive);
+				Expect.equal(be.lastAnnouncement, "Export complete");
+
+				capturing.value = true;
+				ses.sync();
+				Expect.equal(be.capturedInputNode, capView.handle);
+				capturing.value = false;
+				ses.sync();
+				Expect.isTrue(be.capturedInputNode.isNone);
+
+				// 7. Person accessibility overrides (lessTransparency, moreContrast, boldText, lessMotion).
+				be.setAccessibilityOverrides(lessTransparency = true, moreContrast = true, boldText = true, lessMotion = true);
+				ses.sync();
+				Expect.isTrue(ses.person.lessTransparency);
+				Expect.isTrue(ses.person.moreContrast);
+				Expect.isTrue(ses.person.boldText);
+				Expect.isTrue(ses.person.lessMotion);
+				Expect.isTrue(ses.host.look.person.lessMotion);
+				Expect.equal(ses.themeMode, ThemeMode.HighContrast);
+			} finally {
+				ses.close();
+			}
+		} finally {
+			be.close();
+		}
+	} finally {
+		win.close();
+	}
+}
+
+@test void liveAppKitZeroBoilerplateShowcaseLightAndDark() {
+	Test.needs(TestNeed.Window);
+	f64 w = 960.0;
+	f64 h = 620.0;
+	AppKitWindow win = AppKitWindow.create("Studio Craft", ThemeMode.Light);
+	try {
+		win.setContentSize(w, h);
+		win.show();
+		AppKitBackend be = AppKitBackend(ThemeMode.Light);
+		try {
+			be.attachWindow(win);
+			UISession ses = UISession.withBackend(be, w, h, 120.0, be, ThemeMode.Light, 2.0, 256, true);
+			try {
+				be.attachSession(ses);
+				Commands cmds = ses.commands;
+				Command newItem = cmds.action("doc.new", "New Item", () => {}, shortcut = "Primary+N");
+				Command shareCmd = cmds.action("doc.share", "Share", () => {});
+				Flag pinFlag = cmds.flag("doc.pin", "Pin Inspector", true);
+				Command openModal = cmds.action("modal.open", "Export", () => {});
+				Choice section = cmds.choice("nav.section", "Section", ["Library", "Edits", "Exports"]);
+				State<string> query = State("");
+				StateList<string> tracks = StateList<string>([
+					"01. Opening Titles", "02. Glass Horizon", "03. Midnight Studio",
+					"04. Tape Warmth", "05. Analog Echo", "06. Final Master",
+				]);
+				Selection chosen = Selection();
+				chosen.set<string>(tracks.keyAt(1));
+				State<f64> gain = State(0.72);
+				State<f64> tempo = State(120.0);
+				State<DateTime> releaseDate = State(DateTime(2026, 10, 14));
+				State<Color> labelColor = State(Color.hex(0x0A84FFFF));
+				State<bool> normalize = State(true);
+				State<bool> modalOpen = State(false);
+				Command confirmExport = cmds.action("modal.confirm", "Export Master", () => {
+					modalOpen.value = false;
+				});
+				Command cancelExport = cmds.action("modal.cancel", "Cancel", () => {
+					modalOpen.value = false;
+				});
+
+				// Zero-boilerplate Apple Pro Apps layout: no manual sizes on icon buttons, no manual 1px row dividers!
+				View sidebar = UI.column([
+					UI.label("TRACKS").font(Font.Caption).color(Ink.TextSecondary).pad(12.0),
+					UI.divider(),
+					UI.items<string>(tracks, (item) => UI.label(item.value).lines(1), ItemLayout.SystemRows, selection = chosen).grow(),
+				], gap = 0.0);
+
+				View inspector = UI.form([
+					UI.section("Track Details", [
+						UI.label("02. Glass Horizon").font(Font.Headline),
+						UI.divider(),
+						UI.number(tempo, min = 40.0, max = 240.0, step = 1.0).labeled("Tempo (BPM)"),
+						UI.date(releaseDate, DateStyle.ISO).labeled("Release Date"),
+						UI.color(labelColor).labeled("Track Color"),
+						UI.slider(gain, 0.0, 1.0).labeled("Output Gain"),
+						UI.toggle(normalize).labeled("Normalize Loudness"),
+					]),
+					UI.section("Delivery", [
+						UI.button(openModal).background(Ink.Accent).color(Ink.AccentForeground),
+					]),
+				]);
+
+				View exportDialog = UI.dialog(UI.column([
+					UI.label("Export Master").font(Font.Title),
+					UI.label("Render 24-bit / 96 kHz WAV with loudness normalization.").color(Ink.TextSecondary),
+					UI.divider(),
+					UI.row([
+						UI.spacer(),
+						UI.button(cancelExport),
+						UI.button(confirmExport).background(Ink.Accent).color(Ink.AccentForeground),
+					], gap = 8.0),
+				], gap = 12.0).width(380.0), modalOpen);
+
+				View body = UI.layers([
+					UI.split([
+						UI.pane(sidebar, PaneRole.Sidebar, size = 240.0, min = 180.0),
+						UI.pane(inspector, PaneRole.Content, min = 420.0),
+					]),
+					exportDialog,
+				]);
+
+				Window window = UI.window("Studio Craft", w, h).toolbar([
+					UI.iconButton(newItem, IconKind.Add),
+					UI.iconButton(shareCmd, IconKind.Export),
+					UI.divider(Axis.Vertical),
+					UI.picker(section, PickerStyle.Tabs),
+					UI.toolbarSpace(),
+					UI.searchField(query, "Search tracks").width(200.0),
+					UI.iconButton(pinFlag.command, IconKind.Star),
+				]).body(body);
+				window.mount(ses.host);
+				ses.sync();
+
+				// 1. Light mode Retina capture.
+				Image lightShot = captureAppKit(ses);
+				Expect.isTrue(lightShot.width >= i64(w) && lightShot.height >= i64(h));
+				Expect.isTrue(countNonBackground(lightShot, be.colorOf(Ink.Canvas)) > 5000, "Light showcase renders rich controls");
+				maybeSaveCapture(lightShot, "showcase-light.png");
+
+				// 2. Dark mode Retina capture.
+				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				ses.sync();
+				Image darkShot = captureAppKit(ses);
+				Expect.isTrue(countNonBackground(darkShot, be.colorOf(Ink.Canvas)) > 5000, "Dark showcase renders rich controls");
+				maybeSaveCapture(darkShot, "showcase-dark.png");
+
+				// 3. Dark mode with modal Liquid Glass dialog open.
+				modalOpen.value = true;
+				ses.sync();
+				Image dialogShot = captureAppKit(ses);
+				maybeSaveCapture(dialogShot, "showcase-dialog-dark.png");
+
+				// 4. Reduced transparency fallback capture.
+				be.setAccessibilityOverrides(lessTransparency = true);
+				ses.sync();
+				Image opaqueShot = captureAppKit(ses);
+				maybeSaveCapture(opaqueShot, "showcase-opaque-dark.png");
+			} finally {
+				ses.close();
+			}
+		} finally {
+			be.close();
+		}
+	} finally {
+		win.close();
+	}
+}
