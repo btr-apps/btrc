@@ -9,7 +9,9 @@
 into a file with a hash of the content of each. `list` leaves out a test when a record that names it says the same as the repository does
 now. No time is compared, so checkouts and branches can share the folder, which BTRC_KEPT_CLASSES names.
 
-What a test needs is in units: a file, the whole of `engine/` or `spec/`, a package of `stdlib/` or `tools/`. Of the world outside it is
+What a test needs is in units: a file, the names in a folder, the whole of `engine/` or `spec/`, a package of `stdlib/` or `tools/`. A build
+opens every file of the packages that it uses, but the engine never reads a module that nothing in the program leads to. Its steps name those
+that it has read, so only these count, with the manifests and the names of all files. Of the world outside it is
 the system's version, the variables that btrc and compilers look at, each program and library that it starts or loads, and what it found
 with a pattern, such as the headers in the Nix store. A file or a program that wasn't there when it asked counts too.
 
@@ -36,6 +38,7 @@ import contextlib
 import functools
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -43,7 +46,7 @@ import re
 import shutil
 import sys
 import tempfile
-import time
+import threading
 import tomllib
 import unittest
 from pathlib import Path
@@ -74,7 +77,9 @@ class Watch:
 
     def __init__(self, log: Path):
         self.log, self.root, self.seen, self.busy = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND), str(ROOT) + os.sep, set(), False
+        self.building = threading.local()  # what the build of this thread has opened, and its process
         sys.addaudithook(self.hook)
+        sys.meta_path.insert(0, self)
         for name in ("stat", "lstat", "access"):  # these raise no event
             self.wrap(name, getattr(os, name))
 
@@ -96,6 +101,42 @@ class Watch:
                 each.add(wrapped)
         setattr(os, name, wrapped)
 
+    def find_spec(self, name: str, path=None, target=None):
+        """Wraps the engine's `build` when something imports it."""
+        if name != "btrc.build":
+            return None
+        sys.meta_path.remove(self)
+        found = importlib.util.find_spec(name)
+        run = found.loader.exec_module
+
+        def loaded(module) -> None:
+            run(module)
+            module.build = self.built(module.build)
+
+        found.loader.exec_module = loaded
+        return found
+
+    def built(self, build):
+        @functools.wraps(build)
+        def wrapped(package, *arguments, **options):
+            if getattr(self.building, "read", None) is not None:  # a tool, for a build that needs it
+                return build(package, *arguments, **options)
+            self.building.read, self.building.process, result = set(), os.getpid(), None
+            try:
+                result = build(package, *arguments, **options)
+                return result
+            finally:
+                read, self.building.read = self.building.read, None
+                if os.getpid() == self.building.process:
+                    was, self.busy = self.busy, True
+                    parsed = {step.name for step in result.steps if step.stage == "parse"} if result else set()
+                    own = os.path.realpath(package) + os.sep
+                    for each in read:
+                        path = each.removeprefix(self.root)
+                        self.note("file" if each.startswith(own) or read_by(path, parsed) else "unread", path)
+                    self.busy = was
+        return wrapped
+
     def absent(self, path, options: dict) -> None:
         if self.busy or options.get("dir_fd") is not None or not isinstance(path, (str, bytes, os.PathLike)):
             return
@@ -103,7 +144,7 @@ class Watch:
         path = os.path.abspath(os.fsdecode(path))
         if (path.startswith(self.root) or not hidden(path)) and not os.path.lexists(path):
             if not IGNORED & {*path.removeprefix(self.root).split("/")}:
-                self.note("absent", path)
+                self.note("absent", path.removeprefix(self.root))
         self.busy = False
 
     def note(self, *what) -> None:
@@ -132,7 +173,13 @@ class Watch:
                 if not path.startswith("/nix/store/") and not hidden(path):
                     self.note("outside", path)
             elif not (path.startswith(self.root + "tools" + os.sep) and from_tools(sys._getframe(2))):
-                self.note("file", os.path.relpath(path, ROOT))
+                if path.endswith(".btrc") and (read := getattr(self.building, "read", None)) is not None:
+                    if self.building.process == os.getpid():
+                        read.add(path)
+                    else:  # a worker, which opens what the build has opened before
+                        self.note("worker", os.path.relpath(path, ROOT))
+                else:
+                    self.note("file", os.path.relpath(path, ROOT))
 
     def listed(self, path=".", *_) -> None:
         if isinstance(path, (str, bytes, os.PathLike)):
@@ -244,6 +291,38 @@ def unit(path: str) -> str:
     return next((each for each in roots() if each != "engine" and (path + "/").startswith(each + "/")), path)
 
 
+@functools.cache
+def modules_in(folder: str) -> dict[str, set[str]]:
+    """The names that the files of a package have as modules. In [platform] a file can have the name of another one."""
+    manifest = tomllib.loads((ROOT / folder / "btrc.toml").read_text())
+    name, found = manifest.get("package", {}).get("name", ""), {}
+    for path in sorted((ROOT / folder).rglob("*.btrc")):
+        found[path.relative_to(ROOT).as_posix()] = {".".join([name, *path.relative_to(ROOT / folder).with_suffix("").parts])}
+    for each in manifest.get("platform", {}).get("modules", []):
+        if "file" in each:
+            found.setdefault(f"{folder}/{each['file']}", set()).add(each.get("module", ""))
+    return found
+
+
+def read_by(path: str, parsed: set[str]) -> bool:
+    """Whether a build that has read these modules has read a file, or may have."""
+    folder = unit(path)
+    return not parsed or folder == path or not modules_in(folder).get(path) or not parsed.isdisjoint(modules_in(folder)[path])
+
+
+def of_tool(program: str) -> set[str]:
+    """The units of a tool that the engine has built: what that build has read."""
+    store, _, rest = program.partition("/tools/")
+    name = rest.split("/")[1]
+    engine = sys.modules.get("btrc.build")
+    known = engine and engine.build.__wrapped__(f"{store}/tools/{'/'.join(rest.split('/')[:2])}", store, profile="release", only_look=True)
+    parsed = {step.name for step in known.steps if step.stage == "parse"} if known else set()
+    found = set()
+    for each in tool(name):
+        found |= {f"{each}/btrc.toml", f"list:{each}", *(file for file in modules_in(each) if read_by(file, parsed))} if parsed else {each}
+    return found
+
+
 def imports(path: Path, found: set[str]) -> set[str]:
     """A Python file of the tests and those that it imports, followed through."""
     if not path.is_file() or (name := path.relative_to(ROOT).as_posix()) in found:
@@ -276,6 +355,8 @@ def of_python(words: list[str], cwd: str, manifests: list[list[str]], test: Path
         found |= {"engine", "spec"}
     elif rest[0] == "-m":
         name, rest = rest[1], rest[2:]
+        if name == "btrc.build" and rest and in_store(rest[0]):  # the engine builds a tool
+            return {"engine", "spec"} | of_tool(rest[0])
         if name.partition(".")[0] != "btrc":
             for start in (Path(cwd), ROOT):
                 place = start.joinpath(*name.split("."))
@@ -311,12 +392,17 @@ def of_python(words: list[str], cwd: str, manifests: list[list[str]], test: Path
     return found if manifests else found | {place for place, _ in packages("stdlib").values()}
 
 
+def in_store(path: str) -> bool:
+    """Whether this is a tool in the copy that a store has of tools/."""
+    found = re.search(r"/tools/\w{16,}/([\w-]+)(/build/|$)", path)
+    return bool(found) and (ROOT / "tools" / found[1] / "btrc.toml").is_file()
+
+
 def of_program(program: str, words: list[str], cwd: str, manifests: list[list[str]], names: list[str], test: Path) -> set[str]:
     """The units that a program that a test starts can reach, and the program itself if it's one of the system."""
     found, name = {unit(each) for each in names if each != "."}, os.path.basename(program)
-    in_store = re.search(r"/tools/\w{16,}/([\w-]+)/build/", program)
-    if in_store and (ROOT / "tools" / in_store[1] / "btrc.toml").is_file():
-        found |= tool(in_store[1])
+    if in_store(program):
+        found |= of_tool(program)
     elif re.match(r"python[\d.]*$", name):
         found |= of_python(words, cwd, manifests, test)
     elif not hidden(program) and not program.startswith(str(ROOT)):
@@ -334,10 +420,8 @@ def units(log: Path, test: str) -> set[str]:
     for place in (sys.modules[f"tests.{module}"], *(getattr(sys.modules[f"tests.{module}"], each) for each in rest[:1])):
         found |= {unit(each) for each in getattr(place, "READS", ())}
     noted = [json.loads(line) for line in log.read_text().splitlines()]
-    opened = {what[0] for kind, *what in noted if kind == "file"}
-    # The engine reads each manifest of the library to learn the names. A package counts if a build has read more of it than that.
-    found |= {unit(each) for each in opened if os.path.basename(each) != "btrc.toml"}
-    found |= {each for each in opened if unit(each) not in found}
+    opened, unread, by_worker = ({what[0] for kind, *what in noted if kind == each} for each in ("file", "unread", "worker"))
+    found |= {unit(each) if unit(each).split("/")[0] in ("engine", "spec") else each for each in opened | by_worker - unread}
     for kind, *what in noted:
         match kind:
             case "names":
@@ -353,7 +437,7 @@ def units(log: Path, test: str) -> set[str]:
     # A build looks through all of the engine, so then it's one unit.
     if "engine/python/btrc" in listed:
         found.add("engine")
-    found |= {f"names:{each}" for each in listed if unit(each) == each and each not in roots() and not each.startswith("engine")}
+    found |= {f"names:{each}" for each in listed if each.split("/")[0] not in ("engine", "spec")}
     return {each for each in found if not ("engine" in found and each.startswith("engine/")) and not IGNORED & {*each.split("/")}}
 
 
@@ -401,13 +485,15 @@ def digest(name: str) -> str:
     kind, _, what = name.partition(":")
     if what and kind == "pattern":
         return of(sorted(glob.glob(what, recursive=True)))
+    if what and kind == "list":
+        return of([each for each in inside(what) if each.endswith(".btrc")])
     if what and kind == "names":
         return of(sorted({each[len(what) + 1:].partition("/")[0] for each in inside(what)}))
     if what and kind == "program":
         path = os.path.realpath(what)
         return of(path) if path.startswith("/nix/store/") else of_file(Path(path))
     if what and kind == "absent":
-        return "it is there" if os.path.lexists(what) else ""
+        return "it is there" if os.path.lexists(ROOT / what) else ""
     if what and kind == "outside":
         return of(sorted(os.listdir(what))) if os.path.isdir(what) else of_file(Path(what))
     return of([(each, state()[each][-1]) for each in inside(name)]) if inside(name) else ""
@@ -446,7 +532,7 @@ def records(name: str) -> list[dict]:
 def keep(name: str, needs: set[str], tests: list[str], skipped: dict[str, str]) -> str:
     """Writes the record of tests that have passed, or returns why it didn't."""
     for each in sorted(needs):
-        if not each.startswith(("pattern:", "names:", "program:", "outside:", "absent:")):
+        if not each.startswith(("pattern:", "names:", "list:", "program:", "outside:", "absent:")):
             if other := next((file for file in inside(each) if stamps(ROOT / file) != state()[file][:-1]), ""):
                 return f"{other} has changed since the tests began"
     record = {"system": system(), "tests": sorted(tests), "skipped": skipped, "needs": {each: digest(each) for each in sorted(needs)}}
