@@ -20,6 +20,7 @@ import Library.UI.View.View;
 const f64 NANOS_IN_A_SECOND = 1.0e9;
 /// How long a window waits between two frames while nobody sees it yet, in seconds.
 const f64 HIDDEN_FRAME = 0.008;
+const string NO_WEB_VIEW = "WebView: a window whose theme draws the controls can't show a web page yet. Open the page in the browser, or give UI.run a Theme that isn't a DrawnTheme, which keeps the system's controls";
 
 /// The menu of a node, as the host has given it.
 struct NodeCommands {
@@ -281,7 +282,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.seenAt = seenAt;
 		self.isMoving = self.advance(seconds);
 		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
-		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh);
+		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh, isResized = false);
 		self.controls.prepareObjects();
 		if (self.isHidden && isDrawn && self.isReady) {
 			self.isHidden = false;
@@ -297,7 +298,11 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		return self.isMoving || !isDrawn;
 	}
 
+	/// Throws for a web view: a page is drawn by the engine of the system, which has no place in this window.
 	public void createNativeNode(Handle<View> handle, ControlKind kind) {
+		if (kind == ControlKind.WebView) {
+			throw StateError(NO_WEB_VIEW);
+		}
 		self.root = kind == ControlKind.Window ? handle : self.root;
 		self.controls.begin(handle);
 	}
@@ -345,13 +350,15 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.controls.shift(handle, Point(x, y));
 	}
 
-	/// While a person pulls at the edge of the window, each new size is drawn at once.
+	/// While a person pulls at the edge of the window, each new size is drawn at once: the display's next signal comes after the new edge is seen.
 	public void endBatchArrange() {
 		DrawnScreen? screen = self.screen;
 		if (screen != null && self.isResized && !self.isHidden) {
 			self.isResized = false;
 			self.advance(0.0);
-			screen.draw(self.pixelsWide, self.pixelsHigh);
+			if (!screen.draw(self.pixelsWide, self.pixelsHigh, isResized = true)) {
+				self.askForFrame();
+			}
 		}
 	}
 

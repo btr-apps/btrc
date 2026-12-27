@@ -58,8 +58,9 @@ class DrawnScreen {
 	}
 
 	/// Shows the list as it is now, `width` by `height` pixels large. False if the GPU still works on all earlier frames or couldn't take every
-	/// change, and then the window needs another frame.
-	bool draw(i32 width, i32 height) {
+	/// change, and then the window needs another frame. With `isResized` the window has just got this size, and a person sees both together.
+	bool draw(i32 width, i32 height, bool isResized) {
+		self.chain.showWithWindow(isResized || self.view.isResizing);
 		if (self.chain.width != width || self.chain.height != height) {
 			self.chain.resize(width, height);
 		}

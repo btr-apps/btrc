@@ -31,6 +31,8 @@ public enum MenuPlace : u8 { BelowStart = 0, BelowEnd = 1, OverChosen = 2 }
 /// An answer depends on nothing but the `Part`, and makes no object: a theme has its shadows, curves, shapes and families as fields. It's asked
 /// for when something in the part changes, and not for each frame. The controls don't ask the theme itself, but what stands between the two and
 /// applies the person's settings: more contrast, larger text, less motion and no transparency.
+///
+/// A window in such a theme can't show a web page yet, because the engine of the system draws that. A `WebView` in one is an error that says so.
 public class DrawnTheme extends Theme {
 	/// The drawings of the icons. A theme with others sets them in its constructor.
 	public SymbolSet symbols = OwnSymbols();

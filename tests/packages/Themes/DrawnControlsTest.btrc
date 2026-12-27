@@ -1,10 +1,11 @@
 //! What a person does with the keys in a window whose controls btrc draws.
 
 import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Text.SecretText;
 import Library.Testing.Expect;
-import Library.UI.{Inspection, ThemeCatalog};
+import Library.UI.{ControlCatalog, Inspection, ThemeCatalog};
 import Library.UI.Backends.DrawnWindow;
 import Library.UI.Drawn.DrawnBackend;
 import Library.UI.Services.Menu;
@@ -134,4 +135,11 @@ class KeyWindow {
 	} finally {
 		window.session.close();
 	}
+}
+
+@test void aWebViewIsAnErrorThatNamesIt() {
+	DrawnBackend backend = DrawnBackend(SoMa(), WIDTH, HEIGHT);
+	Expect.throws(() => {
+		backend.createNativeNode(Handle(), ControlKind.WebView);
+	}, "WebView");
 }
