@@ -19,12 +19,12 @@ class Owner {
 class ClosesTwice extends Owner {
 	ClosesTwice(@closes Part part) {
 		super(part);
-		part.close(); // 8: error E0141
+		part.close(); // 3: error E0141: 'part' was already closed
 	}
 }
 
 class ClosesTooEarly extends Owner {
-	ClosesTooEarly(@closes Part part, @closes Part other) { // 2: error E0141
+	ClosesTooEarly(@closes Part part, @closes Part other) { // 2: error E0141: 'other' must be closed before leaving this function
 		super(part);
 	}
 }
@@ -44,6 +44,6 @@ class Numbers {
 class ChangedNumbers extends Numbers {
 	ChangedNumbers(@exclusive Vector<i64> list) {
 		super(list);
-		list.push(1); // 3: error E0148
+		list.push(1); // 3: error E0148: 'list' was handed over to 'Numbers' above, so it can't be used here
 	}
 }
