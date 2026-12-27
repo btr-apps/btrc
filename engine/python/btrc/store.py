@@ -94,7 +94,7 @@ def read_settled(path: str, stamp: list, old: list | None, load: Callable[[str],
 
 def bring(files: dict[str, str], beside: str) -> None:
     """Makes the folder `Files` beside a program have a link for each name in `files` to the file or folder that it
-    stands for, and no other link. The program finds there what the app brings, and a change in one of them needs no build.
+    stands for, and no other link. The program finds there what the app brings, and a change in one needs no build.
     A computer with Windows refuses links unless its Developer Mode is on, and then the build fails with its error."""
     for at, _, _ in os.walk(folder := os.path.join(beside, "Files"), topdown=False):
         for each in [entry.path for entry in os.scandir(at) if entry.is_symlink()]:
