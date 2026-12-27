@@ -1,0 +1,41 @@
+//! `StateList`: what an item costs that a list takes by itself, without undo and with it.
+
+import Library.Commands.Commands;
+import Library.Core.Memory.Runtime;
+import Library.Core.Reactive.StateList;
+import Library.Testing.{Expect, Test};
+
+/// Adds and inserts as many items as `list` has already, and returns how many objects that made.
+i64 objectsToDouble(StateList<i64> list) {
+	i64 rows = list.length;
+	i64 before = Runtime.allocationCount();
+	for (i64 i = 0; i < rows / 2; i += 1) {
+		list.add(i);
+	}
+	for (i64 i = 0; i < rows / 2; i += 1) {
+		list.insert(i * 2, i);
+	}
+	return Runtime.allocationCount() - before;
+}
+
+@test void itemsThatComeOneByOneCostNoObjects() {
+	Vector<i64> rows = [];
+	for (i64 i = 0; i < 8192; i += 1) {
+		rows.push(i);
+	}
+	// Only the blocks for many items at once, and the arrays that double.
+	Expect.lessThan(objectsToDouble(StateList<i64>(rows)), rows.length / 64);
+	Commands commands = Commands();
+	StateList<i64> list = commands.list<i64>(rows);
+	commands.transaction("Fill", () => {
+		Expect.lessThan(objectsToDouble(list), rows.length / 64, "in a document");
+	});
+	Expect.equal(list.length, rows.length * 2);
+	commands.undo();
+	Expect.equal(list.length, rows.length);
+	Expect.equal(list.get(1), 1);
+	commands.redo();
+	Expect.equal(list.length, rows.length * 2);
+	Expect.equal(list.get(0), 0);
+	Expect.equal(commands.undoCount, 1);
+}

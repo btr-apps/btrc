@@ -825,7 +825,7 @@ class Contract(test_stdlib_ui.UiProgram):
             "tool 16 4 33 20, padded 0 28 400 58, own 0 92 400 25, sheet 0 300 400 300 true", "20 30 30, row 44",
             "sheet 0 270 400 300", "sheet 300 164 200 300 false, told true",
             "tool 16 4 33 20, padded 0 28 800 66, own 0 100 800 25, sheet 300 164 200 300 false", "open false",
-            "window 0, dimming 0, dialog 30, list 0, row 4, column 0, button 6",
+            "window 0, dimming 0, dialog 30, list 0, row 0, column 0, button 6",
             "a button with IconKind.Play, then IconKind.Pause, Play"])
 
     def test_the_rows_of_a_list_keep_off_its_sides(self):

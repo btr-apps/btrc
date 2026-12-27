@@ -1,0 +1,108 @@
+//! What a view hears of a press: each finger and each button for itself, from the moment it goes down until it's released.
+
+import Library.Core.Reactive.State;
+import Library.Geometry.{Point, Rect};
+import Library.Testing.Test;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Tree.{ControlHost, PointerTakers, Session};
+import Library.UI.View.{UI, View};
+
+/// A window with `view`, which is 200 wide and 100 high.
+UISession windowOf(View view) {
+	UISession session = UISession.headless(300, 200, 120.0);
+	try {
+		UI.window("Pad", 300, 200).body(UI.column([view.width(200.0).height(100.0)])).mount(session.host);
+		session.sync();
+	} catch (IError error) {
+		session.close();
+		throw error;
+	}
+	return session;
+}
+
+/// The point of the window that is `x` and `y` from the top left of `view`.
+Point on(UISession session, View view, f64 x, f64 y) {
+	Rect place = session.host.layout.frame.rectOf(session.tree, view.handle) || Rect();
+	return Point(place.x + x, place.y + y);
+}
+
+/// `view`, which prints when `button` goes down on it and when it goes up.
+View heard(View view, MouseButton button) {
+	return view.press((pointer) => {
+		Console.print(f"{pointer.button} down at {pointer.at.x} {pointer.at.y}");
+	}, () => {
+		Console.print(f"{button} up");
+	}, button);
+}
+
+@test void aViewHearsOfEachButton() {
+	Test.prints([
+		"MouseButton.Secondary down at 10 20", "MouseButton.Middle down at 10 20", "true true", "MouseButton.Secondary up", "MouseButton.Middle up", "true true",
+		"false false", "false false", "clicked", "true true",
+	]);
+	View pad = heard(heard(UI.column([]), MouseButton.Secondary), MouseButton.Middle);
+	UISession session = windowOf(pad);
+	try {
+		session.host.onClick(pad.handle, (_node) => {
+			Console.print("clicked");
+		});
+		Point at = on(session, pad, 10.0, 20.0);
+		bool second = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, button = MouseButton.Secondary)));
+		bool third = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at, button = MouseButton.Middle)));
+		Console.print(f"{second} {third}");
+		// Released outside of the window, and in the order in which they went down.
+		second = session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(-5.0, 400.0), button = MouseButton.Secondary)));
+		third = session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at, button = MouseButton.Middle)));
+		Console.print(f"{second} {third}");
+		// Nobody has asked for this one, so it's the system's, and so is one beside the view.
+		for pointer in [Pointer(at, button = MouseButton.Back), Pointer(Point(290.0, 190.0), button = MouseButton.Secondary)] {
+			bool isDown = session.dispatchEvent(UISyntheticEvent.PointerDown(pointer));
+			Console.print(f"{isDown} {session.dispatchEvent(UISyntheticEvent.PointerUp(pointer))}");
+		}
+		bool isDown = session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(at)));
+		Console.print(f"{isDown} {session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(at)))}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void eachFingerPressesForItself() {
+	Test.prints(["finger 1 at 10 20", "finger 2 at 60 20", "taken true, beside it false", "up", "up", "finger 3 at 5 5", "up", "held 0"]);
+	i64 held = 0;
+	View pad = UI.column([]).press((pointer) => {
+		held += 1;
+		Console.print(f"finger {pointer.finger} at {pointer.at.x} {pointer.at.y}");
+	}, () => {
+		held -= 1;
+		Console.print("up");
+	});
+	UISession session = windowOf(pad);
+	try {
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 10.0, 20.0), kind = PointerKind.Finger, finger = 1)));
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 60.0, 20.0), kind = PointerKind.Finger, finger = 2)));
+		Console.print(f"taken {takesPressAt(session.host, on(session, pad, 1.0, 1.0))}, beside it {takesPressAt(session.host, Point(290.0, 190.0))}");
+		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(290.0, 190.0), kind = PointerKind.Finger, finger = 1)));
+		session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(kind = PointerKind.Finger, finger = 2)));
+		// The view goes away while it's pressed.
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 5.0, 5.0), kind = PointerKind.Finger, finger = 3)));
+		pad.unmount(session.host);
+		session.sync();
+		session.frame(1.0 / 120.0, () => {});
+		Console.print(f"held {held}");
+	} finally {
+		session.close();
+	}
+}
+
+@test void aWindowThatClosesEndsWhatIsPressed() {
+	Test.prints(["MouseButton.Primary down at 1 2", "MouseButton.Primary up", "closed"]);
+	View pad = heard(UI.column([]), MouseButton.Primary);
+	UISession session = windowOf(pad);
+	try {
+		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 1.0, 2.0))));
+	} finally {
+		session.close();
+	}
+	Console.print("closed");
+}

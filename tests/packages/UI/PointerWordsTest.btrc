@@ -1,4 +1,4 @@
-//! What a view of an app does with a finger, a pen and a mouse: `press`, `drag`, `stroke`, `hover`, `wheel` and `transform`.
+//! What a view of an app does with a finger, a pen and a mouse: `drag`, `stroke`, `hover`, `wheel` and `transform`.
 
 import Library.Commands.{Command, Commands};
 import Library.Core.Data.JSON;
@@ -28,34 +28,6 @@ UISession windowOf(View view) {
 Point on(UISession session, View view, f64 x, f64 y) {
 	Rect place = session.host.layout.frame.rectOf(session.tree, view.handle) || Rect();
 	return Point(place.x + x, place.y + y);
-}
-
-@test void eachFingerPressesForItself() {
-	Test.prints(["finger 1 at 10 20", "finger 2 at 60 20", "taken true", "up", "up", "finger 3 at 5 5", "up", "held 0"]);
-	i64 held = 0;
-	View pad = UI.column([]).press((pointer) => {
-		held += 1;
-		Console.print(f"finger {pointer.finger} at {pointer.at.x} {pointer.at.y}");
-	}, () => {
-		held -= 1;
-		Console.print("up");
-	});
-	UISession session = windowOf(pad);
-	try {
-		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 10.0, 20.0), kind = PointerKind.Finger, finger = 1)));
-		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 60.0, 20.0), kind = PointerKind.Finger, finger = 2)));
-		Console.print(f"taken {takesPressAt(session.host, on(session, pad, 1.0, 1.0))}");
-		session.dispatchEvent(UISyntheticEvent.PointerUp(Pointer(Point(290.0, 190.0), kind = PointerKind.Finger, finger = 1)));
-		session.dispatchEvent(UISyntheticEvent.PointerCancel(Pointer(kind = PointerKind.Finger, finger = 2)));
-		// The view goes away while it's pressed.
-		session.dispatchEvent(UISyntheticEvent.PointerDown(Pointer(on(session, pad, 5.0, 5.0), kind = PointerKind.Finger, finger = 3)));
-		pad.unmount(session.host);
-		session.sync();
-		session.frame(1.0 / 120.0, () => {});
-		Console.print(f"held {held}");
-	} finally {
-		session.close();
-	}
 }
 
 @test void aDragChangesAValueAndEscapeTakesItBack() {

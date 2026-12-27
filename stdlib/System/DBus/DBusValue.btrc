@@ -3,6 +3,8 @@
 /// How deep arrays can be in each other, and how deep structs can.
 const i64 DEEPEST = 32;
 const i64 LONGEST_SIGNATURE = 255;
+/// The type of an array of bytes.
+const string BYTES = "ay";
 
 /// A value in a message, which is of one of D-Bus's types. It stays as it was made, so all threads can use it.
 ///
@@ -21,7 +23,8 @@ const i64 LONGEST_SIGNATURE = 255;
 /// ```
 public class DBusValue {
 	private const string ownType;
-	/// The value of a type that has one letter: a whole number or a `b` in `whole`, a `d` in `real`, and `s`, `o` and `g` in `words`.
+	/// The value of a type that has one letter: a whole number or a `b` in `whole`, a `d` in `real`, and `s`, `o` and `g` in `words`. An array of
+	/// bytes has them there too, since a string of any bytes never changes.
 	private const i64 whole;
 	private const f64 real;
 	private const string words;
@@ -104,7 +107,19 @@ public class DBusValue {
 				throw InvalidArgumentError(f"an array of '{of}' can't have an item of type '{each.type}'");
 			}
 		}
+		if (of == "y") {
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(items.length);
+			for (i64 i = 0; i < items.length; i += 1) {
+				bytes[i] = u8(items[i].whole & 0xFF);
+			}
+			return DBusValue.bytes(bytes);
+		}
 		return DBusValue("a" + of, parts = items);
+	}
+
+	/// An array of bytes (`ay`), of which this keeps a copy.
+	public static DBusValue bytes(const MemoryRange<u8> value) {
+		return DBusValue(BYTES, words = string.fromSystemBytes(value));
 	}
 
 	public static DBusValue texts(Vector<string> values) {
@@ -179,17 +194,22 @@ public class DBusValue {
 		}
 	}
 
+	/// A copy of the items of an array of bytes, or null for a value of another type.
+	@send @exclusive public MemoryRange<u8>? asBytes() {
+		return self.ownType == BYTES ? self.words.toBytes() : null;
+	}
+
 	/// What is in a variant, or this value if it's none.
 	@send public DBusValue inside() {
 		return self.ownType == "v" ? self.parts[0].inside() : self;
 	}
 
 	/// How many items an array has, or how many values a row.
-	@send @range(min = 0) public i64 length { get => self.parts.length; }
+	@send @range(min = 0) public i64 length { get => self.ownType == BYTES ? self.words.length : self.parts.length; }
 
 	/// An item of an array, or a value of a row.
 	@send public DBusValue operator [](i64 index) {
-		return self.parts[index];
+		return self.ownType == BYTES ? DBusValue.u8(self.words.byteAt(index)) : self.parts[index];
 	}
 
 	/// What a map has under this name, without the variant around it, or null.

@@ -29,9 +29,9 @@
 //!   back, from the start of the typing to its end. A system that has changed a control already, such as a switch, sets the same in the
 //!   tree with `host.withQuiet` before it asks, or puts its view back.
 //! - A password: a `PasswordField` is the system's own field for one, which shows dots, or none at all on a system without one. Its text is in no
-//!   string and not in the tree, which has "(secret)" or "". For each change the backend copies the text out of the control as bytes, calls
+//!   string, and `tree.textOf` is always empty for one. For each change the backend copies the text out of the control as bytes, calls
 //!   `typeSecret(host, node, bytes)`, or `typeSecretUnits` with UTF-16, and wipes its copy. With `PROP_BIT_TEXT` it compares what the control has
-//!   with `secretOf(host, node)`, also as bytes or `unitsOf`, and writes that when it's another one. It then adds its
+//!   with `secretOf(tree, node)`, also as bytes or `unitsOf`, and writes that when it's another one, also before there is a session. It then adds its
 //!   system in `requireHiding`, which refuses such a field everywhere else. It gives neither to its reader, a log or an error.
 //! - What a field is for: `purposeOf(tree, node)` chooses the keyboard, what the system fills in, and whether it corrects the text, and
 //!   `canSubmit(host, node)` says that Return runs something, so a phone's key for it says "Go". `PROP_BIT_PURPOSE` comes when one of them has
