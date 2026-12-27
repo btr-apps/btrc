@@ -10,10 +10,10 @@ module = "Library.UI.Qt"
 os = ["linux"]
 conventions = "qt"
 sdk-header = [
-	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QFileDialog", "QFontDatabase", "QGraphicsOpacityEffect",
+	"QAccessibilityHints", "QAction", "QApplication", "QCheckBox", "QClipboard", "QComboBox", "QDial", "QFileDialog", "QFontDatabase", "QGraphicsOpacityEffect",
 	"QLabel", "QLibraryInfo", "QLineEdit", "QLocale", "QMenu",
-	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
-	"QStyle", "QStyleHints", "QToolButton", "QTranslator", "QWindow",
+	"QMenuBar", "QMouseEvent", "QPainter", "QPaintEvent", "QPlainTextEdit", "QProgressBar", "QPushButton", "QScreen", "QScrollArea", "QScrollBar", "QSlider",
+	"QStyle", "QStyleHints", "QTextDocument", "QToolButton", "QTranslator", "QWindow",
 ]
 declarations = ["made/btrc.toml"]
 symbols = [
@@ -42,13 +42,18 @@ symbols = [
 	"QLabel.QLabel(QWidget *, Qt::WindowFlags)", "QLabel.setText", "QLabel.setTextFormat", "QLabel.setAlignment", "QLabel.setWordWrap",
 	"QAbstractButton.setText", "QAbstractButton.setIcon", "QAbstractButton.setCheckable", "QAbstractButton.setChecked",
 	"QAbstractButton.isChecked", "QAbstractButton.setAutoExclusive", "QAbstractButton.clicked", "QAbstractButton.toggled",
-	"QPushButton.QPushButton(QWidget *)", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
+	"QPushButton.QPushButton(QWidget *)", "QPushButton.setMenu", "QCheckBox.QCheckBox(QWidget *)", "QToolButton.QToolButton", "QToolButton.setAutoRaise",
 	"QToolButton.setArrowType",
 	"QLineEdit.QLineEdit(QWidget *)", "QLineEdit.text", "QLineEdit.setText", "QLineEdit.setPlaceholderText", "QLineEdit.selectAll", "QLineEdit.setAlignment",
-	"QLineEdit.textChanged",
+	"QLineEdit.textChanged", "QLineEdit.setEchoMode", "QLineEdit.cut", "QLineEdit.copy", "QLineEdit.paste", "QLineEdit.undo", "QLineEdit.redo",
+	"QLineEdit.isUndoAvailable", "QLineEdit.isRedoAvailable", "QWidget.setInputMethodHints", "Qt::InputMethodHint",
+	"QPlainTextEdit.QPlainTextEdit(QWidget *)", "QPlainTextEdit.toPlainText", "QPlainTextEdit.setPlainText", "QPlainTextEdit.setPlaceholderText",
+	"QPlainTextEdit.textChanged", "QPlainTextEdit.cut", "QPlainTextEdit.copy", "QPlainTextEdit.paste", "QPlainTextEdit.undo", "QPlainTextEdit.redo",
+	"QPlainTextEdit.selectAll", "QPlainTextEdit.setTabChangesFocus", "QPlainTextEdit.document", "QTextDocument.isUndoAvailable",
+	"QTextDocument.isRedoAvailable", "QTextDocument.setDocumentMargin",
 	"QAbstractSlider.setRange", "QAbstractSlider.setValue", "QAbstractSlider.value", "QAbstractSlider.setSingleStep",
 	"QAbstractSlider.setPageStep", "QAbstractSlider.isSliderDown", "QAbstractSlider.valueChanged", "QAbstractSlider.sliderReleased",
-	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QScrollBar",
+	"QSlider.QSlider(Qt::Orientation, QWidget *)", "QDial.QDial(QWidget *)", "QScrollBar",
 	"QComboBox.QComboBox", "QComboBox.clear", "QComboBox.insertItem(int, QIcon, QString, QVariant)", "QComboBox.setCurrentIndex",
 	"QComboBox.count", "QComboBox.activated", "QComboBox.setSizeAdjustPolicy",
 	"QProgressBar.QProgressBar", "QProgressBar.setTextVisible", "QProgressBar.setRange", "QProgressBar.setValue",
