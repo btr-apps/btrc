@@ -1,0 +1,146 @@
+//! Moved from test_ui_dialogs.Dialogs.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.State;
+import Library.Geometry.{PanZoom, Point, Rect};
+import Library.Image.Image;
+import Library.Testing.Test;
+import Library.UI.ControlCatalog;
+import Library.UI.FrameBuffer;
+import Library.UI.Input.Drag;
+import Library.UI.Inspection;
+import Library.UI.Layout.LayoutAlign;
+import Library.UI.Layout.TextMeasurer;
+import Library.UI.Services.Menu;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
+import Library.UI.View.Axis;
+import Library.UI.View.Canvas;
+import Library.UI.View.ImageFit;
+import Library.UI.View.Pane;
+import Library.UI.View.UI;
+import Library.UI.View.View;
+import Library.UI.View.Window;
+
+void show(UISession session, string name, View view) {
+	Rect? at = session.host.layout.frame.rectOf(session.tree, view.handle);
+	Console.print(at != null ? f"{name}: {i64(at.x)} {i64(at.y)} {i64(at.width)} {i64(at.height)}" : f"{name}: none");
+}
+
+void refused(string name, Function<void()> run) {
+	try {
+		run();
+		Console.print(f"{name}: accepted");
+	} catch (InvalidArgumentError _error) {
+		Console.print(f"{name}: refused");
+	} catch (StateError _error) {
+		Console.print(f"{name}: too late");
+	}
+}
+
+string place(UISession session, Handle<View> node) {
+	Rect? at = session.host.layout.frame.rectOf(session.tree, node);
+	return at != null ? f"{i64(at.x)} {i64(at.y)} {i64(at.width)} {i64(at.height)}" : "none";
+}
+
+/// Tells where the layer of an open dialog is, and how the dialog lies in it.
+void tell(UISession session, string what, Handle<View> dialog, i64 bars) {
+	Handle<View> layer = session.tree.parentOf(dialog);
+	Rect around = session.host.layout.frame.rectOf(session.tree, layer) || Rect();
+	Rect at = session.host.layout.frame.rectOf(session.tree, dialog) || Rect();
+	bool isInTheMiddle = Math.abs(at.x + at.width / 2.0 - around.width / 2.0) <= 1.0;
+	Console.print(f"{what}: dims {place(session, layer)}, {i64(at.x)} from the edge, {i64(at.width)} wide, in the middle {isInTheMiddle}, off the bars {at.y >= f64(bars)}");
+}
+
+@test void aDialogDimsTheWholeWindowAndKeepsOffItsEdges() {
+	Test.prints([
+		"800, the app's dialog: dims 0 0 800 700, 100 from the edge, 600 wide, in the middle true, off the bars true",
+		"closed: list 0 122 800 100",
+		"800, a question: dims 0 0 800 700, 210 from the edge, 380 wide, in the middle true, off the bars true",
+		"375, the app's dialog: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true",
+		"closed: list 0 122 375 100",
+		"375, a question: dims 0 0 375 700, 12 from the edge, 351 wide, in the middle true, off the bars true",
+	]);
+	Vector<i64> widths = [800, 375];
+	for width in widths {
+		UISession session = UISession.headless(width, 700, 120.0);
+		try {
+			Commands commands = session.commands;
+			commands.register(Command("songs.clear", "Clear All Songs", description = "This takes every song from the list, and the files stay where they are.", needsConfirmation = true), (_args) => JSONValue.Null);
+			State<bool> isOpen = State(true);
+			View own = UI.dialog(UI.label("Export").width(600.0), isOpen);
+			View body = UI.column([UI.label("Songs"), UI.layers([UI.label("a list").height(100.0), own])]);
+			UI.window("Songs", f64(width), 700).toolbar([UI.label("tools").height(30.0)]).body(body).mount(session.host);
+			session.followWindow(Size(f64(width), 700.0), null, null, Insets(0.0, 50.0, 0.0, 30.0));
+			session.sync();
+			tell(session, f"{width}, the app's dialog", session.tree.firstChildOf(own.handle), 50);
+			isOpen.value = false;
+			session.sync();
+			Console.print(f"closed: list {place(session, session.tree.firstChildOf(session.tree.parentOf(own.handle)))}");
+			commands.press("songs.clear");
+			session.sync();
+			Handle<View> asked = session.host.focusedHandle;
+			while (session.tree.kindOf(asked) != ControlKind.Dialog) { asked = session.tree.parentOf(asked); }
+			tell(session, f"{width}, a question", asked, 50);
+		} finally { session.close(); }
+	}
+}
+
+@test void theAnswersOfAQuestionAreNeverCutOff() {
+	Test.prints([
+		"Clear All Songs, 800: beside Cancel, 174 and 174 wide, whole true",
+		"Clear All Songs, 375: beside Cancel, 159 and 160 wide, whole true",
+		"Clear, 375: beside Cancel, 159 and 160 wide, whole true",
+		"Clear, 200: above Cancel, 152 and 152 wide, whole true",
+		"Remove All Rows From the List, 800: above Cancel, 356 and 356 wide, whole true",
+		"Remove All Rows From the List, 375: above Cancel, 327 and 327 wide, whole true",
+	]);
+	Vector<(string, i64)> asked = [("Clear All Songs", 800), ("Clear All Songs", 375), ("Clear", 375), ("Clear", 200), ("Remove All Rows From the List", 800), ("Remove All Rows From the List", 375)];
+	for each in asked {
+		var (title, width) = each;
+		UISession session = UISession.headless(width, 700, 120.0);
+		try {
+			Commands commands = session.commands;
+			commands.register(Command("songs.clear", title, needsConfirmation = true, destructive = true), (_args) => JSONValue.Null);
+			UI.window("Songs", f64(width), 700).body(UI.label("Songs")).mount(session.host);
+			session.sync();
+			commands.press("songs.clear");
+			session.sync();
+			Handle<View> no = session.host.focusedHandle;
+			Handle<View> yes = session.tree.nextSiblingOf(no);
+			Rect first = session.host.layout.frame.rectOf(session.tree, no) || Rect();
+			Rect then = session.host.layout.frame.rectOf(session.tree, yes) || Rect();
+			f64 wanted = desktopControlSize(session.tree, yes, (text, font) => drawnTextExtent(text, font.size)).width;
+			string way = first.y == then.y ? "beside" : then.bottom <= first.y ? "above" : "below";
+			Console.print(f"{title}, {width}: {way} {session.tree.titleOf(no)}, {i64(then.width)} and {i64(first.width)} wide, whole {then.width >= wanted}");
+		} finally { session.close(); }
+	}
+}
+
+@test void theMenuBarWaitsForADialog() {
+	Test.prints(["true false 1", "false true 2"]);
+	UISession session = UISession.headless(400, 300, 120.0);
+	try {
+		State<bool> isOpen = State(false);
+		i64 saved = 0;
+		session.commands.action("song.save", "Save", () => { saved += 1; }, "Primary+S", "File/Song");
+		UI.window("Song", 400, 300).body(UI.layers([UI.label("Song"), UI.dialog(UI.label("Wait"), isOpen)])).mount(session.host);
+		MenuBar bar = MenuBar(session.commands);
+		try {
+			for step in [true, false] {
+				bool before = bar.triggerItem("song.save");
+				isOpen.value = step;
+				session.sync();
+				Console.print(f"{before} {bar.triggerItem("song.save")} {saved}");
+			}
+		} finally {
+			bar.close();
+		}
+	} finally {
+		session.close();
+	}
+}

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from gpu_expected import needs_gpu
 from test_gpu_math import GpuCase
-from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, make_gpu_app
+from test_stdlib_gpu_xplat import LANGUAGE, build, cross_target_sdkroot, find_vulkan_loader, gpu_app_store, make_gpu_app
 
 HELPER = """f32x4 read(Texture2D<f32> picture, Sampler how, f32x2 at) {
 	return sampleLevel(picture, how, at, 0.0);
@@ -148,7 +148,7 @@ class Sampling(GpuCase):
         app = tmp / "Sampling" if (tmp / "Sampling").exists() else make_gpu_app(tmp, "Sampling", main)
         (app / "Helper.btrc").write_text(helper)
         with cross_target_sdkroot("macos" if sys.platform == "darwin" else "linux", tmp):
-            made = build.build(app, tmp / "store", jobs=4, language=LANGUAGE)
+            made = build.build(app, gpu_app_store(), jobs=4, language=LANGUAGE)
         self.assertEqual(made.diagnostics, [])
         env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
         if (loader := find_vulkan_loader()) is not None:

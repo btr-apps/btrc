@@ -266,7 +266,6 @@ public class WeightedCache<K : IKey, V> extends KeyTable<K> {
 			}
 			slot = (slot + 1) & self.mask;
 		}
-		return -1;
 	}
 
 	@noThrow private void setWeight(i64 number, i64 weight) {

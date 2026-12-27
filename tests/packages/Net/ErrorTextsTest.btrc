@@ -1,0 +1,122 @@
+//! No error text of the library has the user part or the query of a URL in it, or the value of a header: programs write such texts into logs.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, URL, WebSocket};
+import Library.Testing.{Expect, Test};
+import NetTests.{PlayedServer, Wire};
+
+/// What stands in place of each § below.
+const string SECRET = "qz7hunter";
+
+HTTPClientConfig twoSeconds() {
+	HTTPClientConfig config = HTTPClientConfig();
+	config.requestTimeoutMs = 2000;
+	return config;
+}
+
+/// Expects that `step` fails with an error that has no part of the secret in it, and returns its text. `what` has a § for the secret.
+string expectQuiet(string what, Function<void(string)> step) {
+	try {
+		step(what.replace("§", SECRET));
+	} catch (IError error) {
+		Expect.isFalse(error.message().contains(SECRET.slice(0, 3)), f"{what}: {error.message()}");
+		Expect.isFalse(error.message().isEmpty, what);
+		return error.message();
+	}
+	throw StateError(f"no error for {what}");
+}
+
+@test void anErrorOfAUrlDoesntQuoteWhatIsSecretInIt() {
+	for url in ["https://user:§/x@host/", "https://user:§?x@host/", "https://user:§#x@host/", "https://user:§@x@host/", "https://user:§\\x@host/", "https://a:§:b/", "https://§<b/", "https://§%zz/", "https://[§]/", "https://§[/", "https://[::1]:§/", "https://host:§/", "§@host:80", "§_:x@host", "https://host/ §", "https://host/?key=§\t"] {
+		expectQuiet(url, (text) => {
+			URL.parse(text);
+		});
+	}
+}
+
+@test(timeoutMs = 30000) void anErrorOfTheClientDoesntQuoteWhatIsSecretInItsUrl() {
+	for url in ["ftp://user:§@host/?§", "§:x@host", "https:user:§@host/?§", "https:///§?§", "https://user:§@host:0/?§"] {
+		expectQuiet(url, (text) => {
+			HTTPClient(twoSeconds()).get(text);
+		});
+	}
+	expectQuiet("https://user:§@host/?§", (text) => {
+		HTTPClient(twoSeconds()).send(HTTPMethod.Connect, text);
+	});
+	expectQuiet("http://user:§@host/?§", (text) => {
+		opens(text);
+	});
+}
+
+void opens(string url) {
+	HTTPClient(twoSeconds()).webSocket(url, (sender) => WebSocketListener((message) => {}, (code, reason) => {}));
+}
+
+@test void anErrorOfAMessageDoesntQuoteTheMessage() {
+	for head in ["GET /?key=§", "GET /?key=§ HTTP/1.1 x", "§ / HTTP/1.1", "GET / §", "GET / HTTP/§", "GET / HTTP/1.1\r\nAuthorization §", "GET / HTTP/1.1\r\n: §", "GET / HTTP/1.1\r\nAuthorization Basic §:x", "GET / HTTP/1.1\r\nAuthorization : §", "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: §", "GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: §", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n§"] {
+		expectQuiet(head, (text) => {
+			HTTPCodec.decodeRequest(f"{text}\r\n\r\n".toBytes());
+		});
+	}
+	for head in ["§", "§ 200 OK", "HTTP/1.1 §", "HTTP/1.1 200 OK\r\nSet-Cookie §", "HTTP/1.1 200 OK\r\nSet-Cookie §:x", "HTTP/1.1 200 OK\r\nContent-Length: §", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n§"] {
+		expectQuiet(head, (text) => {
+			HTTPCodec.decodeResponse(f"{text}\r\n\r\n".toBytes());
+		});
+	}
+	expectQuiet("Authorization §", (text) => {
+		HTTPHeaders().add(text, "value");
+	});
+	expectQuiet("§\r\nx", (text) => {
+		HTTPHeaders().add("Authorization", text);
+	});
+}
+
+/// An error that names the server still does, with the path.
+@test(timeoutMs = 60000) void anErrorOfAServerNamesItAndThePathOnly() {
+	Test.needs(TestNeed.Sockets);
+	Atomic<bool> isOver = Atomic<bool>(false);
+	PlayedServer closes = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.more();
+	});
+	PlayedServer waits = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		while (!isOver.get()) {
+			Clock.sleepMillis(20);
+		}
+	});
+	PlayedServer refuses = PlayedServer((call, number) => {
+		Wire wire = call.wire();
+		wire.request();
+		wire.sendText("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+	});
+	Function<string(PlayedServer, string)> place = (server, scheme) => f"{scheme}://user:§@localhost:{server.origin.split(":")[2]}/path?key=§#§";
+	expectQuiet(place(closes, "http"), (text) => {
+		HTTPClient(twoSeconds()).get(text);
+	});
+	expectQuiet(place(closes, "https"), (text) => {
+		HTTPClient(twoSeconds()).get(text);
+	});
+	expectQuiet(place(waits, "http"), (text) => {
+		HTTPClient(twoSeconds()).get(text);
+	});
+	expectQuiet(place(closes, "ws"), (text) => {
+		opens(text);
+	});
+	string refused = expectQuiet(place(refuses, "ws"), (text) => {
+		opens(text);
+	});
+	Expect.equal(refused, f"HTTPClient.webSocket '{refuses.origin.replace("127.0.0.1", "localhost")}/path': the server answered with status 403");
+	expectQuiet(place(waits, "ws"), (text) => {
+		opens(text);
+	});
+	string unsupported = expectQuiet(place(closes, "http"), (text) => {
+		HTTPClient(twoSeconds()).send(HTTPMethod.Connect, text);
+	});
+	Expect.contains(unsupported, f"HTTPClient.send '{closes.origin.replace("127.0.0.1", "localhost")}/path': ");
+	isOver.set(true);
+	closes.stop();
+	waits.stop();
+	refuses.stop();
+}

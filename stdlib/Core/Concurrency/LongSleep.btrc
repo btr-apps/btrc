@@ -15,10 +15,8 @@ const i64 RESTS = 3;
 /// sleep. A `@realtime` function can't use this, since it may not wait, and `Thread.wait` alone never gives anything
 /// back.
 ///
-/// ```btrc
-/// LongSleep sleep = LongSleep(nanos);
-/// while (sleep.goesOn(Thread.wait(cell, expected, sleep.part()))) {}
-/// ```
+/// Whoever waits calls `Thread.wait` for the time that `part` returns and gives its answer to `goesOn`, until that
+/// returns false.
 struct LongSleep {
 	/// How many nanoseconds are left, as `Thread.wait` says it.
 	i64 left;
