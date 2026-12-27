@@ -2,3 +2,7 @@
 [package]
 name = "NetTests"
 stdlib = ["Library.Core", "Library.Crypto", "Library.Net", "Library.Scripting", "Library.System", "Library.Testing"]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["LibrarySystem/TablesErrorPathAndEnvClock.btrc"]
