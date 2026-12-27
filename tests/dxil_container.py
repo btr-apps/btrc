@@ -87,10 +87,17 @@ def pipeline_state(part: bytes, inputs: list[Element], outputs: list[Element]) -
     return stage, resources, reach
 
 
-def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]]]:
-    """Walks an LLVM 3.7 bitstream: the ids of its blocks, and each record's block, code and operands."""
+def wide(value: int) -> int:
+    """The bits of a number in seven pieces of six, as a constant that a pipeline sets has them."""
+    return sum((value >> 5 * i & 31 | (32 if i < 6 else 0)) << 6 * i for i in range(7))
+
+
+def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]], dict[int, tuple[int, int, bool]]]:
+    """Walks an LLVM 3.7 bitstream: the ids of its blocks, each record's block, code and operands, and the constants in seven pieces of six
+    bits. Of those it has by their first bits: the record's code, the number, and whether it would fit into fewer pieces."""
     assert bc[:4] == b"BC\xc0\xde"
     at, widths, blocks, records, open_blocks, total = 32, [2], [], [], [], int.from_bytes(bc, "little")
+    long, named = {}, {}
 
     def bits(width: int) -> int:
         nonlocal at
@@ -121,9 +128,16 @@ def bitcode(bc: bytes) -> tuple[list[int], list[tuple[int, int, list[int]]]]:
         else:
             assert code == 3, f"unexpected abbreviation {code}"
             record, count = vbr(6), vbr(6)
+            start = at
             records.append((open_blocks[-1][0], record, [vbr(6) for _ in range(count)]))
+            if open_blocks[-1][0] == 15:
+                named.setdefault(open_blocks[-1][1], set()).add(record)
+            if open_blocks[-1][0] == 11 and count == 1 and at - start == 42:
+                value = records[-1][2][0]
+                long[start] = record, value, value < 1 << 30
     assert not open_blocks and at == len(bc) * 8, "one module, and nothing after it"
-    return blocks, records
+    assert all(codes == {6} for codes in named.values() if 6 in codes), "the kinds of metadata have a block of their own, as Microsoft writes it"
+    return blocks, records, long
 
 
 def metadata(records: list[tuple[int, int, list[int]]], constant) -> dict[str, list]:
@@ -284,12 +298,12 @@ def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict
     assert data[4:20] == digest(data[20:]), "DXBC MD5 checksum mismatch"
     version, total, count = words(data[20:32])
     assert version == 1 and total == len(data)
-    parts, end = {}, 32 + 4 * count
+    parts, begins, end = {}, {}, 32 + 4 * count
     for i, tag in enumerate(PARTS if count == len(PARTS) else [*PARTS, "PRIV"]):
         at = word(data, 32 + 4 * i)
         assert at == end and data[at:at + 4] == tag.encode(), f"{tag} is part {i} and follows the one before"
         end = at + 8 + word(data, at + 4)
-        parts[tag] = data[at + 8:end]
+        parts[tag], begins[tag] = data[at + 8:end], at + 8
     assert end == total and len(parts["SFI0"]) == 8
     inputs, outputs = signature(parts["ISG1"]), signature(parts["OSG1"])
     stage, resources, reach = pipeline_state(parts["PSV0"], inputs, outputs)
@@ -300,7 +314,7 @@ def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict
     assert language == 0x100 | minor and start == 16 and length == len(dxil) - 24
     features = int.from_bytes(parts["SFI0"], "little")
     assert minor == (3 if features & 0x8000 else 2 if features & 0x40000 else 0), "the model that its numbers need"
-    blocks, records = bitcode(dxil[24:])
+    blocks, records, long = bitcode(dxil[24:])
     made = module(records, threads)
     if inputs or outputs:
         lanes_in, wide = lanes_of(inputs), len(outputs) + 7 >> 3
@@ -310,10 +324,19 @@ def verify_dxil(data: bytes, threads: tuple[int, int, int] = (64, 1, 1)) -> dict
     assert made.pop("features") == features, "the features that the module needs"
     assert made.pop("resources") == resources, "the module's resources, in the order of the pipeline's part"
     textures = made.pop("textures")
-    facts = b"btrc" + struct.pack("<16I", *(textures.get(slot, 0) for slot in range(16))) if textures else None
-    assert parts.get("PRIV") == facts, "what the shader reads its textures for"
+    facts = b"btrc" + struct.pack("<16I", *(textures.get(slot, 0) for slot in range(16))) if textures or "PRIV" in parts else b""
+    assert parts.get("PRIV", b"")[:68] == facts, "what the shader reads its textures for"
+    places = list(struct.iter_unpack("<3I", parts.get("PRIV", b"")[68:]))
+    assert "PRIV" not in parts or textures or places, "a part with something in it"
+    begin, constants = 8 * (begins["DXIL"] + 24), []
+    for number, kind, at in places:
+        code, value, _ = long.pop(at - begin)
+        assert code == (4 if kind else 6), "a float's bits, or an integer"
+        constants.append((number, kind, value if kind == 0 else -(value >> 1) if value & 1 else value >> 1))
+    assert not any(short for *_, short in long.values()), "a number has as many pieces as it needs, unless a pipeline sets it"
     for listed, elements, table in zip(made.pop("rows"), (inputs, outputs), ("ISG1", "OSG1")):
         said = [(row[1], KINDS[row[2]], row[8], row[7], row[4]) for row in listed or []]
         assert said == [(each.name, each.kind, each.register, each.lanes.bit_count(), [each.index]) for each in elements], f"{table} and the module"
     return {"blocks": blocks, "records": records, "bc": dxil[24:], "stage": program, "inputs": inputs,
-            "outputs": outputs, "resources": resources, "features": features, "minor": minor, **made}
+            "outputs": outputs, "resources": resources, "features": features, "minor": minor,
+            "places": places, "constants": constants, **made}
