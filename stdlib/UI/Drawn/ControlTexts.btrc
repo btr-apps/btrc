@@ -45,6 +45,11 @@ Rect fromStart(Rect place, f64 width, Part part) {
 	return part.isRightToLeft ? Rect(width - place.x - place.width, place.y, place.width, place.height) : place;
 }
 
+/// How far the sign of a picker with the room `box` is from its end.
+f64 signRoomOf(Room box) {
+	return box.across > 0.0 ? box.across : box.padding;
+}
+
 /// Whether a person sees a box around the field `piece`.
 bool isBoxed(Appearance appearance, Piece piece, Part part) {
 	Look look = appearance.look(piece, part);
@@ -98,7 +103,7 @@ Vector<ControlText> textsOf(ViewTree tree, Handle<View> node, Appearance appeara
 		case ControlKind.Picker:
 			i64 chosen = tree.selectedIndexOf(node);
 			Room box = appearance.room(Piece.Picker, part);
-			f64 after = box.padding + box.gap + appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size;
+			f64 after = signRoomOf(box) + box.gap + appearance.glyph(Piece.Picker, IconKind.ChevronDown, part).size;
 			Rect inside = fromStart(Rect(box.padding, 0.0, Math.max(0.0, size.width - box.padding - after), size.height), size.width, part);
 			Vector<string> options = tree.optionsOf(node);
 			return chosen < 0 || chosen >= options.length ? [] : [ControlText(options[chosen], inside, styleOf(appearance, Piece.Picker, font, part, scale))];
@@ -133,7 +138,7 @@ ControlSign? signOf(ViewTree tree, Handle<View> node, Appearance appearance, Par
 			return ControlSign(glyph, fromStart(Rect(glyph.isAtEnd ? size.width - padding - glyph.size : padding, 0.0, glyph.size, size.height), size.width, part));
 		case ControlKind.Picker:
 			Glyph glyph = appearance.glyph(Piece.Picker, IconKind.ChevronDown, part);
-			f64 padding = appearance.room(Piece.Picker, part).padding;
+			f64 padding = signRoomOf(appearance.room(Piece.Picker, part));
 			return ControlSign(glyph, fromStart(Rect(size.width - padding - glyph.size, 0.0, glyph.size, size.height), size.width, part));
 		default:
 			return null;

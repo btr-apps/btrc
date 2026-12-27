@@ -15,7 +15,8 @@ public struct Room {
 	/// Between the things inside, such as an icon and its words.
 	public const f64 gap;
 	/// Above the first and below the last thing inside, for what has no fixed height, such as a card. The line between two
-	/// rows ends that far before the end of the row.
+	/// rows ends that far before the end of the row. For a `Picker` it's how far its sign is from the end, or 0 for `padding`, and for a `Header` in a
+	/// `Place.Card` how far the heading of a form's section is moved in.
 	public const f64 across;
 	/// The least width, or 0.
 	public const f64 width;

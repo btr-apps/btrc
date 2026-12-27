@@ -54,6 +54,44 @@ public class GlyphOutline {
 		}
 	}
 
+	/// Moves every line outward by `far`, so that each stroke is twice as much wider and higher, as if a pen had gone around the outline. Corners
+	/// stay corners. Which side is outside follows from the way that most of the outline goes around.
+	void widen(f32 far) {
+		f32 area = 0.0;
+		i64 start = 0;
+		for end in self.ends {
+			for (i64 i = start; i + 1 < end; i += 1) {
+				area += self.points[i].x * self.points[i + 1].y - self.points[i + 1].x * self.points[i].y;
+			}
+			start = end;
+		}
+		f32 way = area < 0.0 ? -far : far;
+		start = 0;
+		for end in self.ends {
+			// The last point is the first one again.
+			i64 last = end - 1;
+			OutlinePoint first = self.points[start];
+			OutlinePoint before = self.points[last];
+			for (i64 i = last - 1; i > start && isSamePlace(before, first); i -= 1) {
+				before = self.points[i];
+			}
+			for (i64 i = start; i < last; i += 1) {
+				OutlinePoint here = self.points[i];
+				OutlinePoint after = first;
+				for (i64 next = i + 1; next < last; next += 1) {
+					if (!isSamePlace(self.points[next], here)) {
+						after = self.points[next];
+						break;
+					}
+				}
+				self.points[i] = movedOut(before, here, after, way);
+				before = isSamePlace(here, self.points[i + 1]) ? before : here;
+			}
+			self.points[last] = self.points[start];
+			start = end;
+		}
+	}
+
 	/// Ends the line where it began. `moveTo` does that for the one before, and whoever is done calls it for the last.
 	public void close() {
 		i64 start = self.ends.isEmpty ? 0 : self.ends[self.ends.length - 1];
@@ -68,6 +106,34 @@ public class GlyphOutline {
 		}
 		self.ends.push(self.points.length);
 	}
+}
+
+/// Two points that are this near to each other have no direction between them, as part of the text's size.
+const f32 SAME_POINT = 0.00001;
+/// How sharp a corner may be that still gets its whole tip when a line is moved outward: the cosine of the turn, plus 1.
+const f32 SHARPEST = 0.125;
+
+bool isSamePlace(OutlinePoint one, OutlinePoint other) {
+	return Math.abs(one.x - other.x) < SAME_POINT && Math.abs(one.y - other.y) < SAME_POINT;
+}
+
+/// `here` moved to where the lines from `before` and to `after` meet once both have gone `far` to the left of their way.
+OutlinePoint movedOut(OutlinePoint before, OutlinePoint here, OutlinePoint after, f32 far) {
+	f32 inX = here.x - before.x;
+	f32 inY = here.y - before.y;
+	f32 outX = after.x - here.x;
+	f32 outY = after.y - here.y;
+	f32 inLength = f32(Math.sqrt(inX * inX + inY * inY));
+	f32 outLength = f32(Math.sqrt(outX * outX + outY * outY));
+	if (inLength < SAME_POINT || outLength < SAME_POINT) {
+		return here;
+	}
+	inX /= inLength;
+	inY /= inLength;
+	outX /= outLength;
+	outY /= outLength;
+	f32 share = far / Math.max(f32(1.0) + inX * outX + inY * outY, SHARPEST);
+	return OutlinePoint(here.x + (inY + outY) * share, here.y - (inX + outX) * share);
 }
 
 /// What has outlines by their number: a font at one setting, or a set of symbols.
@@ -86,6 +152,8 @@ public class GlyphSpace {
 	/// Whose outline that is, so that asking for the bounds and then for the picture reads it once.
 	private u32 owner = 0;
 	private i64 glyph = -1;
+	/// How far it was moved outward.
+	private f32 widened = 0.0;
 	/// The lines of a symbol that is drawn with a pen.
 	public const LinePath line = LinePath();
 	const GlyphPoints points = GlyphPoints();
@@ -95,14 +163,18 @@ public class GlyphSpace {
 
 	public GlyphSpace() {}
 
-	/// Has the outline of `glyph` in `outline`.
-	void hold(IGlyphShapes shapes, i64 glyph) {
-		if (self.owner == shapes.number && self.glyph == glyph) {
+	/// Has the outline of `glyph` in `outline`, moved outward by `wider`.
+	void hold(IGlyphShapes shapes, i64 glyph, f32 wider = 0.0) {
+		if (self.owner == shapes.number && self.glyph == glyph && self.widened == wider) {
 			return;
 		}
 		self.outline.clear();
 		self.glyph = -1;
 		shapes.outlineOf(glyph, self);
+		if (wider > 0.0) {
+			self.outline.widen(wider);
+		}
+		self.widened = wider;
 		self.owner = shapes.number;
 		self.glyph = glyph;
 	}

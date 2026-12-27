@@ -60,6 +60,47 @@ i64 wholeIn(string text) {
 	}
 }
 
+/// How many pixels the widest row and the highest column of `letter` cover, in a text of 26 pixels whose strokes are `wider`.
+(f64, f64) coveredBy(FontFace face, i64 letter, f64 wider) {
+	GlyphSpace space = GlyphSpace();
+	i64 glyph = face.glyphOf(letter);
+	GlyphBounds bounds = GlyphPicture.boundsOf(face, glyph, 26.0, 0.3, space, wider);
+	MemoryRange<u8> picture = MemoryRange.allocate<u8>(bounds.width * bounds.height);
+	GlyphPicture.draw(face, glyph, 26.0, 0.3, space, picture, bounds.width, wider);
+	f64 widest = 0.0;
+	f64 highest = 0.0;
+	for (i64 row = 0; row < bounds.height; row += 1) {
+		f64 sum = 0.0;
+		for (i64 column = 0; column < bounds.width; column += 1) {
+			sum += f64(picture[row * bounds.width + column]) / 255.0;
+		}
+		widest = Math.max(widest, sum);
+	}
+	for (i64 column = 0; column < bounds.width; column += 1) {
+		f64 sum = 0.0;
+		for (i64 row = 0; row < bounds.height; row += 1) {
+			sum += f64(picture[row * bounds.width + column]) / 255.0;
+		}
+		highest = Math.max(highest, sum);
+	}
+	return (widest, highest);
+}
+
+/// An upright bar gets wider by that, a dash higher, and the rows of an O cover more on both of its sides, inside too.
+@test void aLetterCanBeWiderThanInItsFont() {
+	for name in ["Inter/Inter.ttf", "Figtree/Figtree.ttf"] {
+		FontFace face = faceOf(name, "400", "0");
+		for wider in [f64(0.3), 0.6] {
+			var (bar, _) = coveredBy(face, '|', 0.0);
+			var (widerBar, _) = coveredBy(face, '|', wider);
+			Expect.near(widerBar - bar, wider, 0.02);
+			var (_, dash) = coveredBy(face, '-', 0.0);
+			var (_, higherDash) = coveredBy(face, '-', wider);
+			Expect.near(higherDash - dash, wider, 0.02);
+		}
+	}
+}
+
 /// Every byte of the tables of a font's start changed and its end cut: what comes of it is a font or a `FormatError`, and soon.
 @test void aDamagedFileIsNeverMoreThanAnError() {
 	MemoryRange<u8> whole = File.readBytes("../../../stdlib/Fonts/Figtree/Figtree.ttf");

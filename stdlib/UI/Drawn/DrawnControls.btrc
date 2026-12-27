@@ -873,8 +873,8 @@ class DrawnControls {
 		// The words of a button stay in its middle while it gives way to the one beside it.
 		bool isButton = letters != null && drawn.partCount > 0 && self.parts.asked[drawn.firstPart].piece == Piece.Button;
 		f64 lead = isButton ? (self.parts.places.seenAt(drawn.firstPart).width - drawn.place.width) / 2.0 : 0.0;
-		if (letters != null && letters.isOutdated(self.rows, seen.corner.x, seen.corner.y, lead)) {
-			drawn.letterCount = letters.write(self.rows, drawn.firstInstance + drawn.boxCount, drawn.firstPart, seen.corner.x, seen.corner.y, lead);
+		if (letters != null && letters.isOutdated(self.rows, drawn.firstPart, seen.corner.x, seen.corner.y, lead, self.parts.widerOf)) {
+			drawn.letterCount = letters.write(self.rows, drawn.firstInstance + drawn.boxCount, drawn.firstPart, seen.corner.x, seen.corner.y, lead, self.parts.widerOf);
 			self.nodes[slot] = drawn;
 		}
 	}
