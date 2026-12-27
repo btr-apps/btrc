@@ -68,6 +68,8 @@ class UIKitWindow {
 	private bool isLeft = false;
 	/// Whether the app has asked the system to take the scene away.
 	private bool isClosing = false;
+	/// Whether the window closes as soon as it's in front of the others.
+	private bool closesInFront = false;
 	/// What an iPad calls if it keeps a window that should close.
 	private UIKitSceneRefused? refused = null;
 	/// Where the keyboard ends up on the display, or null before the first one.
@@ -99,6 +101,9 @@ class UIKitWindow {
 			if (events != null) {
 				quietly(events.looksChanged);
 			}
+			quietly(() => {
+				@weak(self)?.closeInFront();
+			});
 		}, () => true, (presses, event) => {
 			@weak(self)?.press(presses, event);
 		}, (row) => {
@@ -279,20 +284,35 @@ class UIKitWindow {
 		UIView_setTintColor(self.win, accent != null ? uiColorOf(accent) : null);
 	}
 
-	/// Asks an iPad to take the window away. An iPhone has one window for an app, and keeps it.
+	/// Asks an iPad to take the window away. iPadOS leaves one that isn't in front as it is and says nothing, so that one comes to the front
+	/// first. An iPhone has one window for an app, and keeps it.
 	void askToClose() {
 		UIApplication app = UIApplication_sharedApplication();
 		UIWindowScene? scene = self.scene;
-		if (scene != null && UIApplication_supportsMultipleScenes(app)) {
-			UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {
-				UIKitWindow? live = @weak(self);
-				if (live != null) {
-					live.isClosing = false;
-				}
-			});
-			self.refused = refused;
-			self.isClosing = true;
-			UIApplication_requestSceneSessionDestruction_options_errorHandler(app, UIScene_session(scene), null, refused);
+		if (scene == null || !UIApplication_supportsMultipleScenes(app)) {
+			return;
+		}
+		UIKitSceneRefused refused = self.refused || UIKitSceneRefused((_error) => {
+			UIKitWindow? live = @weak(self);
+			if (live != null) {
+				live.isClosing = false;
+				live.closesInFront = false;
+			}
+		});
+		self.refused = refused;
+		self.closesInFront = !self.isActive;
+		if (self.closesInFront) {
+			UIApplication_requestSceneSessionActivation_userActivity_options_errorHandler(app, UIScene_session(scene), null, null, refused);
+			return;
+		}
+		self.isClosing = true;
+		UIApplication_requestSceneSessionDestruction_options_errorHandler(app, UIScene_session(scene), null, refused);
+	}
+
+	/// Goes on with closing the window once it has come to the front.
+	private void closeInFront() {
+		if (self.closesInFront && self.isActive) {
+			self.askToClose();
 		}
 	}
 

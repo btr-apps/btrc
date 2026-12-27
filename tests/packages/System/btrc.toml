@@ -1,7 +1,7 @@
 # Tests of the system, of processes, files and devices. Many were moved from Python by move.py.
 [package]
 name = "SystemTests"
-stdlib = ["Library.Commands", "Library.Core", "Library.Crypto", "Library.Hardware", "Library.Image", "Library.Interop.Posix", "Library.Interop.Windows", "Library.Scripting", "Library.System", "Library.Testing"]
+stdlib = ["Library.Commands", "Library.Core", "Library.Crypto", "Library.Hardware", "Library.Image", "Library.Interop.Posix", "Library.Interop.Windows", "Library.Scripting", "Library.System", "Library.System.Services", "Library.Testing"]
 
 # The tool that the tests of processes start is this program, where the system has POSIX.
 [platform]

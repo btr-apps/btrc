@@ -251,3 +251,24 @@ public class GamepadFocus {
 		return false;
 	}
 }
+
+/// Ends a local mode (such as list selection mode, rubber-band drag, or open row swipe tray) on Back or Escape.
+bool cancelLocalMode(ControlHost host) {
+	Handle<View> node = host.focusedHandle;
+	while (host.tree.isValid(node)) {
+		@ui Function<bool()>? back = host.handlers[node].back;
+		if (back != null && back()) {
+			return true;
+		}
+		node = host.tree.parentOf(node);
+	}
+	i64 count = host.layout.frame.visibleNodeCount;
+	for (i64 i = 0; i < count; i += 1) {
+		Handle<View> each = host.tree.handleAtSlot(host.layout.frame.topoSlotAt(i));
+		@ui Function<bool()>? back = host.handlers[each].back;
+		if (back != null && back()) {
+			return true;
+		}
+	}
+	return false;
+}

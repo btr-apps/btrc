@@ -81,8 +81,9 @@ string partsOf(string path) {
 	Room room = Room();
 	room.write("a/b/file", "outside");
 	for given in ["a/b/.", "a/b/..", "a/b/../"] {
+		string target = room.at(given);
 		Expect.equal(errorOf(() => {
-			Directory.removeAll(room.at(given));
+			Directory.removeAll(target);
 		}), "InvalidPath", given);
 		Expect.equal(room.read("a/b/file"), "outside", given);
 	}
@@ -109,8 +110,9 @@ string partsOf(string path) {
 	File.setPermissions(room.at("d/closed"), 0); // empty, so nobody has to look into it
 	File.setPermissions(room.at("d/locked"), 0o500);
 	if (!isRoot()) {
+		string dir = room.at("d");
 		Expect.equal(errorOf(() => {
-			Directory.removeAll(room.at("d"));
+			Directory.removeAll(dir);
 		}), "PermissionDenied");
 		Expect.isTrue(room.has("d/locked/file"));
 		File.setPermissions(room.at("d/locked"), 0o700);
@@ -164,8 +166,9 @@ string partsOf(string path) {
 		File.copy(folder, old);
 	}), "IsDirectory");
 	Expect.equal(room.read("old"), "important");
+	string missing = room.at("missing");
 	Expect.equal(errorOf(() => {
-		File.copy(room.at("missing"), old);
+		File.copy(missing, old);
 	}), "NotFound");
 	Expect.equal(room.read("old"), "important");
 	Expect.equalItems(room.names(), ["folder", "old"]);
@@ -270,11 +273,13 @@ string partsOf(string path) {
 		File.atomicWriteText(folder, "text");
 	}), "IsDirectory");
 	Expect.equalItems(room.names(), ["folder"]);
+	string missingFile = room.at("missing/file");
 	Expect.equal(errorOf(() => {
-		File.atomicWriteText(room.at("missing/file"), "text");
+		File.atomicWriteText(missingFile, "text");
 	}), "NotFound");
+	string newDir = room.at("new/");
 	Expect.equal(errorOf(() => {
-		File.atomicWriteText(room.at("new/"), "text");
+		File.atomicWriteText(newDir, "text");
 	}), "IsDirectory");
 	Expect.equalItems(room.names(), ["folder"]);
 }
@@ -356,10 +361,11 @@ string staticPartOf(string path, string text) {
 			}
 		}
 	}
-	makePipe(room.at("pipe"));
+	string pipe = room.at("pipe");
+	makePipe(pipe);
 	string sent = "0123456789".repeat(20000);
-	VoidTask writer = spawn(() => writeInto(room.at("pipe"), sent));
-	Expect.isTrue(string.fromBytes(File.readBytes(room.at("pipe"))) == sent);
+	VoidTask writer = spawn(() => writeInto(pipe, sent));
+	Expect.isTrue(string.fromBytes(File.readBytes(pipe)) == sent);
 	writer.join();
 }
 
@@ -589,7 +595,8 @@ string identityOf(string path) {
 	i64 slack = 1073741824;
 	Expect.greaterOrEqual(told, Math.min(before, after) - slack);
 	Expect.lessOrEqual(told, Math.max(before, after) + slack);
+	string missing = room.at("missing");
 	Expect.equal(errorOf(() => {
-		Directory.freeBytes(room.at("missing"));
+		Directory.freeBytes(missing);
 	}), "NotFound");
 }

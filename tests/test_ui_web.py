@@ -687,6 +687,27 @@ class UIWebTest(WindowTest):
         browser.key("Enter", number=13, text="\r")
         self.says(browser, "said: copied")
         self.shows(browser, "document.querySelectorAll('.menu').length", 0)
+        # A press that ends on another row chooses that one, and so does the press that has opened the menu.
+        browser.click(x, y, button="right")
+        browser.wait_for("document.querySelectorAll('.menu button').length === 4")
+        first, second, _, last = browser.ask("[...document.querySelectorAll('.menu button')].map((each) => { const place = each.getBoundingClientRect(); "
+                                             "return [place.x + place.width / 2, place.y + place.height / 2]; })")
+        browser.drag(*second, *first)
+        self.says(browser, "said: hello")
+        self.shows(browser, "document.querySelectorAll('.menu').length", 0)
+        browser.drag(x, y, *last, button="right")
+        self.says(browser, "said: wiped")
+        self.shows(browser, "document.querySelectorAll('.menu').length", 0)
+
+        # A text that does nothing with a press can be selected, until the next press elsewhere. One with a menu can't.
+        left, middle = browser.ask("(() => { const place = document.querySelector('#n0 label').getBoundingClientRect(); return [place.x + 2, place.y + place.height / 2]; })()")
+        browser.drag(left, middle, left + 60, middle)
+        self.assertIn(browser.ask("getSelection().toString()") or "nothing", self.text())
+        self.assertNotEqual(browser.ask("document.activeElement.localName"), "input")
+        browser.click(x + 700, y)
+        self.shows(browser, "getSelection().toString()", "")
+        browser.drag(x, y, x + 60, y)
+        self.assertEqual(browser.ask("getSelection().toString()"), "")
 
         file = self.folder / "Small.txt"
         file.write_bytes(b"small")

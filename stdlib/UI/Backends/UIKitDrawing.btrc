@@ -93,6 +93,7 @@ class CanvasDrawing {
 	private const SystemFonts fonts;
 	const KeptInOrder<CanvasLine> lines = KeptInOrder<CanvasLine>();
 	private const KeptInOrder<CanvasPicture> pictures = KeptInOrder<CanvasPicture>();
+	private const Vector<Point> flatPoints = [];
 
 	CanvasDrawing(CALayer layer, InkColors inks, SystemFonts fonts) {
 		self.layer = layer;
@@ -113,34 +114,104 @@ class CanvasDrawing {
 	}
 
 	private void drawShapes(CGContext context, Canvas canvas) {
-		for shape in canvas.shapes {
-			Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
-			if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+		i64 stateDepth = 0;
+		try {
+			for shape in canvas.shapes {
+				if (shape.kind == ShapeKind.Clip) {
+					if (shape.content != 0) {
+						Rect cut = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+						CGContextSaveGState(context);
+						stateDepth += 1;
+						CGContextClipToRect(context, CGRect(CGPoint(cut.x, cut.y), CGSize(Math.max(0.0, cut.width), Math.max(0.0, cut.height))));
+					} else if (stateDepth > 0) {
+						CGContextRestoreGState(context);
+						stateDepth -= 1;
+					}
+					continue;
+				}
+				if (shape.kind == ShapeKind.Transform) {
+					if (shape.content != 0) {
+						CGContextSaveGState(context);
+						stateDepth += 1;
+						CGContextTranslateCTM(context, shape.from.x, shape.from.y);
+					} else if (stateDepth > 0) {
+						CGContextRestoreGState(context);
+						stateDepth -= 1;
+					}
+					continue;
+				}
+				Rect area = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
+				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
+					continue;
+				}
+				CGColor? ink = cgColorOf(shape.colorWith((i) => self.inks.colorOf(i)));
+				CGContextSetFillColorWithColor(context, ink);
+				switch (shape.kind) {
+					case ShapeKind.Box:
+						self.addBox(context, area, shape.radius);
+						CGContextFillPath(context);
+					case ShapeKind.Outline:
+						self.outline(context, area, shape.radius, shape.width, ink);
+					case ShapeKind.Line:
+						if (shape.width > 0.0) {
+							CGContextSetStrokeColorWithColor(context, ink);
+							CGContextSetLineWidth(context, shape.width);
+							CGContextMoveToPoint(context, shape.from.x, shape.from.y);
+							CGContextAddLineToPoint(context, shape.to.x, shape.to.y);
+							CGContextStrokePath(context);
+						}
+					case ShapeKind.Text:
+						self.text(context, canvas.texts[shape.content], shape.font, area);
+					case ShapeKind.Picture:
+						self.picture(context, canvas.pictures[shape.content], area);
+					case ShapeKind.Wave:
+						self.wave(context, canvas.waves[shape.content], area);
+					case ShapeKind.Path:
+						if (shape.content >= 0 && shape.content < canvas.paths.length) {
+							self.drawPath(context, canvas, canvas.paths[shape.content], shape.width, ink);
+						}
+					case ShapeKind.Clip, ShapeKind.Transform:
+						break;
+				}
+			}
+		} finally {
+			while (stateDepth > 0) {
+				CGContextRestoreGState(context);
+				stateDepth -= 1;
+			}
+		}
+	}
+
+	private void drawPath(CGContext context, Canvas canvas, PathSpan span, f64 width, CGColor? ink) {
+		flattenPathContours(canvas, span, self.flatPoints);
+		if (self.flatPoints.length < 2) {
+			return;
+		}
+		bool open = false;
+		for pt in self.flatPoints {
+			if (!Math.isFinite(pt.x) || !Math.isFinite(pt.y)) {
+				if (open && span.filled) {
+					CGContextClosePath(context);
+				}
+				open = false;
 				continue;
 			}
-			CGColor? ink = self.inks.of(shape.ink);
-			CGContextSetFillColorWithColor(context, ink);
-			switch (shape.kind) {
-				case ShapeKind.Box:
-					self.addBox(context, area, shape.radius);
-					CGContextFillPath(context);
-				case ShapeKind.Outline:
-					self.outline(context, area, shape.radius, shape.width, ink);
-				case ShapeKind.Line:
-					if (shape.width > 0.0) {
-						CGContextSetStrokeColorWithColor(context, ink);
-						CGContextSetLineWidth(context, shape.width);
-						CGContextMoveToPoint(context, shape.from.x, shape.from.y);
-						CGContextAddLineToPoint(context, shape.to.x, shape.to.y);
-						CGContextStrokePath(context);
-					}
-				case ShapeKind.Text:
-					self.text(context, canvas.texts[shape.content], shape.font, area);
-				case ShapeKind.Picture:
-					self.picture(context, canvas.pictures[shape.content], area);
-				case ShapeKind.Wave:
-					self.wave(context, canvas.waves[shape.content], area);
+			if (!open) {
+				CGContextMoveToPoint(context, pt.x, pt.y);
+				open = true;
+			} else {
+				CGContextAddLineToPoint(context, pt.x, pt.y);
 			}
+		}
+		if (span.filled) {
+			if (open) {
+				CGContextClosePath(context);
+			}
+			CGContextFillPath(context);
+		} else if (width > 0.0) {
+			CGContextSetStrokeColorWithColor(context, ink);
+			CGContextSetLineWidth(context, width);
+			CGContextStrokePath(context);
 		}
 	}
 

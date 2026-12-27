@@ -65,6 +65,19 @@ public class PictureTexture {
 		return self.taken + count <= self.layers;
 	}
 
+	/// Ensures `count` free layers exist, growing up to `MOST_LAYERS` when possible.
+	public bool ensureLayers(i64 count) {
+		if (self.hasLayers(count)) {
+			return true;
+		}
+		i64 need = self.taken + count - self.layers;
+		if (need > self.free) {
+			return false;
+		}
+		self.grow(need);
+		return true;
+	}
+
 	/// The first of `count` layers beside each other that nobody else gets.
 	public i64 takeLayers(i64 count) {
 		if (count < 1 || self.taken + count > self.layers) {

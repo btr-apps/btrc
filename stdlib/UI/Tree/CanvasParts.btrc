@@ -1,0 +1,56 @@
+//! CanvasParts: hit-testing and screen-space bounds for named `CanvasPart` sub-regions, plus level-meter thresholds.
+
+import Library.Core.Collections.Handle;
+import Library.Geometry.{Point, Rect};
+import Library.UI.ControlCatalog;
+import Library.UI.Tree.{ControlHost, ViewTree};
+import Library.UI.View.{Canvas, View};
+
+/// Default warning and critical thresholds for `ControlKind.LevelIndicator`.
+public const f64 DEFAULT_LEVEL_WARNING = 0.8;
+public const f64 DEFAULT_LEVEL_CRITICAL = 0.95;
+
+/// The topmost `CanvasPart` of `node` under window-space point `at`, or null.
+public CanvasPart? canvasPartAt(ControlHost host, Handle<View> node, Point at) {
+	if (!host.tree.isValid(node) || host.tree.kindOf(node) != ControlKind.Canvas) {
+		return null;
+	}
+	Canvas? drawing = host.tree.drawingOf(node);
+	Rect? frame = drawing != null ? host.layout.frame.rectOf(host.tree, node) : null;
+	if (drawing == null || frame == null || drawing.parts.isEmpty) {
+		return null;
+	}
+	return drawing.partAt(Point(at.x - frame.x, at.y - frame.y));
+}
+
+/// Window-space rectangle of the named `CanvasPart` `id` inside `node`, or null if not found.
+public Rect? canvasPartRect(ControlHost host, Handle<View> node, string id) {
+	if (!host.tree.isValid(node) || host.tree.kindOf(node) != ControlKind.Canvas) {
+		return null;
+	}
+	Canvas? drawing = host.tree.drawingOf(node);
+	CanvasPart? part = drawing?.partById(id);
+	Rect? frame = part != null ? host.layout.frame.rectOf(host.tree, node) : null;
+	if (part == null || frame == null) {
+		return null;
+	}
+	return Rect(frame.x + part.bounds.x, frame.y + part.bounds.y, part.bounds.width, part.bounds.height);
+}
+
+/// Warning and critical thresholds `(warns, critical)` for a `LevelIndicator` node.
+public (f64, f64) levelMarksOf(ViewTree tree, Handle<View> node) {
+	i64? slot = tree.slotOf(node);
+	if (slot == null) {
+		return (DEFAULT_LEVEL_WARNING, DEFAULT_LEVEL_CRITICAL);
+	}
+	return tree.storage.levelMarks[slot] || (DEFAULT_LEVEL_WARNING, DEFAULT_LEVEL_CRITICAL);
+}
+
+/// Sets custom `(warns, critical)` thresholds on a `LevelIndicator` node.
+void setLevelMarks(ViewTree tree, Handle<View> node, f64 warns, f64 critical) {
+	i64 s = tree.requireSlot(node);
+	f64 w = Math.clamp(warns, 0.0, 1.0);
+	f64 c = Math.clamp(Math.max(w, critical), 0.0, 1.0);
+	tree.storage.levelMarks[s] = (w, c);
+	tree.markDirtySlot(s, PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_PROGRESS);
+}

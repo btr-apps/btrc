@@ -1,0 +1,7 @@
+# The look window with AppKit's controls.
+[package]
+name = "AppKitLook"
+stdlib = ["Library.Core", "Library.Commands", "Library.Geometry", "Library.Image", "Library.System", "Library.UI"]
+
+[dependencies]
+UILook = { path = "../ui_look" }

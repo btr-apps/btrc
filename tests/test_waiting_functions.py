@@ -50,6 +50,7 @@ DOES_NOT_WAIT = """
     CertCloseStore CertCreateCertificateContext CertAddEncodedCertificateToStore CertFreeCertificateContext CertFreeCertificateChain
     CertVerifyCertificateChainPolicy
     RoInitialize RoUninitialize RoGetActivationFactory TryCreatePackageDependency AddPackageDependency CoTaskMemAlloc
+    CoInitializeEx CoUninitialize ILFree SetThreadExecutionState
     WindowsCreateString WindowsDuplicateString WindowsDeleteString WindowsGetStringLen WindowsGetStringRawBuffer
     IActivationFactory_ActivateInstance IInspectable_GetRuntimeClassName IInspectable_QueryInterface IWinRT_ChangeHandler_Invoke
     IWinRT_Object_QueryInterface WinRT_Iterable_QueryInterface WinRT_Iterator_QueryInterface WinRT_ObservableVector_QueryInterface
@@ -94,7 +95,7 @@ SOUNDS_ONLY = """
     NSApplication.sendEvent: NSSearchField.setSendsSearchStringImmediately: NSWindow.setAcceptsMouseMovedEvents: NSGraphicsContext.flushGraphics CGContextFlush pw_stream_connect NSAutoreleasePool.drain
     IDXGISwapChain3_GetFrameLatencyWaitableObject HTMLDialogElement.open HTMLDialogElement.showModal HTMLInputElement.setAccept
     GdiFlush IFileOpenDialog_GetResults ShutdownBlockReasonCreate ShutdownBlockReasonDestroy
-    UIApplication.openSessions UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
+    UIApplication.openSessions UIApplication.setIdleTimerDisabled: UIDocumentPickerViewController.initForOpeningContentTypes:asCopy: UIGestureRecognizer.setDelaysTouchesEnded:
     UISceneWillConnectNotification UISceneDidDisconnectNotification UIView.setAccessibilityElementsBlock: UIView.setAccessibilityValueBlock:
     UIView.setAccessibilityViewIsModal:
     UIViewController.presentViewController:animated:completion: UIViewController.presentedViewController UIViewController.presentationController
@@ -106,7 +107,7 @@ SOUNDS_ONLY = """
     android/os/Handler.sendEmptyMessage android/os/Handler.sendEmptyMessageDelayed android/view/View.sendAccessibilityEvent
     android/view/ViewGroup.setTouchscreenBlocksFocus android/graphics/Paint$Join.valueOf android/graphics/Paint.setStrokeJoin
     android/content/res/TypedArray.getDrawable android/widget/Switch.setThumbDrawable android/widget/Switch.setTrackDrawable
-    android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
+    android/widget/ProgressBar.setProgressDrawable android/widget/TextView.getTextCursorDrawable android/widget/ImageView.setImageDrawable
     android/media/midi/MidiSender.connect android/media/midi/MidiSender.disconnect
     Microsoft.UI.Xaml.Controls.ComboBox.IsDropDownOpen IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_get_IsDropDownOpen
     IWinRT_Microsoft_UI_Xaml_Controls_IComboBox_put_IsDropDownOpen IWinRT_Inside_Microsoft_UI_Xaml_IUIElementOverrides_OnDisconnectVisualChildren

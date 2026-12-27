@@ -1,0 +1,120 @@
+//! Gap 9 audit tests: UI.stage reactive/running GPU surface and UI.video player integration.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Reactive.State;
+import Library.Geometry.Rect;
+import Library.Image.{Color, Image};
+import Library.Testing.Expect;
+import Library.UI.{ControlCatalog, FrameBuffer, Inspection, ThemeCatalog};
+import Library.UI.Tree.{AccessibilityTree, Session};
+import Library.UI.View.{Stage, UI, View};
+
+@test void stageRedrawsOnStateSizeScaleAndRunning() {
+	State<i64> tint = State(1);
+	State<bool> isRunning = State(false);
+	i64 drawCount = 0;
+	Size lastSize = Size();
+	f64 lastScale = 0.0;
+	i64 lastSeenAt = -1;
+	Image frameImg = Image.allocate(40, 40);
+	Color overlayBg = Color(20, 220, 80, 255);
+	UISession session = UISession.headless(80, 60, 120.0);
+	try {
+		View stage = UI.stage((frame) => {
+			drawCount += 1;
+			lastSize = frame.size;
+			lastScale = frame.scale;
+			lastSeenAt = frame.seenAt;
+			Color fill = tint.value == 1 ? Color(220, 30, 30, 255) : Color(30, 80, 220, 255);
+			frameImg.fillRect(0, 0, frameImg.width, frameImg.height, fill);
+			frame.present(frameImg);
+		}, running = isRunning.value).grow();
+		View badge = UI.column([]).size(20.0, 20.0).ownBackground(overlayBg);
+		View overlay = UI.column([UI.row([badge, UI.spacer()], gap = 0.0), UI.spacer()], gap = 0.0);
+		UI.window("Stage", 80.0, 60.0).body(UI.layers([stage, overlay]).grow()).mount(session.host);
+		session.sync();
+		Expect.isTrue(drawCount >= 1);
+		Expect.equal(lastSize, Size(80.0, 60.0));
+		Expect.near(lastScale, 1.0);
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		// Stage red pixel outside overlay, green overlay composited on top.
+		Expect.equal(fb.surface.colorAt(50, 40), Color(220, 30, 30, 255));
+		Expect.equal(fb.surface.colorAt(5, 5), overlayBg);
+		// Resting when running == false: advancing frames does not invoke draw again.
+		i64 atRest = drawCount;
+		session.showFrame(10000000);
+		session.showFrame(20000000);
+		Expect.equal(drawCount, atRest, "stage should not redraw on display ticks while running is false");
+		// State change triggers redraw and updates pixels.
+		tint.value = 2;
+		session.sync();
+		Expect.equal(drawCount, atRest + 1);
+		session.captureFrame(fb);
+		Expect.equal(fb.surface.colorAt(50, 40), Color(30, 80, 220, 255));
+		// Backing scale change triggers redraw.
+		i64 beforeScale = drawCount;
+		session.dispatchEvent(UISyntheticEvent.SetScale(2.0));
+		session.sync();
+		Expect.isTrue(drawCount > beforeScale);
+		Expect.near(lastScale, 2.0);
+		// Running == true redraws on every showFrame with updated seenAt.
+		isRunning.value = true;
+		session.sync();
+		i64 beforeTicks = drawCount;
+		session.showFrame(30000000);
+		Expect.equal(drawCount, beforeTicks + 1);
+		Expect.equal(lastSeenAt, 30000000);
+		session.showFrame(40000000);
+		Expect.equal(drawCount, beforeTicks + 2);
+		Expect.equal(lastSeenAt, 40000000);
+		// Turning running off rests again.
+		isRunning.value = false;
+		session.sync();
+		i64 afterStop = drawCount;
+		session.showFrame(50000000);
+		Expect.equal(drawCount, afterStop);
+	} finally {
+		session.close();
+	}
+}
+
+@test void videoBindsPlayerStateFramesAndAccessibility() {
+	VideoPlayer player = VideoPlayer("https://example.com/clip.mp4", duration = 120.0);
+	Image img = Image.allocate(32, 32);
+	Color purple = Color(160, 40, 220, 255);
+	img.fillRect(0, 0, 32, 32, purple);
+	UISession session = UISession.headless(80, 60, 120.0);
+	try {
+		UI.window("Video", 80.0, 60.0).body(UI.video(player).describe("Demo video").grow()).mount(session.host);
+		session.sync();
+		Handle<View> videoNode = session.tree.firstChildOf(session.host.root);
+		Expect.equal(session.tree.kindOf(videoNode), ControlKind.Video);
+		Expect.equal(session.tree.textOf(videoNode), "https://example.com/clip.mp4");
+		Expect.isFalse(session.tree.isChecked(videoNode));
+		player.play();
+		player.seek(30.0);
+		player.subtitle.value = "Opening scene";
+		player.pictureInPicture.value = true;
+		player.present(img);
+		session.sync();
+		Expect.isTrue(session.tree.isChecked(videoNode));
+		Expect.near(session.tree.progressOf(videoNode), 0.25);
+		Expect.isTrue(player.pictureInPicture.value);
+		player.seek(999.0);
+		Expect.near(player.position.value, 120.0);
+		player.toggle();
+		session.sync();
+		Expect.isFalse(session.tree.isChecked(videoNode));
+		FrameBuffer fb = FrameBuffer();
+		session.captureFrame(fb);
+		Expect.equal(fb.surface.colorAt(40, 30), purple);
+		AccessibilityTree a11y = AccessibilityTree(session);
+		AccessiblePart part = AccessiblePart(videoNode);
+		Expect.equal(a11y.roleOf(part), AccessibleRole.Video);
+		Expect.equal(a11y.nameOf(part), "Demo video");
+		Expect.equal(a11y.valueOf(part), "Opening scene");
+	} finally {
+		session.close();
+	}
+}

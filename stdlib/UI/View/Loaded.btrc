@@ -94,7 +94,7 @@ class LoadedController<T> {
 		if (running) {
 			if (!self.wasRunning) {
 				self.wasRunning = true;
-				self.startedAt = host.nowNanos;
+				self.startedAt = host.clock.nowNanos;
 			}
 			if (!self.hasLoaded) {
 				if (self.graceNanos <= 0 || self.phase.peek() == LoadedPhase.Waiting) {
@@ -102,14 +102,14 @@ class LoadedController<T> {
 					return;
 				}
 				if (self.startedAt < 0) {
-					self.startedAt = host.nowNanos;
+					self.startedAt = host.clock.nowNanos;
 				}
-				if (host.nowNanos - self.startedAt >= self.graceNanos) {
+				if (host.clock.nowNanos - self.startedAt >= self.graceNanos) {
 					self.phase.value = LoadedPhase.Waiting;
 					return;
 				}
-				// Subscribe to frameTimeNanos only while still inside the grace window so the window rests once Waiting begins.
-				i64 _tick = host.frameTimeNanos.value;
+				// Subscribe to frame clock only while still inside the grace window so the window rests once Waiting begins.
+				i64 _tick = host.clock.time.value;
 				self.phase.value = LoadedPhase.Grace;
 				return;
 			}

@@ -11,7 +11,7 @@
 @flags("-Wl,-install_name,@rpath/{file}", stage = link, profile = shared)
 @flags("lib{name}.dylib", stage = name, profile = shared, replace)
 @flags("-framework", "{name}", stage = framework)
-@flags("-Wl,-rpath,@executable_path", stage = beside)
+@flags("-Wl,-rpath,@executable_path", stage = rpath)
 @flags("@rpath/{name}", "cffaedfe", "cafebabe", stage = library)
 // What clang's questions about the target get from another compiler.
 @predefined("__is_target_os(os)=__is_target_os_##os", "__is_target_os_ios", "__is_target_vendor(name)=__is_target_vendor_##name",

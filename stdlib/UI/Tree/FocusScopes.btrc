@@ -7,17 +7,23 @@ import Library.UI.Input.Keymap;
 import Library.UI.Layout.LayoutFrame;
 import Library.UI.Tree.{ControlHost, DirectionalFocus, NodeStorage, ViewportScroll};
 import Library.UI.Tree.ViewTree;
-import Library.UI.View.View;
+import Library.UI.View.{Canvas, View};
 
-/// A dialog or a popover that is open, and the node that had the focus before it opened.
+/// A dialog or a popover that is open, the node that had the focus before it opened, and what a person has clicked to open it, or none.
 struct FocusScope {
 	const Handle<View> layer;
 	const Handle<View> before;
+	const Handle<View> opener;
 }
 
 /// Whether a node of this `kind` lies over the rest of the window: a dialog or a popover.
 @inline @realtime bool isLayer(ControlKind kind) {
 	return kind == ControlKind.Dialog || kind == ControlKind.Popover;
+}
+
+/// Whether a control of this `kind` is on or off, and a click turns it.
+@inline @realtime bool turnsAlone(ControlKind kind) {
+	return kind == ControlKind.Switch || kind == ControlKind.Disclosure;
 }
 
 /// The focus of one window. While a dialog is open, only what is in it takes input, so Tab stays in it. When a dialog or a
@@ -38,6 +44,12 @@ class FocusScopes {
 	/// All dialogs and popovers of the window, and those of them that are open, in the order in which they opened.
 	private Vector<Handle<View>> layers = [];
 	private Vector<FocusScope> open = [];
+	/// What a person has clicked or turned since the last key and the last press. What opens now has been opened with that.
+	private Handle<View> clicked = Handle();
+	/// What had opened the popover that this press has closed.
+	Handle<View> closer = Handle();
+	/// The switch or the button of a branch that is pressed beside a popover. It turns first, since it may show whether the popover is open.
+	private Handle<View> turning = Handle();
 
 	/// Remembers a new dialog or popover.
 	void add(Handle<View> layer) {
@@ -84,14 +96,14 @@ class FocusScopes {
 			isChanged = true;
 			if (i < self.open.length && !host.isShown(self.open[i].before)) {
 				// The one that opened from it is still open, and goes back to where this one would.
-				self.open[i] = FocusScope(self.open[i].layer, closed.before);
+				self.open[i] = FocusScope(self.open[i].layer, closed.before, self.open[i].opener);
 			} else {
 				back = closed.before;
 			}
 		}
 		for layer in self.layers {
 			if (host.isShown(layer) && !self.isOpen(layer)) {
-				self.open.push(FocusScope(layer, host.isShown(self.focused) ? self.focused : back));
+				self.open.push(FocusScope(layer, host.isShown(self.focused) ? self.focused : back, self.clicked));
 				isChanged = true;
 			}
 		}
@@ -149,8 +161,10 @@ class FocusScopes {
 		if (kind == ControlKind.Viewport) {
 			return host.handlers[node].key != null || canScroll(host, node) && self.firstIn(host, node).isNone;
 		}
-		if (kind == ControlKind.Canvas) {
-			return host.handlers[node].key != null || self.reachesAll && host.handlers[node].click != null;
+		if (kind == ControlKind.Canvas || kind == ControlKind.Stage || kind == ControlKind.Video) {
+			Canvas? drawing = kind == ControlKind.Canvas ? host.tree.drawingOf(node) : null;
+			bool hasParts = drawing != null && !drawing.parts.isEmpty;
+			return host.handlers[node].key != null || self.reachesAll && (host.handlers[node].click != null || hasParts);
 		}
 		if (kind == ControlKind.Disclosure && FocusScopes.isOpenedWithKeys(host, node)) {
 			return false;
@@ -289,6 +303,73 @@ class FocusScopes {
 		bool canLeave = host.handlers[layer].dismiss != null;
 		host.dismiss(layer);
 		return canLeave;
+	}
+
+	/// Says that a key or a press comes, so what opens from now on hasn't been opened with the click before it.
+	void beginInput() {
+		self.clicked = Handle();
+		self.closer = Handle();
+		self.turning = Handle();
+	}
+
+	/// Notes that `node` is clicked or turned now, and returns whether its handler runs. It doesn't after a press that has closed the popover
+	/// which `node` had opened, or the popover would open again.
+	bool click(Handle<View> node) {
+		bool isDone = node == self.closer;
+		self.closer = Handle();
+		self.clicked = isDone ? Handle() : node;
+		return !isDone;
+	}
+
+	/// Leaves the popovers in front that `pressed` isn't in, which is what a person presses, or none beside everything. A switch turns before that.
+	/// Returns whether it has left one.
+	bool closeBeside(ControlHost host, Handle<View> pressed) {
+		Handle<View> taker = host.pressedBy(pressed);
+		self.clicked = Handle();
+		self.closer = taker == self.closer ? taker : Handle(); // a backend may tell of a press more than once
+		self.turning = !taker.isNone && turnsAlone(host.tree.kindOf(taker)) ? taker : Handle();
+		if (self.isSystemAsking || !self.turning.isNone) {
+			return false; // the system's question lies over everything, as a dialog does
+		}
+		self.follow(host);
+		return self.leaveBeside(host, pressed, taker);
+	}
+
+	/// Hears that `node` has turned, and leaves the popovers that it's beside if a press has turned it. What has opened with that stays.
+	void turned(ControlHost host, Handle<View> node) {
+		bool isPressed = node == self.turning;
+		self.turning = Handle();
+		if (isPressed && host.tree.isValid(node)) {
+			self.leaveBeside(host, node, node);
+		}
+	}
+
+	/// A text that is being changed in a popover keeps the change. A dialog stays, and a sheet is the system's to close.
+	private bool leaveBeside(ControlHost host, Handle<View> pressed, Handle<View> taker) {
+		bool hasLeft = false;
+		for (i64 i = self.open.length - 1; i >= 0 && i < self.open.length; i -= 1) {
+			FocusScope scope = self.open[i];
+			if (!host.isShown(scope.layer)) {
+				continue; // the end of a text's change has taken it away
+			}
+			bool isDialog = host.tree.kindOf(scope.layer) == ControlKind.Dialog;
+			if (isDialog || host.tree.isSheet(scope.layer) || host.handlers[scope.layer].dismiss == null || FocusScopes.isIn(host.tree, pressed, scope.layer)) {
+				break;
+			}
+			ControlKind? kind = !taker.isNone && taker == scope.opener ? host.tree.kindOf(taker) : null;
+			if (kind != null && !turnsAlone(kind)) {
+				if (ControlHost.actsAlone(kind)) {
+					break; // a person goes on in the field that has opened it
+				}
+				self.closer = taker;
+			}
+			if (FocusScopes.isIn(host.tree, host.editedNode, scope.layer)) {
+				host.endTextEditing();
+			}
+			host.dismiss(scope.layer);
+			hasLeft = true;
+		}
+		return hasLeft;
 	}
 
 	/// Whether the text of `field` is changed in the dialog or popover that Escape leaves, so that the change ends with it.

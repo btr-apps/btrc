@@ -760,6 +760,7 @@ class ItemsView<T> {
 			host.onDoubleClick(cell, (_clicked) => {
 				@weak(host).commands?.press(opens.name);
 			});
+			host.handlersFor(cell).opens = true;
 		}
 		host.handlersFor(cell).gone = () => {
 			ItemsView<T>? list = @weak(self);
@@ -859,7 +860,7 @@ class ItemsView<T> {
 
 	/// Jumps selection to the next row whose text starts with the rolling type-select query.
 	private bool typeJump(ControlHost host, Selection selection, string ch, i64 now) {
-		string query = self.typeSelect.append(ch, host.nowNanos);
+		string query = self.typeSelect.append(ch, host.clock.nowNanos);
 		IItems<T> all = self.items();
 		i64 start = query.length > 1 ? Math.max(0, now) : Math.max(0, now + 1);
 		i64 matched = -1;

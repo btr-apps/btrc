@@ -193,20 +193,21 @@ class LastWord {
 	}
 }
 
-/// The steps of a program that closes the window in front while that asks something. iPadOS shows no window of the app then, so there are no
-/// more frames and steps, and it soon ends the app.
-Vector<@ui Function<void()>> closingSteps(@ui Function<Vector<Window>()> windows) {
+/// The steps of a program that closes the window in front, or the one behind it, while that asks something. After the one in front iPadOS shows
+/// no window of the app, so there are no more frames and steps, and it soon ends the app.
+Vector<@ui Function<void()>> closingSteps(@ui Function<Vector<Window>()> windows, bool isBehind) {
+	@ui Function<Window()> closed = () => windows()[windows()[0].isActive != isBehind ? 0 : 1];
 	return withRoom([
 		() => {},
 		() => {
 			LastWord last = LastWord();
-			windows()[windows()[0].isActive ? 0 : 1].ask(Question("Save the changes?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (place) => {
+			closed().ask(Question("Save the changes?", "", [Answer("Cancel", AnswerRole.Cancel), Answer("Save")], (place) => {
 				last.answers.push(place);
 			}));
 		},
 		() => {
-			Console.print(f"> asked: {alertText()}, windows {titlesOfScenes().split(", ").length}");
-			windows()[windows()[0].isActive ? 0 : 1].close();
+			Console.print(f"> asked: {isBehind ? "behind" : alertText()}, windows {titlesOfScenes().split(", ").length}");
+			closed().close();
 		},
 	]);
 }

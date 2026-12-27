@@ -27,8 +27,8 @@ void main() {
 			if (step == "end") {
 				window.close();
 			} else {
-				gain.value = -12.5;
-				share.value = 0.25;
+				gain.set(-12.5);
+				share.set(0.25);
 			}
 			Console.print(step);
 		});

@@ -1,0 +1,140 @@
+//! Locale tags, locale-aware number/date/time formatting, and the translation catalog with CLDR plurals.
+
+import Library.Core.Text.{Locale, LocaleFormat, Plurals, Translations};
+import Library.Core.Time.DateTime;
+import Library.Testing.Expect;
+
+@test void localePartsFallbackChainAndDirection() {
+	Expect.equal(Locale.normalizeTag("zh_hant_hk"), "zh-Hant-HK");
+	Expect.equal(Locale.languageOf("de_CH"), "de");
+	Expect.equal(Locale.scriptOf("zh_hans_cn"), "Hans");
+	Expect.equal(Locale.scriptOf("de-CH"), "");
+	Expect.equal(Locale.regionOf("de_ch"), "CH");
+	Expect.equal(Locale.regionOf("es_419"), "419");
+	Expect.equal(Locale.regionOf("en-u-ca-gregory"), "");
+
+	Expect.equalItems(Locale.fallbackChain("zh-Hant-HK"), ["zh-Hant-HK", "zh-Hant", "zh"]);
+	Expect.equalItems(Locale.fallbackChain("zh-TW"), ["zh-TW", "zh-Hant", "zh"]);
+	Expect.equalItems(Locale.fallbackChain("zh-CN"), ["zh-CN", "zh-Hans", "zh"]);
+	Expect.equalItems(Locale.fallbackChain("de_ch"), ["de-CH", "de"]);
+	Expect.equalItems(Locale.fallbackChain("en-US-u-ca-iso8601"), ["en-US-u-ca-iso8601", "en-US-u-ca", "en-US", "en"]);
+	Expect.equalItems(Locale.fallbackChain(""), []);
+
+	Expect.isTrue(Locale.isRightToLeft("ar-SA"));
+	Expect.isTrue(Locale.isRightToLeft("he-IL"));
+	Expect.isTrue(Locale.isRightToLeft("fa"));
+	Expect.isTrue(Locale.isRightToLeft("ur-PK"));
+	Expect.isTrue(Locale.isRightToLeft("az-Arab"));
+	Expect.isFalse(Locale.isRightToLeft("az-Latn"));
+	Expect.isFalse(Locale.isRightToLeft("en-US"));
+	Expect.isFalse(Locale.isRightToLeft("de-CH"));
+}
+
+@test void localeNumberFormattingCoversMajorLocalesAndEdgeCases() {
+	Expect.equal(LocaleFormat.formatInt(0, "en-US"), "0");
+	Expect.equal(LocaleFormat.formatInt(1234567, "en-US"), "1,234,567");
+	Expect.equal(LocaleFormat.formatInt(-1234567, "de-DE"), "-1.234.567");
+	Expect.equal(LocaleFormat.formatInt(1234567, "de-CH"), "1'234'567");
+	Expect.equal(LocaleFormat.formatInt(1234567, "fr-FR"), "1\u{202f}234\u{202f}567");
+	Expect.equal(LocaleFormat.formatInt(1234567, "ru-RU"), "1\u{00a0}234\u{00a0}567");
+	Expect.equal(LocaleFormat.formatInt(1234567, "en-IN"), "12,34,567");
+	Expect.equal(LocaleFormat.formatInt(1234567, "en-US", false), "1234567");
+	Expect.equal(LocaleFormat.formatInt(-9223372036854775807 - 1, "en-US"), "-9,223,372,036,854,775,808");
+
+	Expect.equal(LocaleFormat.formatFloat(1234567.89, 2, "en-US"), "1,234,567.89");
+	Expect.equal(LocaleFormat.formatFloat(1234567.89, 2, "de-CH"), "1'234'567.89");
+	Expect.equal(LocaleFormat.formatFloat(1234567.89, 2, "de-DE"), "1.234.567,89");
+	Expect.equal(LocaleFormat.formatFloat(1234567.89, 2, "fr-FR"), "1\u{202f}234\u{202f}567,89");
+	Expect.equal(LocaleFormat.formatFloat(1234567.89, 2, "en-IN"), "12,34,567.89");
+	Expect.equal(LocaleFormat.formatFloat(1234.5, 2, "ar-SA"), "1,234.50");
+	Expect.equal(LocaleFormat.formatFloat(9.996, 2, "en-US"), "10.00");
+	Expect.equal(LocaleFormat.formatFloat(-0.001, 2, "en-US"), "0.00");
+	Expect.equal(LocaleFormat.formatFloat(12.500, 3, "en-US", true, true), "12.5");
+	Expect.equal(LocaleFormat.formatFloat(12.0, 2, "en-US", true, true), "12");
+	Expect.equal(LocaleFormat.formatFloat(0.0 / 0.0, 2, "en-US"), "NaN");
+	Expect.equal(LocaleFormat.formatFloat(1.0 / 0.0, 2, "en-US"), "\u{221e}");
+	Expect.equal(LocaleFormat.formatFloat(-1.0 / 0.0, 2, "en-US"), "-\u{221e}");
+
+	Expect.equal(LocaleFormat.formatPercent(0.256, 1, "en-US"), "25.6%");
+	Expect.equal(LocaleFormat.formatPercent(0.256, 1, "de-DE"), "25,6\u{00a0}%");
+	Expect.equal(LocaleFormat.formatPercent(0.256, 1, "fr-FR"), "25,6\u{202f}%");
+	Expect.equal(LocaleFormat.formatPercent(0.5, 0, "tr-TR"), "%50");
+}
+
+@test void localeDateAndTimeFormattingRespectsRegionalConventions() {
+	DateTime dt = DateTime(2026, 12, 26, 15, 7, 9);
+	DateTime midnight = DateTime(2026, 1, 5, 0, 5, 0);
+
+	Expect.equal(LocaleFormat.formatDate(dt, "en-US", DateStyle.ISO), "2026-12-26");
+	Expect.equal(LocaleFormat.formatDate(dt, "en-US", DateStyle.Short), "12/26/2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "en-GB", DateStyle.Short), "26/12/2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "de-CH", DateStyle.Short), "26.12.2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "fr-FR", DateStyle.Short), "26/12/2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "ja-JP", DateStyle.Short), "2026/12/26");
+	Expect.equal(LocaleFormat.formatDate(dt, "sv-SE", DateStyle.Short), "2026-12-26");
+
+	Expect.equal(LocaleFormat.formatDate(dt, "en-US", DateStyle.Medium), "Dec 26, 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "en-US", DateStyle.Long), "December 26, 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "en-GB", DateStyle.Medium), "26 Dec 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "de-CH", DateStyle.Medium), "26. Dez. 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "de-DE", DateStyle.Long), "26. Dezember 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "fr-FR", DateStyle.Medium), "26 déc. 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "es-ES", DateStyle.Long), "26 de diciembre de 2026");
+	Expect.equal(LocaleFormat.formatDate(dt, "ja-JP", DateStyle.Medium), "2026年12月26日");
+	Expect.equal(LocaleFormat.formatDate(dt, "ko-KR", DateStyle.Long), "2026년 12월 26일");
+	Expect.equal(LocaleFormat.formatDate(dt, "ar-SA", DateStyle.Long), "26 ديسمبر 2026");
+
+	Expect.equal(LocaleFormat.formatTime(dt, "en-US"), "3:07 PM");
+	Expect.equal(LocaleFormat.formatTime(dt, "en-US", true), "3:07:09 PM");
+	Expect.equal(LocaleFormat.formatTime(midnight, "en-US"), "12:05 AM");
+	Expect.equal(LocaleFormat.formatTime(dt, "de-CH"), "15:07");
+	Expect.equal(LocaleFormat.formatTime(dt, "de-CH", true), "15:07:09");
+	Expect.equal(LocaleFormat.formatTime(dt, "fr-FR"), "15:07");
+	Expect.equal(LocaleFormat.formatTime(dt, "ar-SA"), "3:07 م");
+	Expect.equal(LocaleFormat.formatDateTime(dt, "de-CH", DateStyle.Medium), "26. Dez. 2026, 15:07");
+}
+
+@test void translationsCatalogFallbackPluralsAndPlaceholders() {
+	TranslationCatalog std = Translations.standard();
+	Expect.isTrue(std.hasLocale("de"));
+	Expect.isTrue(std.hasLocale("de-CH"));
+	Expect.isTrue(std.locales().length >= 12);
+
+	// Standard chrome labels and fallback chain (`de-CH` overrides Close, inherits Undo/New Window from `de`, falls back to English for unknown keys).
+	Expect.equal(std.text("Undo", "en-US"), "Undo");
+	Expect.equal(std.text("Undo", "de-DE"), "Widerrufen");
+	Expect.equal(std.text("Undo", "de-CH"), "Widerrufen");
+	Expect.equal(std.text("Close", "de-DE"), "Schließen");
+	Expect.equal(std.text("Close", "de-CH"), "Schliessen");
+	Expect.equal(std.text("New Window", "de-CH"), "Neues Fenster");
+	Expect.equal(std.text("Settings", "fr-FR"), "Réglages");
+	Expect.equal(std.text("Quit", "ja-JP"), "終了");
+	Expect.equal(std.text("Find", "zh-TW"), "尋找");
+	Expect.equal(std.text("Find", "zh-CN"), "查找");
+	Expect.equal(std.text("Delete", "ar-SA"), "حذف");
+	Expect.equal(std.text("Untranslated Label", "de-CH"), "Untranslated Label");
+
+	// Plural selection via CLDR rules + locale-formatted `{count}`.
+	Expect.equal(std.plural("{count} file", 1, "en-US", "{count} files"), "1 file");
+	Expect.equal(std.plural("{count} file", 1200, "en-US", "{count} files"), "1,200 files");
+	Expect.equal(std.plural("{count} file", 1, "de-CH"), "1 Datei");
+	Expect.equal(std.plural("{count} file", 1200, "de-CH"), "1'200 Dateien");
+	Expect.equal(std.plural("{count} file", 0, "fr-FR"), "0 fichier");
+	Expect.equal(std.plural("{count} file", 2, "fr-FR"), "2 fichiers");
+	Expect.equal(std.plural("{count} file", 1, "ru-RU"), "1 файл");
+	Expect.equal(std.plural("{count} file", 2, "ru-RU"), "2 файла");
+	Expect.equal(std.plural("{count} file", 5, "ru-RU"), "5 файлов");
+	Expect.equal(std.plural("{count} file", 21, "ru-RU"), "21 файл");
+	Expect.equal(std.plural("{count} file", 0, "ar-SA"), "لا ملفات");
+	Expect.equal(std.plural("{count} file", 1, "ar-SA"), "ملف واحد");
+	Expect.equal(std.plural("{count} file", 2, "ar-SA"), "ملفان");
+	Expect.equal(std.plural("{count} file", 5, "ar-SA"), "5 ملفات");
+	Expect.equal(std.plural("{count} file", 11, "ar-SA"), "11 ملفًا");
+
+	// Custom catalog formatting, escaped braces, unknown placeholders and merge.
+	TranslationCatalog custom = TranslationCatalog();
+	custom.add("de", "Saved {name} ({{v{version}}})", "{name} gespeichert ({{v{version}}})");
+	std.merge(custom);
+	Expect.equal(std.format("Saved {name} ({{v{version}}})", {"name": "Song.btr", "version": "2"}, "de-CH"), "Song.btr gespeichert ({v2})");
+	Expect.equal(std.format("Hello {missing}", {"name": "A"}, "en-US"), "Hello {missing}");
+}

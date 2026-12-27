@@ -48,7 +48,7 @@ symbols = [
 	"android/view/View.getDisplay", "android/view/View.getRootWindowInsets", "android/view/View.requestApplyInsets", "android/view/View.setSystemUiVisibility", "android/view/View.getWindowToken",
 	"android/view/View.setFocusable(Z)V", "android/view/View.setFocusableInTouchMode", "android/view/View.requestFocus()Z", "android/view/View.clearFocus", "android/view/View.isFocused", "android/view/View.hasFocus",
 	"android/view/View.setDefaultFocusHighlightEnabled", "android/view/View.setSaveFromParentEnabled", "android/view/View.setSaveEnabled",
-	"android/view/View.setContentDescription", "android/view/View.getContentDescription", "android/view/View.setImportantForAccessibility", "android/view/View.getImportantForAccessibility", "android/view/View.setAccessibilityHeading", "android/view/View.setAccessibilityDelegate", "android/view/View.setAccessibilityPaneTitle", "android/view/View.setStateDescription",
+	"android/view/View.setContentDescription", "android/view/View.getContentDescription", "android/view/View.setImportantForAccessibility", "android/view/View.getImportantForAccessibility", "android/view/View.setAccessibilityHeading", "android/view/View.setAccessibilityTraversalBefore", "android/view/View.setAccessibilityDelegate", "android/view/View.setAccessibilityPaneTitle", "android/view/View.setStateDescription",
 	"android/view/View.sendAccessibilityEvent", "android/view/View.setTooltipText", "android/view/View.setLayoutDirection", "android/view/View.setTextAlignment",
 	"android/view/View.getViewTreeObserver", "android/view/ViewTreeObserver.addOnPreDrawListener", "android/view/ViewTreeObserver.removeOnPreDrawListener",
 	"android/view/View.setOnClickListener", "android/view/View.setOnTouchListener", "android/view/View.setOnFocusChangeListener", "android/view/View.setOnApplyWindowInsetsListener", "android/view/View.setOnScrollChangeListener",
@@ -60,10 +60,11 @@ symbols = [
 	"android/view/ViewGroup.getChildAt", "android/view/ViewGroup.getChildCount", "android/view/ViewGroup.requestDisallowInterceptTouchEvent", "android/view/ViewGroup.setTouchscreenBlocksFocus",
 	"android/widget/FrameLayout.new(Landroid/content/Context;)V", "android/widget/FrameLayout$LayoutParams.new(III)V", "android/view/ViewParent.requestDisallowInterceptTouchEvent", "android/view/View.getParent",
 	"android/widget/ScrollView.new(Landroid/content/Context;)V", "android/widget/ScrollView.setFillViewport", "android/widget/HorizontalScrollView.new(Landroid/content/Context;)V", "android/widget/HorizontalScrollView.setFillViewport",
+	"android/widget/Toolbar.new(Landroid/content/Context;)V", "android/widget/Toolbar.setTitle(Ljava/lang/CharSequence;)V", "android/view/View.getOutlineProvider", "android/view/View.bringToFront", "android/view/View.isShown",
 	# Texts and controls.
 	"android/widget/TextView.new(Landroid/content/Context;)V", "android/widget/TextView.setText(Ljava/lang/CharSequence;)V", "android/widget/TextView.setText([CII)V", "android/widget/TextView.getText", "android/widget/TextView.setHint(Ljava/lang/CharSequence;)V",
 	"android/widget/TextView.setTextSize(IF)V", "android/widget/TextView.setTextColor(I)V", "android/widget/TextView.setTextAppearance(I)V", "android/widget/TextView.setTypeface(Landroid/graphics/Typeface;)V", "android/widget/TextView.setMaxLines", "android/widget/TextView.setSingleLine(Z)V",
-	"android/widget/TextView.setEllipsize", "android/widget/TextView.setGravity", "android/widget/TextView.setIncludeFontPadding", "android/widget/TextView.setFallbackLineSpacing", "android/widget/TextView.setBreakStrategy", "android/widget/TextView.setHyphenationFrequency",
+	"android/widget/TextView.setEllipsize", "android/widget/TextView.setGravity", "android/widget/TextView.setFontFeatureSettings", "android/widget/TextView.setIncludeFontPadding", "android/widget/TextView.setFallbackLineSpacing", "android/widget/TextView.setBreakStrategy", "android/widget/TextView.setHyphenationFrequency",
 	"android/widget/TextView.getPaint", "android/widget/TextView.getLineHeight", "android/widget/TextView.getTypeface", "android/widget/TextView.getTextSize", "android/widget/TextView.getCurrentTextColor", "android/widget/TextView.setAllCaps", "android/widget/TextView.setInputType", "android/widget/TextView.setImeOptions", "android/widget/TextView.setOnEditorActionListener",
 	"android/widget/TextView.addTextChangedListener", "android/widget/TextView.setCompoundDrawablesRelativeWithIntrinsicBounds(Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;Landroid/graphics/drawable/Drawable;)V", "android/widget/TextView.setCompoundDrawablePadding", "android/widget/TextView.setMinWidth",
 	 "android/text/TextUtils$TruncateAt.valueOf", "android/graphics/Typeface.create(Landroid/graphics/Typeface;IZ)Landroid/graphics/Typeface;", "android/graphics/Typeface.create(Ljava/lang/String;I)Landroid/graphics/Typeface;", "android/graphics/Typeface.getWeight",
@@ -74,7 +75,7 @@ symbols = [
 	"android/widget/Button.new(Landroid/content/Context;)V", "android/widget/EditText.new(Landroid/content/Context;)V", "android/widget/EditText.setSelection(I)V",
 	"android/widget/Switch.new(Landroid/content/Context;)V", "android/widget/CheckBox.new(Landroid/content/Context;)V", "android/widget/Switch.setThumbDrawable", "android/widget/Switch.setTrackDrawable", "android/widget/Switch.setSwitchMinWidth", "android/widget/CompoundButton.setChecked", "android/widget/CompoundButton.isChecked", "android/widget/CompoundButton.setOnCheckedChangeListener", "android/widget/CompoundButton.setButtonDrawable(Landroid/graphics/drawable/Drawable;)V",
 	"android/widget/SeekBar.new(Landroid/content/Context;)V", "android/widget/SeekBar.setOnSeekBarChangeListener", "android/widget/AbsSeekBar.setKeyProgressIncrement",
-	"android/widget/ProgressBar.new(Landroid/content/Context;Landroid/util/AttributeSet;I)V", "android/widget/ProgressBar.setMax", "android/widget/ProgressBar.setProgress(I)V", "android/widget/ProgressBar.getProgress", "android/widget/ProgressBar.setIndeterminate", "android/widget/ProgressBar.setProgressTintList", "android/widget/AbsSeekBar.setThumbTintList", "android/widget/TextView.setHighlightColor", "android/widget/TextView.getTextCursorDrawable", "android/widget/TextView.getTextSelectHandle", "android/widget/TextView.getTextSelectHandleLeft", "android/widget/TextView.getTextSelectHandleRight", "android/view/View.setBackgroundTintList",
+	"android/widget/ProgressBar.new(Landroid/content/Context;Landroid/util/AttributeSet;I)V", "android/widget/ProgressBar.setMax", "android/widget/ProgressBar.setProgress(I)V", "android/widget/ProgressBar.getProgress", "android/widget/ProgressBar.setIndeterminate", "android/widget/ProgressBar.setProgressDrawable", "android/widget/ProgressBar.setProgressTintList", "android/widget/AbsSeekBar.setThumbTintList", "android/widget/TextView.setHighlightColor", "android/widget/TextView.getTextCursorDrawable", "android/widget/TextView.getTextSelectHandle", "android/widget/TextView.getTextSelectHandleLeft", "android/widget/TextView.getTextSelectHandleRight", "android/view/View.setBackgroundTintList",
 	"android/widget/Spinner.new(Landroid/content/Context;)V", "android/widget/AbsSpinner.setAdapter(Landroid/widget/SpinnerAdapter;)V", "android/widget/AbsSpinner.setSelection(I)V", "android/widget/AdapterView.setOnItemSelectedListener", "android/widget/AdapterView.getSelectedItemPosition",
 	"android/widget/ArrayAdapter.new(Landroid/content/Context;I[Ljava/lang/Object;)V", "android/widget/ArrayAdapter.setDropDownViewResource",
 	"android/widget/RadioGroup.new(Landroid/content/Context;)V", "android/widget/RadioGroup.check", "android/widget/RadioGroup.clearCheck", "android/widget/RadioGroup.setOnCheckedChangeListener", "android/widget/RadioButton.new(Landroid/content/Context;)V", "android/widget/LinearLayout.setOrientation", "android/widget/LinearLayout$LayoutParams.new(IIF)V",
@@ -82,7 +83,7 @@ symbols = [
 	"android/view/inputmethod/InputMethodManager.showSoftInput(Landroid/view/View;I)Z", "android/view/inputmethod/InputMethodManager.hideSoftInputFromWindow(Landroid/os/IBinder;I)Z",
 	# Drawing.
 	"android/graphics/drawable/GradientDrawable.new()V", "android/graphics/drawable/GradientDrawable.setSize", "android/graphics/drawable/GradientDrawable.setPadding", "android/graphics/drawable/InsetDrawable.new(Landroid/graphics/drawable/Drawable;I)V", "android/graphics/drawable/InsetDrawable.new(Landroid/graphics/drawable/Drawable;IIII)V", "android/graphics/drawable/GradientDrawable.setColor(I)V", "android/graphics/drawable/GradientDrawable.setCornerRadius", "android/graphics/drawable/GradientDrawable.setCornerRadii", "android/graphics/drawable/GradientDrawable.setStroke(II)V",
-	"android/graphics/drawable/RippleDrawable.new", "android/graphics/drawable/LayerDrawable.setPaddingMode", "android/graphics/drawable/LayerDrawable.setLayerGravity", "android/graphics/drawable/LayerDrawable.setLayerSize(III)V", "android/graphics/drawable/BitmapDrawable.new(Landroid/content/res/Resources;Landroid/graphics/Bitmap;)V", "android/graphics/drawable/BitmapDrawable.setFilterBitmap", "android/graphics/drawable/BitmapDrawable.setTargetDensity(I)V", "android/graphics/drawable/Drawable.invalidateSelf", "android/graphics/drawable/Drawable.setBounds(IIII)V", "android/graphics/drawable/Drawable.setTint", "android/graphics/drawable/Drawable.draw",
+	"android/graphics/drawable/RippleDrawable.new", "android/graphics/drawable/ClipDrawable.new", "android/graphics/drawable/LayerDrawable.new([Landroid/graphics/drawable/Drawable;)V", "android/graphics/drawable/LayerDrawable.setId", "android/graphics/drawable/LayerDrawable.setPaddingMode", "android/graphics/drawable/LayerDrawable.setLayerGravity", "android/graphics/drawable/LayerDrawable.setLayerHeight", "android/graphics/drawable/LayerDrawable.setLayerSize(III)V", "android/graphics/drawable/BitmapDrawable.new(Landroid/content/res/Resources;Landroid/graphics/Bitmap;)V", "android/graphics/drawable/BitmapDrawable.setFilterBitmap", "android/graphics/drawable/BitmapDrawable.setTargetDensity(I)V", "android/graphics/drawable/Drawable.invalidateSelf", "android/graphics/drawable/Drawable.setBounds(IIII)V", "android/graphics/drawable/Drawable.setTint", "android/graphics/drawable/Drawable.draw",
 	"android/graphics/drawable/Drawable.setState", "android/graphics/drawable/Drawable.jumpToCurrentState", "android/graphics/drawable/Drawable.getCurrent", "android/graphics/drawable/Drawable.mutate", "android/graphics/drawable/StateListDrawable.new", "android/graphics/drawable/StateListDrawable.addState",
 	"android/graphics/Bitmap.createBitmap([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", "android/graphics/Bitmap.createBitmap(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;", "android/graphics/Bitmap.getPixels", "android/graphics/Bitmap.recycle",
 	"android/graphics/Bitmap$Config.valueOf", "android/graphics/Bitmap.setDensity", "android/graphics/Path.new()V", "android/graphics/Path.moveTo", "android/graphics/Path.lineTo", "android/graphics/Path.arcTo(FFFFFFZ)V", "android/graphics/Path.close", "android/graphics/Matrix.new()V", "android/graphics/Matrix.setScale(FF)V", "android/graphics/Matrix.postTranslate",
@@ -97,6 +98,15 @@ symbols = [
 	"android/view/accessibility/AccessibilityNodeInfo.setCollectionInfo", "android/view/accessibility/AccessibilityNodeInfo$CollectionInfo.obtain(IIZ)Landroid/view/accessibility/AccessibilityNodeInfo$CollectionInfo;", "android/view/accessibility/AccessibilityNodeInfo.setCollectionItemInfo", "android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo.obtain(IIIIZZ)Landroid/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo;", "android/view/accessibility/AccessibilityNodeInfo.setExpandedState", "android/view/accessibility/AccessibilityNodeInfo.setUniqueId",
 	"android/view/View.isAccessibilityFocused", "android/view/View.performAccessibilityAction",
 	"android/view/View.setImportantForAccessibility", "android/view/View.setScreenReaderFocusable", "android/view/View.sendAccessibilityEvent",
+	# The question of a window.
+	"android/app/AlertDialog$Builder.new(Landroid/content/Context;)V", "android/app/AlertDialog$Builder.setTitle(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setMessage(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setPositiveButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setNegativeButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setNeutralButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;",
+	"android/app/AlertDialog$Builder.setCancelable", "android/app/AlertDialog$Builder.setOnCancelListener", "android/app/AlertDialog$Builder.create",
+	"android/app/AlertDialog.getButton(I)Landroid/widget/Button;", "android/app/Dialog.show", "android/app/Dialog.dismiss", "android/app/Dialog.getWindow",
+	"android/view/View.setFocusedByDefault", "android/view/View.getLocationOnScreen", "android/graphics/Canvas.drawColor(I)V",
 	# The clipboard and files.
 	"android/content/ClipboardManager.getPrimaryClip", "android/content/ClipboardManager.setPrimaryClip", "android/content/ClipboardManager.clearPrimaryClip", "android/content/ClipData.newPlainText", "android/content/ClipData.getItemCount", "android/content/ClipData.getItemAt", "android/content/ClipData$Item.coerceToText", "android/content/ClipData$Item.getUri",
 	"java/lang/CharSequence.toString", "android/content/Intent.new(Ljava/lang/String;)V", "android/content/Intent.new()V", "android/content/Intent.setComponent", "android/content/Intent.addCategory", "android/content/Intent.setType", "android/content/Intent.putExtra(Ljava/lang/String;Z)Landroid/content/Intent;", "android/content/Intent.putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", "android/content/Intent.putExtra(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", "android/content/Intent.putExtra(Ljava/lang/String;I)Landroid/content/Intent;", "android/content/Intent.getIntExtra",
@@ -108,12 +118,12 @@ symbols = [
 	"android/R$attr.textSize", "android/R$attr.textStyle", "android/R$attr.listPreferredItemHeight", "android/R$attr.listPreferredItemHeightSmall", "android/R$attr.listPreferredItemPaddingStart", "android/R$attr.listPreferredItemPaddingEnd", "android/R$attr.progressBarStyleHorizontal", "android/R$attr.selectableItemBackground", "android/R$attr.textAppearanceListItem", "android/R$attr.textAppearanceListItemSecondary", "android/R$attr.textAppearanceMedium", "android/R$attr.textAppearanceLarge", "android/R$attr.dividerHorizontal",
 	"android/R$style.Theme_DeviceDefault_NoActionBar", "android/R$style.Theme_DeviceDefault_Light_NoActionBar", "android/R$style.TextAppearance_DeviceDefault_Small", "android/R$style.TextAppearance_DeviceDefault_Medium", "android/R$style.TextAppearance_DeviceDefault_Large",
 	"android/R$style.TextAppearance_Material_Caption", "android/R$style.TextAppearance_Material_Body1", "android/R$style.TextAppearance_Material_Subhead", "android/R$style.TextAppearance_Material_Title", "android/R$style.TextAppearance_Material_Headline", "android/R$style.TextAppearance_Material_Display1",
-	"android/R$color.system_surface_bright_light", "android/R$color.system_surface_bright_dark", "android/R$color.system_surface_container_highest_light",
+	"android/R$color.system_surface_container_light", "android/R$color.system_surface_container_dark", "android/R$color.system_surface_container_high_light", "android/R$color.system_surface_container_high_dark", "android/R$color.system_surface_bright_light", "android/R$color.system_surface_bright_dark", "android/R$color.system_surface_container_highest_light",
 	"android/R$color.system_surface_container_highest_dark", "android/R$color.system_outline_light", "android/R$color.system_outline_dark",
 	"android/R$color.system_on_primary_light", "android/R$color.system_on_primary_dark", "android/R$color.system_error_light", "android/R$color.system_error_dark", "android/R$color.system_primary_light", "android/R$color.system_primary_dark",
 	"android/view/accessibility/AccessibilityNodeInfo.setHintText", "android/view/accessibility/AccessibilityNodeInfo.setContentDescription", "android/view/accessibility/AccessibilityNodeInfo.setStateDescription", "android/view/accessibility/AccessibilityNodeInfo.setHeading",
-	"android/R$layout.simple_spinner_item", "android/R$layout.simple_spinner_dropdown_item", "android/R$attr.state_checked", "android/R$attr.state_enabled", "android/R$attr.state_expanded",
-	"android/R$attr.dialogCornerRadius", "android/R$attr.backgroundDimAmount", "android/R$attr.alertDialogTheme", "android/R$attr.groupIndicator", "android/R$attr.expandableListViewStyle",
+	"android/R$layout.simple_spinner_item", "android/R$layout.simple_spinner_dropdown_item", "android/R$id.background", "android/R$id.progress", "android/R$attr.state_checked", "android/R$attr.state_enabled", "android/R$attr.state_expanded",
+	"android/R$attr.actionBarSize", "android/R$attr.dialogCornerRadius", "android/R$attr.backgroundDimAmount", "android/R$attr.alertDialogTheme", "android/R$attr.groupIndicator", "android/R$attr.expandableListViewStyle",
 	# A sheet comes up and goes down.
 	"android/view/View.animate", "android/view/ViewPropertyAnimator.translationY", "android/view/ViewPropertyAnimator.alpha", "android/view/ViewPropertyAnimator.withEndAction", "android/view/ViewPropertyAnimator.cancel",
 ]
@@ -125,10 +135,11 @@ Activity = { module = "Library.Interop.Android.RawAndroidApp" }
 Context = { module = "Library.Interop.Android.RawAndroidApp" }
 AndroidView = { types = [
 	"Landroid/view/View;", "Landroid/view/ViewParent;", "Landroid/view/ViewGroup;", "Landroid/widget/FrameLayout;", "Landroid/widget/ScrollView;", "Landroid/widget/HorizontalScrollView;", "Landroid/widget/TextView;", "Landroid/widget/Button;", "Landroid/widget/EditText;",
-	"Landroid/widget/Switch;", "Landroid/widget/CompoundButton;", "Landroid/widget/SeekBar;", "Landroid/widget/ProgressBar;", "Landroid/widget/Spinner;", "Landroid/widget/AbsSpinner;", "Landroid/widget/AdapterView;", "Landroid/widget/RadioGroup;", "Landroid/widget/RadioButton;", "Landroid/widget/LinearLayout;", "Landroid/widget/ImageView;", "Landroid/widget/CheckBox;", "Landroid/widget/AbsSeekBar;",
+	"Landroid/widget/Switch;", "Landroid/widget/CompoundButton;", "Landroid/widget/SeekBar;", "Landroid/widget/ProgressBar;", "Landroid/widget/Spinner;", "Landroid/widget/AbsSpinner;", "Landroid/widget/AdapterView;", "Landroid/widget/RadioGroup;", "Landroid/widget/RadioButton;", "Landroid/widget/LinearLayout;", "Landroid/widget/ImageView;", "Landroid/widget/CheckBox;", "Landroid/widget/AbsSeekBar;", "Landroid/widget/Toolbar;",
 ] }
 LayoutParams = { types = ["Landroid/view/ViewGroup$LayoutParams;", "Landroid/view/ViewGroup$MarginLayoutParams;", "Landroid/widget/FrameLayout$LayoutParams;", "Landroid/widget/LinearLayout$LayoutParams;"] }
-Drawable = { types = ["Landroid/graphics/drawable/Drawable;", "Landroid/graphics/drawable/GradientDrawable;", "Landroid/graphics/drawable/RippleDrawable;", "Landroid/graphics/drawable/LayerDrawable;", "Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/StateListDrawable;", "Landroid/graphics/drawable/InsetDrawable;"] }
+Drawable = { types = ["Landroid/graphics/drawable/Drawable;", "Landroid/graphics/drawable/GradientDrawable;", "Landroid/graphics/drawable/RippleDrawable;", "Landroid/graphics/drawable/ClipDrawable;", "Landroid/graphics/drawable/LayerDrawable;", "Landroid/graphics/drawable/BitmapDrawable;", "Landroid/graphics/drawable/StateListDrawable;", "Landroid/graphics/drawable/InsetDrawable;"] }
+DrawableArray = { types = ["[Landroid/graphics/drawable/Drawable;"] }
 Paint = { types = ["Landroid/graphics/Paint;", "Landroid/text/TextPaint;"] }
 TextLayout = { types = ["Landroid/text/Layout;", "Landroid/text/StaticLayout;"] }
 AndroidPath = { types = ["Landroid/graphics/Path;"] }
@@ -136,6 +147,8 @@ AndroidCanvas = { types = ["Landroid/graphics/Canvas;"] }
 SystemWindow = { types = ["Landroid/view/Window;"] }
 ArrayAdapter = { types = ["Landroid/widget/ArrayAdapter;", "Landroid/widget/SpinnerAdapter;"] }
 AndroidMenu = { types = ["Landroid/view/Menu;", "Landroid/view/SubMenu;", "Landroid/view/ContextMenu;"] }
+AndroidDialog = { types = ["Landroid/app/Dialog;", "Landroid/app/AlertDialog;"] }
+AlertBuilder = { types = ["Landroid/app/AlertDialog$Builder;"] }
 Handler = { types = ["Landroid/os/Handler;"], send = true }
 # Jobs read and write the files that a person has chosen.
 ContentResolver = { types = ["Landroid/content/ContentResolver;"], send = true }
@@ -166,6 +179,7 @@ Executor = { types = ["Ljava/util/concurrent/Executor;"] }
 "android/view/View.setBackground" = { parameters = { arg0 = "nullable_handle:Drawable" } }
 "android/content/Context.obtainStyledAttributes(Landroid/util/AttributeSet;[III)Landroid/content/res/TypedArray;" = { parameters = { arg0 = "nullable_handle:AttributeSet" } }
 "android/view/ViewPropertyAnimator.withEndAction" = { parameters = { arg0 = "nullable_handle:AndroidSheetEnd" } }
+"android/view/View.setOutlineProvider" = { parameters = { arg0 = "nullable_handle:ViewOutlineProvider" } }
 "android/view/View.setBackgroundTintList" = { parameters = { arg0 = "nullable_handle:ColorStateList" } }
 "android/view/View.setForeground" = { parameters = { arg0 = "nullable_handle:AndroidDrawing" } }
 "android/view/View.setOnClickListener" = { parameters = { arg0 = "nullable_handle:AndroidClicks" } }
@@ -398,6 +412,22 @@ protocols = ["android/widget/AdapterView$OnItemSelectedListener"]
 methods = [
 	{ name = "chosen", selector = "onItemSelected" },
 	{ name = "emptied", selector = "onNothingSelected" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidAnswers"
+thread = "ui"
+protocols = ["android/content/DialogInterface$OnClickListener"]
+methods = [
+	{ name = "chosen", selector = "onClick" },
+]
+
+[[native.bindings.delegates]]
+name = "AndroidLeaving"
+thread = "ui"
+protocols = ["android/content/DialogInterface$OnCancelListener"]
+methods = [
+	{ name = "left", selector = "onCancel" },
 ]
 
 [[native.bindings.delegates]]

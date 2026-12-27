@@ -1,7 +1,7 @@
 //! GtkReader: what the widgets of GTK show, and a person's clicks, typing and scrolls, for tests of a real window.
 
 import Library.Core.Collections.Handle;
-import Library.Geometry.Rect;
+import Library.Geometry.{Point, Rect};
 import Library.UI.Backends.{GtkBackend, GtkControls, GtkLibrary, GtkPeers, GtkSliders, GtkText, GtkWindow};
 import Library.UI.ControlCatalog;
 import Library.UI.Gtk.RawGtk;
@@ -225,6 +225,13 @@ public struct GtkReader {
 	public bool openMenu(Handle<View> handle) {
 		self.backend.ensureOpen();
 		return self.backend.openMenuOf(handle);
+	}
+
+	/// Rests a finger on the middle of `handle`, which opens the menu there. False if there is none, or none with a row.
+	public bool rest(Handle<View> handle) {
+		self.backend.ensureOpen();
+		Rect? at = self.frameOf(handle);
+		return at != null && self.backend.input?.openMenuUnder(Point(at.x + at.width / 2.0, at.y + at.height / 2.0)) == true;
 	}
 
 	/// Opens the menu of the app through its button in the header bar. False while the app has none.
