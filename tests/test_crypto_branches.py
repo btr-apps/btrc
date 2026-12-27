@@ -16,9 +16,28 @@ from pathlib import Path
 import real_headers
 from btrc.build import build
 from rsa_oracle import rsa_key
-from test_crypto_vectors import ECDH_GR, P384_G, X25519_NON_CANONICAL
 from test_stdlib_crypto_scripting import _SharedStoreTestCase
 from manifests import here, manifest
+
+# Non-canonical keys of Wycheproof's x25519_test.json that give a usable secret (tcId 87, 90, 91 and 99): RFC 7748 reduces them and ignores the top bit.
+X25519_NON_CANONICAL = [
+    ("ef" + "ff" * 30 + "7f", "0016b62af5cabde8c40938ebf2108e05d27fa0533ed85d70015ad4ad39762d54",
+     "b4d10e832714972f96bd3382e4d082a21a8333a16315b3ffb536061d2482360d"),
+    ("ff" * 31 + "7f", "98c2b08cbac14e15953154e3b558d42bb1268a365b0ef2f22725129d8ac5cb7f",
+     "9c034fcd8d3bf69964958c0105161fcb5d1ea5b8f8abb371491e42a7684c2322"),
+    ("02" + "00" * 30 + "80", "c0697b6f05e0f3433b44ea352f20508eb0623098a7770853af5ca09727340c4e",
+     "ed18b06da512cab63f22d2d51d77d99facd3c4502e4abf4e97b094c20a9ddf10"),
+    ("ff" * 32, "c85f08e60c845f82099141a66dc4583d2b1040462c544d33d0453b20b1a6377e",
+     "e9db74bc88d0d9bf046ddd13f943bccbe6dbb47d49323f8dfeedc4a694991a3c"),
+]
+
+# RFC 5903, section 8.1: the public point of the private key r.
+ECDH_GR = "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"
+
+# The base point of P-384 (SEC 2), as a peer's key.
+P384_G = (
+    "04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"
+    "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
 
 # One operation on a secret, named by the first argument; the secrets are the arguments after it.
 SECRET_OPERATIONS = """import Library.Core.Memory.Runtime;

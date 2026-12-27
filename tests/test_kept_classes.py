@@ -13,16 +13,20 @@ import unittest
 from pathlib import Path
 
 TOOL = Path(__file__).with_name("kept_classes.py")
-LANGUAGE = ("import os\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[3]\n\n\n"
-            "def build(package):\n    names = [each.read_text() for each in (ROOT / 'stdlib').glob('*/btrc.toml')]\n"
-            "    for folder in (ROOT / 'engine/python/btrc', ROOT / 'spec', package):\n"
+# An engine that opens every file of the library, and says which modules it has read.
+LANGUAGE = ("import os\nfrom pathlib import Path\nfrom types import SimpleNamespace\nROOT = Path(__file__).resolve().parents[3]\n\n\n"
+            "def build(package, *read):\n"
+            "    for folder in (ROOT / 'engine/python/btrc', ROOT / 'spec', *sorted((ROOT / 'stdlib').iterdir()), package):\n"
             "        for name in sorted(os.listdir(folder)):\n            if (folder / name).is_file():\n"
-            "                (folder / name).read_bytes()\n    return names\n")
+            "                (folder / name).read_bytes()\n"
+            "    return SimpleNamespace(steps=[SimpleNamespace(stage='parse', name=each) for each in read])\n")
 # A class builds a package of its own or runs one through the command, and one of them has nothing to do with btrc.
 TESTS = {"test_words": "import helper\n\n\nclass Words(unittest.TestCase):\n    def test_one(self):\n        self.assertTrue(helper.WORD)\n",
          "test_uses": "from btrc.build import ROOT, build\n\n\nclass Uses(unittest.TestCase):\n    def test_a(self):\n"
-                      "        build(ROOT / 'stdlib/A')\n\n    def test_b(self):\n        build(ROOT / 'stdlib/A')\n"
-                      "        build(ROOT / 'stdlib/B')\n",
+                      "        build(ROOT / 'tests/app', 'App.Main', 'Library.A.A')\n\n    def test_b(self):\n"
+                      "        build(ROOT / 'tests/app', 'App.Main', 'Library.B.B')\n",
+         "test_wrong": "from btrc.build import ROOT, build\n\n\nclass Wrong(unittest.TestCase):\n    def test_one(self):\n"
+                       "        build(ROOT / 'tests/app')\n",
          "test_runs": "import subprocess\nimport sys\nimport tempfile\nfrom pathlib import Path\n\n"
                       "TOML = '[package]\\nstdlib = [\"Library.B\"]\\n'\n\n\n"
                       "class Runs(unittest.TestCase):\n    def test_one(self):\n        with tempfile.TemporaryDirectory() as folder:\n"
@@ -34,8 +38,10 @@ TESTS = {"test_words": "import helper\n\n\nclass Words(unittest.TestCase):\n    
                        "            self.skipTest('no Metal here')\n",
          "test_always": "RUNS_ALWAYS = 'it asks the clock'\n\n\nclass Always(unittest.TestCase):\n    def test_one(self):\n        pass\n",
          "test_reads": "READS = ['docs']\n\n\nclass Reads(unittest.TestCase):\n    def test_one(self):\n        pass\n",
+         "test_asks": "import helper\nfrom pathlib import Path\n\n\nclass Asks(unittest.TestCase):\n    def test_one(self):\n"
+                      "        self.assertFalse(Path(helper.__file__).with_name('phone').exists())\n",
          "test_fails": "class Fails(unittest.TestCase):\n    def test_one(self):\n        self.fail('always')\n"}
-BUILDS = ["test_runs.Runs", "test_uses.Uses"]
+BUILDS = ["test_runs.Runs", "test_uses.Uses", "test_wrong.Wrong"]
 EACH_TIME = ["test_always.Always", "test_fails.Fails", "test_skips.Skips.test_there"]
 
 
@@ -56,7 +62,7 @@ class KeptClasses(unittest.TestCase):
             cls.write(f"tools/{name}/btrc.toml", '[package]\nname = "Tool"\nstdlib = ["Library.Core"]\n')
         for path, text in {"engine/python/btrc/__init__.py": "", "engine/python/btrc/build.py": LANGUAGE, "engine/python/btrc/cli.py": "TOOLS = {}\n",
                            "spec/language.btrd": "keywords\n", "docs/page.txt": "a page\n", "tests/helper.py": "import second\nWORD = second.WORD\n",
-                           "tests/second.py": "WORD = 'word'\n", "tests/__init__.py": "",
+                           "tests/second.py": "WORD = 'word'\n", "tests/__init__.py": "", "tests/app/Main.btrc": "void main() {}\n",
                            **{f"tests/{name}.py": f"import unittest\n{text}" for name, text in TESTS.items()}}.items():
             cls.write(path, text)
         cls.run_all()
@@ -94,15 +100,19 @@ class KeptClasses(unittest.TestCase):
         self.assertEqual(self.listed(), EACH_TIME)
 
     def test_a_helper_of_a_helper(self):
-        self.assertEqual(self.changed("tests/second.py"), ["test_words.Words"])
+        self.assertEqual(self.changed("tests/second.py"), ["test_asks.Asks", "test_words.Words"])
 
     def test_the_file_of_the_tests(self):
         self.assertEqual(self.changed("tests/test_words.py"), ["test_words.Words"])
 
-    def test_a_package_that_only_one_test_of_a_class_reads(self):
+    def test_a_module_that_a_build_has_read(self):
         # The class ran as a whole, so its record has what both of its tests read.
         self.assertEqual(self.changed("stdlib/B/B.btrc"), BUILDS)
-        self.assertEqual(self.changed("stdlib/C/C.btrc"), [])
+        self.assertEqual(self.changed("tests/app/Main.btrc"), ["test_uses.Uses", "test_wrong.Wrong"])
+
+    def test_a_module_that_a_build_only_opened(self):
+        # A build that names no module that it has read, since it stopped early, needs them all.
+        self.assertEqual(self.changed("stdlib/C/C.btrc"), ["test_wrong.Wrong"])
 
     def test_a_manifest_that_each_build_reads_for_its_name(self):
         self.assertEqual(self.changed("stdlib/C/btrc.toml"), BUILDS)
@@ -127,6 +137,11 @@ class KeptClasses(unittest.TestCase):
         os.utime(self.root / "stdlib/A/A.btrc")
         self.assertEqual(self.listed(), EACH_TIME)
 
+    def test_a_file_that_was_not_there(self):
+        self.write("tests/phone", "")
+        self.addCleanup((self.root / "tests/phone").unlink)
+        self.assertEqual([each for each in self.listed() if each not in EACH_TIME], ["test_asks.Asks"])
+
     def test_another_compiler_or_a_wish(self):
         everything = sorted(f"{name}.{re.search(r'class (\w+)', text)[1]}" for name, text in TESTS.items())
         self.assertEqual(self.listed(BTRC_CC="another"), everything)
@@ -145,8 +160,8 @@ class KeptClasses(unittest.TestCase):
         for name in ("test_a", "test_b"):
             self.assertEqual(self.tool("run", f"tests.test_uses.Uses.{name}", **kept).returncode, 0)
         self.assertNotIn("test_uses.Uses", self.listed(**kept))
-        self.write("stdlib/B/More.btrc", "class More {}\n")
-        self.addCleanup((self.root / "stdlib/B/More.btrc").unlink)
+        self.write("stdlib/B/B.btrc", "class Another {}\n")
+        self.addCleanup(self.write, "stdlib/B/B.btrc", "class B {}\n")
         self.assertEqual([each for each in self.listed(**kept) if "Uses" in each], ["test_uses.Uses.test_b"])
 
     def test_a_file_that_changes_while_the_tests_run(self):

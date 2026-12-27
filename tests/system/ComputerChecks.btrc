@@ -1,0 +1,29 @@
+//! What all programs use of the computer: that the numbers can be true, and that asking keeps nothing.
+
+import Library.Core.Memory.Runtime;
+import Library.Core.Time.Clock;
+import Library.System.{Computer, Env, ProcessMetrics, TargetOS};
+import SystemChecks.Checks;
+
+void checkComputer(Checks check) {
+	TargetOS system = PlatformInfo.current().target;
+	bool tellsMemory = system != TargetOS.IOS && system != TargetOS.IPadOS;
+	bool tellsProcessors = tellsMemory && system != TargetOS.Android;
+	ComputerUse before = Computer.use();
+	i64 end = Clock.monotonicMillis() + 500;
+	while (Clock.monotonicMillis() < end) {}
+	ComputerUse after = Computer.use();
+	f64? busy = after.busyProcessors(before);
+	// This loop kept one processor busy, or others did that kept the loop from running.
+	check.that(tellsProcessors ? busy != null && busy >= 0.5 && busy <= f64(Runtime.cpuCount()) : busy == null, f"{busy || -1.0} of {Runtime.cpuCount()} processors are busy");
+	check.that(before.busyProcessors(before) == null, "no time between the two moments");
+	i64? free = after.freeMemory;
+	check.that(tellsMemory ? free != null && free > 0 : free == null, f"{(free || -1) >> 20} MB of memory are free");
+
+	i64 own = ProcessMetrics.sample().rssBytes;
+	for (i64 i = 0; i < 2000; i += 1) {
+		Computer.use();
+	}
+	i64 grown = ProcessMetrics.sample().rssBytes - own;
+	check.that(grown < 8 << 20, f"2,000 questions keep {grown >> 10} KB");
+}

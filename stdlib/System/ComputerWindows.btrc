@@ -1,0 +1,20 @@
+//! The use of the whole computer on Windows.
+
+import Library.Core.Math;
+import Library.System.Computer;
+import Library.System.MetricsBackend;
+import Library.System.RawWinPseudo;
+
+/// The time of the kernel has that of the processors that rest in it.
+ProcessorTimes? platformProcessorTimes() {
+	var (idle, kernel, user) = GetSystemTimes();
+	u64 rests = filetimeUnits(idle);
+	return ProcessorTimes(filetimeUnits(kernel) + filetimeUnits(user) - rests, rests);
+}
+
+/// Windows promises a program its memory at once, in RAM or in the page file, and refuses more than both have. So the smaller one counts.
+i64? platformFreeMemory() {
+	MEMORYSTATUSEX memory = MEMORYSTATUSEX();
+	GlobalMemoryStatusEx(memory);
+	return Math.min(i64(memory.ullAvailPhys), i64(memory.ullAvailPageFile));
+}

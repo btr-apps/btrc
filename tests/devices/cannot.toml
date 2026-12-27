@@ -5,13 +5,6 @@
 # tests/packages says there itself what it needs.
 
 [[cannot]]
-why = "the guest has no network, so that Windows waits longer for a name than btrc does"
-on = ["windows"]
-tests = [
-	"tests.test_net_sockets.TestSockets.test_an_unknown_name_gives_the_code_of_the_system",
-]
-
-[[cannot]]
 why = "iOS lets no app start another program"
 on = ["iphone"]
 tests = [
@@ -230,32 +223,16 @@ why = "looks at this computer: sends a datagram or a reset from there, which nei
 on = ["android", "android-10", "windows"]
 tests = [
 	"tests.test_net_sockets.TestSockets.test_a_client_that_gave_up_does_not_end_the_listener",
-	"tests.test_net_sockets.TestSockets.test_a_datagram_says_when_it_was_cut",
 ]
 
 [[cannot]]
 why = "looks at this computer: at a server of it whose queue is full. `ssh` takes the connection in its place, or nobody listens there"
 on = ["windows"]
 tests = [
-	"tests.test_net_limits.TestDefaultDeadlines.test_connect",
 	"tests.test_net_sockets.TestNames.test_a_silent_address_costs_a_quarter_of_a_second",
 	"tests.test_net_sockets.TestNames.test_all_addresses_are_silent",
 	"tests.test_net_sockets.TestNames.test_an_address_that_answers_late_still_wins",
 	"tests.test_net_sockets.TestNames.test_the_families_take_turns",
-]
-
-[[cannot]]
-why = "Windows throws away what has arrived when the server then resets the connection"
-on = ["windows"]
-tests = [
-	"tests.test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed",
-]
-
-[[cannot]]
-why = "a new Windows has few roots, and gets another one when a certificate needs it"
-on = ["windows"]
-tests = [
-	"tests.test_net_trust.TestTrust.test_the_systems_own_roots_load",
 ]
 
 [[cannot]]
@@ -314,13 +291,6 @@ why = "looks at this computer: kills the command that starts the program, which 
 on = ["android", "android-10", "windows", "chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"tests.test_audio_recording.LastWriteTests.test_a_file_is_whole_up_to_the_last_part_after_a_crash",
-]
-
-[[cannot]]
-why = "looks at this computer: at its link-local addresses"
-on = ["android", "android-10", "windows"]
-tests = [
-	"tests.test_net_sockets.TestSockets.test_an_address_keeps_its_interface",
 ]
 
 [[cannot]]
@@ -427,64 +397,20 @@ why = "a page has no sockets"
 on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
 tests = [
 	"setUpClass (tests.test_crypto_memory.TestSecretsAreWiped)",
-	"setUpClass (tests.test_net_client_connections.TestClientConnections)",
-	"setUpClass (tests.test_net_http2_client.TestHTTP2Client)",
 	"setUpClass (tests.test_net_http2_server.TestHTTP2Server)",
 	"setUpClass (tests.test_net_http_server.TestHTTPServer)",
 	"setUpClass (tests.test_net_https_server.TestHTTPSServer)",
-	"setUpClass (tests.test_net_limits.TestChannelStream)",
-	"setUpClass (tests.test_net_limits.TestDefaultDeadlines)",
 	"setUpClass (tests.test_net_sockets.TestNames)",
 	"setUpClass (tests.test_net_sockets.TestSockets)",
 	"setUpClass (tests.test_net_trust.TestTrust)",
-	"setUpClass (tests.test_stdlib_tls_blocked_peer.TestBlockedPeer)",
 	"setUpClass (tests.test_stdlib_tls_records.TestRecordPath)",
 	"tests.test_crypto_answers.TestBrokenRandomSource.test_nothing_goes_on_without_random_numbers",
-	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_after_a_second_hello",
 	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_client",
 	"tests.test_crypto_pqc.TestPostQuantumCrypto.test_tls13_hybrid_x25519mlkem768_openssl_server",
-	"tests.test_net_client_certificates.TestClientCertificates.test_a_request_says_whose_certificate_it_came_with",
-	"tests.test_net_client_certificates.TestClientCertificates.test_a_thousand_connections",
 	"tests.test_net_client_certificates.TestClientCertificates.test_the_thread_sanitizer_finds_nothing",
-	"tests.test_net_limits.TestInsideSpawn.test_channel",
-	"tests.test_net_limits.TestInsideSpawn.test_http",
-	"tests.test_net_limits.TestInsideSpawn.test_tcp",
-	"tests.test_net_limits.TestInsideSpawn.test_tls_client",
-	"tests.test_net_limits.TestInsideSpawn.test_udp_names_and_signatures",
-	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_peer_that_never_reads",
-	"tests.test_net_limits.TestWriteDeadline.test_tcp_write_to_a_slow_peer_has_one_deadline",
-	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_peer_that_never_reads",
-	"tests.test_net_limits.TestWriteDeadline.test_tls_write_to_a_slow_peer_has_one_deadline",
-	"tests.test_stdlib_tls.TestStdlibTls13.test_adversarial_memory_transport_tls_and_http_framing",
-	"tests.test_stdlib_tls.TestStdlibTls13.test_closes_obligations_and_cross_target_check_only",
-	"tests.test_stdlib_tls.TestStdlibTls13.test_hello_retry_request_key_share_rules",
-	"tests.test_stdlib_tls.TestStdlibTls13.test_pure_btrc_tls13_loopback_p384_mtls_exporter_ipv6_timeout_and_hrr",
+	"tests.test_stdlib_tls.TestStdlibTls13.test_crypto_and_net_are_right_for_other_targets",
 	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own",
 	"tests.test_stdlib_tls_interop.TestStdlibTls13Interop.test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server",
-	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_client",
-	"tests.test_stdlib_tls_protocol.TestTlsProtocol.test_server",
-]
-
-[[cannot]]
-why = "a browser follows redirects, checks certificates and ends uploads itself, which these tests decide or look at. test_web_page has what a page can do"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_net_http.TestHttp.test_a_redirect_out_of_https_is_refused",
-	"tests.test_net_http.TestHttp.test_redirects_to_another_server",
-	"tests.test_net_http.TestHttp.test_redirects_to_the_same_server",
-	"tests.test_net_uploads.TestUploads.test_a_refusal_ends_the_upload",
-	"tests.test_net_uploads.TestUploads.test_a_server_that_gives_no_answer",
-	"tests.test_net_uploads.TestUploads.test_an_answer_is_read_after_the_write_has_failed",
-	"tests.test_net_uploads.TestUploads.test_an_answer_of_what_is_still_being_sent",
-	"tests.test_net_uploads.TestUploads.test_an_answer_that_never_ends",
-	"tests.test_net_uploads.TestUploads.test_interim_answers_do_not_end_the_upload",
-]
-
-[[cannot]]
-why = "a browser doesn't tell a page the status with which a server refused its web socket"
-on = ["chrome", "chrome-one-thread", "chrome-swiftshader", "safari"]
-tests = [
-	"tests.test_net_error_texts.TestErrorTexts.test_of_a_server_that_gives_no_answer",
 ]
 
 [[cannot]]
@@ -662,14 +588,6 @@ tests = [
 ]
 
 [[cannot]]
-why = "open: a shader for Direct3D 12 can't have a constant with `@specialize` yet, and the compiler says so"
-on = ["windows"]
-tests = [
-	"tests.test_gpu_specialize.Specialized.test_the_cpu_uses_them",
-	"tests.test_gpu_specialize.Specialized.test_the_gpu_uses_them",
-]
-
-[[cannot]]
 why = "the test compares with the numbers of the computer that builds, and Windows has others. tests/system has those of Windows"
 on = ["windows"]
 tests = [
@@ -682,13 +600,6 @@ why = "the test's program has C code that handles signals as Unix does. tests/sy
 on = ["windows"]
 tests = [
 	"tests.test_system_process.TestSystemProcess",
-]
-
-[[cannot]]
-why = "the test puts two folders into one variable with `:` between them, and Windows separates folders with `;`"
-on = ["windows"]
-tests = [
-	"tests.test_stdlib_net_xplat.TestStdlibNetCrossPlatform.test_pod_structs_ihashable_and_truststore_platform_list_sep",
 ]
 
 [[cannot]]
@@ -764,7 +675,6 @@ tests = [
 why = "open: Windows has Unix sockets, and btrc doesn't use them there yet"
 on = ["windows"]
 tests = [
-	"tests.test_net_sockets.TestSockets.test_a_limit_of_zero_takes_what_is_there",
 	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_answers_mcp_and_cross_target_web_c11",
 	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_driver_commands_can_report_stalls_without_owning_the_watchdog",
 	"tests.test_btrc_drive.TestBtrcDriveAndTestingUI.test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp",
@@ -794,6 +704,11 @@ on = ["iphone", "iphone27"]
 tests = [
 	"tests.test_main_values.MainValues.test_values_arrive_after_the_first_window_has_closed",
 ]
+
+[[cannot]]
+why = "the simulator's MTLCommandBuffer.GPUEndTime is wrong: it says 3.8 ms for 20 million steps that wait for each other, and the program waits 608 ms"
+on = ["iphone", "iphone27", "ipad"]
+tests = ["tests.test_stdlib_gpu_xplat.GpuXplatTests.test_a_frame_that_the_gpu_finishes_late_is_late"]
 
 [[cannot]]
 why = "qemu gives a child of `vfork` memory of its own, so glibc never hears that a program couldn't be started"

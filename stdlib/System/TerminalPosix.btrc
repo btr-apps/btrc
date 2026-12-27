@@ -22,7 +22,6 @@ i64 writePosixFd(i32 fd, const MemoryRange<u8> bytes) {
 			passInterrupted(e);
 		}
 	}
-	return 0;
 }
 
 void writeAllPosixFd(i32 fd, string text) {
@@ -61,5 +60,4 @@ i64 platformStdioRead(MemoryRange<u8> buffer) {
 			passInterrupted(e);
 		}
 	}
-	return 0;
 }
