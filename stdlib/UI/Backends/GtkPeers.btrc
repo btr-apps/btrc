@@ -560,6 +560,40 @@ Handle<View> openerIn(ViewTree tree, Handle<View> node) {
 	return Handle();
 }
 
+/// Tells the session of `host` what a person did with the control of `node`, by what GTK shows in it now.
+void useControl(ControlHost host, Handle<View> node, NodePeer peer) {
+	ControlKind kind = peer.kind;
+	if (kind == ControlKind.Button) {
+		host.dispatchClick(node);
+	} else if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
+		bool isOn = isOnNow(kind, peer.widget);
+		if (host.tree.isChecked(node) == isOn) {
+			host.withQuiet(() => {
+				host.tree.setChecked(node, !isOn);
+			});
+		}
+		host.dispatchToggle(node);
+	} else if (kind == ControlKind.Slider) {
+		host.dispatchSlider(node, gtk_range_get_value(peer.widget), false);
+	} else if (kind == ControlKind.Picker) {
+		u32 chosen = gtk_drop_down_get_selected(peer.widget);
+		if (chosen != NOTHING_CHOSEN) {
+			host.dispatchSelect(node, i64(chosen));
+		}
+	} else if (kind == ControlKind.SegmentedControl) {
+		SegmentPeer? segments = peer.segments;
+		i64 chosen = segments == null ? -1 : segments.chosen;
+		if (chosen >= 0 && chosen != host.tree.selectedIndexOf(node)) {
+			host.dispatchSelect(node, chosen);
+		}
+	} else if (isGtkField(kind)) {
+		string text = gtk_editable_get_text(peer.widget) || "";
+		if (text != host.tree.textOf(node)) {
+			host.dispatchSetText(node, text);
+		}
+	}
+}
+
 /// Tells a screen reader which items the widgets of `peers` show.
 void syncItems(HandleMap<View, NodePeer> peers, ControlHost host) {
 	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {

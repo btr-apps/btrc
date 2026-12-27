@@ -576,38 +576,11 @@ public class GtkBackend implements IUIBackend, IUIQuestions, IFrameCapture {
 		if (host == null || peer == null || self.syncing > 0 || !host.tree.isValid(handle)) {
 			return;
 		}
-		ControlKind kind = peer.kind;
-		if (kind == ControlKind.Button) {
-			host.dispatchClick(handle);
-		} else if (kind == ControlKind.Switch || kind == ControlKind.Disclosure) {
-			bool isOn = isOnNow(kind, peer.widget);
-			if (host.tree.isChecked(handle) == isOn) {
-				host.withQuiet(() => {
-					host.tree.setChecked(handle, !isOn);
-				});
-			}
-			host.dispatchToggle(handle);
-		} else if (kind == ControlKind.Slider) {
+		if (peer.kind == ControlKind.Slider) {
 			self.sliders.move(handle, peer);
-			host.dispatchSlider(handle, gtk_range_get_value(peer.widget), false);
 			self.askForFrame();
-		} else if (kind == ControlKind.Picker) {
-			u32 chosen = gtk_drop_down_get_selected(peer.widget);
-			if (chosen != NOTHING_CHOSEN) {
-				host.dispatchSelect(handle, i64(chosen));
-			}
-		} else if (kind == ControlKind.SegmentedControl) {
-			SegmentPeer? segments = peer.segments;
-			i64 chosen = segments == null ? -1 : segments.chosen;
-			if (chosen >= 0 && chosen != host.tree.selectedIndexOf(handle)) {
-				host.dispatchSelect(handle, chosen);
-			}
-		} else if (isGtkField(kind)) {
-			string text = gtk_editable_get_text(peer.widget) || "";
-			if (text != host.tree.textOf(handle)) {
-				host.dispatchSetText(handle, text);
-			}
 		}
+		useControl(host, handle, peer);
 	}
 
 	/// Ends the change of a text when a person leaves its field.
