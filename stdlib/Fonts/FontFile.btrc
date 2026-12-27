@@ -1,12 +1,13 @@
 //! FontFile: a TrueType file, whose letters and settings are read from it.
 
-import Library.Fonts.{FontAxes, FontFace, FontPart, GlyphTable, LayoutTable, LetterMap};
+import Library.Fonts.{FontAxes, FontFace, FontPart, FontTracking, GlyphTable, LayoutTable, LetterMap};
 
 const u32 TRUE_TYPE = 0x00010000;
 const u32 APPLE_TRUE_TYPE = 0x74727565;
 const i64 MOST_TABLES = 64;
 /// The code of `0`. The other digits follow it.
 const i64 FIRST_DIGIT = 48;
+const i64 COLON = 58;
 /// No font that an app brings is larger, and a larger one would only take its memory.
 const i64 MOST_BYTES = 67108864;
 
@@ -81,6 +82,9 @@ public class FontFile {
 	const GlyphTable glyphs;
 	/// The digits with equal widths, from 0 on.
 	const Vector<i64> equalDigits;
+	/// The colon between two digits, as in a time. Many fonts have a higher one for that.
+	const i64 raisedColon;
+	const FontTracking tracking;
 
 	/// Reads `bytes`, which has to stay as it is.
 	public FontFile(const MemoryRange<u8> bytes) {
@@ -114,15 +118,29 @@ public class FontFile {
 		}
 		FontPart? others = tables.find("GSUB");
 		self.equalDigits = others == null ? digits : replaced(others, "tnum", digits, glyphs);
+		i64 colon = letters.glyphOf(COLON);
+		self.raisedColon = others == null ? colon : replacedBetween(others, "calt", digits[1], colon, digits[1], glyphs);
+		self.tracking = FontTracking(tables.find("trak"), 1.0 / f64(units));
 	}
 
 	/// The font at one `weight`, drawn for texts of the size `cut`. What the file has no axis for stays as it is, and a number beyond its axis is
 	/// the last one on it. Making a face reads all widths and pairs, so whoever draws keeps it.
 	public FontFace face(f64 weight = 400.0, f64? cut = null) {
-		Vector<(string, f64)> settings = [("wght", weight)];
-		if (cut != null) {
-			settings.push(("opsz", cut));
-		}
-		return FontFace(self, self.settings.placesOf(settings));
+		return FontFace(self, self.numbersAt(settingsOf(weight, cut)));
 	}
+
+	/// The numbers of the font with its axes at `settings`, each a name such as `wght` and a number, for a `FontFace`. An axis that isn't there stays
+	/// as it is.
+	@send public FaceNumbers numbersAt(Vector<(string, f64)> settings) {
+		return FaceNumbers(self, self.settings.placesOf(settings));
+	}
+}
+
+/// The axes that most fonts have, for `numbersAt`.
+public Vector<(string, f64)> settingsOf(f64 weight, f64? cut) {
+	Vector<(string, f64)> settings = [("wght", weight)];
+	if (cut != null) {
+		settings.push(("opsz", cut));
+	}
+	return settings;
 }

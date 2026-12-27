@@ -1,6 +1,7 @@
 //! How a theme sets its texts.
 
 import Library.Fonts.FontFamily;
+import Library.Fonts.System.InstalledFont;
 import Library.UI.ThemeCatalog;
 
 /// What a text belongs to, since some makers have a family for each. `Control` is what a person acts on, with the names and numbers around
@@ -24,7 +25,8 @@ public struct Fit {
 /// once, and writes its texts in the numbers of the original.
 ///
 /// A font that stands in for another has other proportions. `size`, `ascent`, `descent`, `cut` and `fits` correct that where the shipped one is
-/// used, so that a text of 14 points has the height, the length, the place and the thickness that it has in the original.
+/// used, so that a text of 14 points has the height, the length, the place and the thickness that it has in the original. The system's font needs
+/// none of that.
 public class Typeface {
 	/// The family that the app brings with it. Its licence allows that.
 	public const FontFamily shipped;
@@ -43,6 +45,8 @@ public class Typeface {
 	/// By weight, and by size within one weight. Between two of them the numbers go evenly from one to the other, and beyond the last they stay.
 	/// Without any, the shipped font gets the original's weight and nothing more.
 	public const Vector<Fit> fits;
+	/// The one of these families that the system here has and that can be read, or null.
+	public const FontSource? installed;
 
 	public Typeface(FontFamily shipped, string? onApple = null, string? onWindows = null, string? onAndroid = null, string? onLinux = null, f64 size = 1.0, f64? ascent = null, f64? descent = null, f64? cut = null, Vector<Fit>? fits = null) {
 		self.shipped = shipped;
@@ -55,6 +59,7 @@ public class Typeface {
 		self.descent = descent;
 		self.cut = cut;
 		self.fits = fits == null ? [] : fits;
+		self.installed = installedFont(onApple, onWindows, onAndroid, onLinux);
 	}
 
 	/// What the shipped font needs for a text of `weight` and `size`.

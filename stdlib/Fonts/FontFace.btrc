@@ -55,6 +55,25 @@ public struct LineSetting {
 	public const ILetterSource? others = null;
 }
 
+/// The widths and the pairs of a font at one setting of its axes. They are all that takes long to read, and they hold nothing of the file. So another
+/// thread can read them for a file that several have.
+public class FaceNumbers {
+	const MemoryRange<f32> places;
+	const MemoryRange<f32> widths;
+	const Kerning kerning;
+
+	FaceNumbers(FontFile file, MemoryRange<f32> places) {
+		self.places = places;
+		self.widths = widthsOf(file, places);
+		FontPart? kinds = file.tables.find("GDEF");
+		FontVariations? changes = null;
+		if (places.length > 0 && kinds != null && kinds.length >= 18 && kinds.u16At(2) >= 3 && kinds.u32At(14) != 0) {
+			changes = FontVariations(kinds.from(kinds.u32At(14)), places);
+		}
+		self.kerning = Kerning(file.tables.find("GPOS"), file.glyphCount, file.unit, changes);
+	}
+}
+
 /// A font at one setting of its axes. Nothing in it changes. All lengths are parts of the text's size.
 public class FontFace implements IGlyphShapes {
 	public const FontFile file;
@@ -71,9 +90,12 @@ public class FontFace implements IGlyphShapes {
 	private const MemoryRange<f32> widths;
 	private const Kerning kerning;
 
-	FontFace(FontFile file, MemoryRange<f32> places) {
+	/// `numbers` are those of `file`.
+	public FontFace(FontFile file, FaceNumbers numbers) {
 		self.file = file;
-		self.places = places;
+		self.places = numbers.places;
+		self.widths = numbers.widths;
+		self.kerning = numbers.kerning;
 		FontPart lines = file.tables.need("hhea");
 		f64 unit = f64(file.unit);
 		self.ascent = f64(lines.i16At(4)) * unit;
@@ -88,13 +110,6 @@ public class FontFace implements IGlyphShapes {
 		}
 		self.capHeight = capHeight;
 		self.xHeight = xHeight;
-		self.widths = widthsOf(file, places);
-		FontPart? kinds = file.tables.find("GDEF");
-		FontVariations? changes = null;
-		if (places.length > 0 && kinds != null && kinds.length >= 18 && kinds.u16At(2) >= 3 && kinds.u32At(14) != 0) {
-			changes = FontVariations(kinds.from(kinds.u32At(14)), places);
-		}
-		self.kerning = Kerning(file.tables.find("GPOS"), file.glyphCount, file.unit, changes);
 	}
 
 	/// The outline for `code`, or 0 if the font doesn't have the letter.
@@ -105,6 +120,11 @@ public class FontFace implements IGlyphShapes {
 	/// How far it is from the origin of `glyph` to that of the next letter.
 	@inline public f32 widthOf(i64 glyph) {
 		return self.widths[glyph];
+	}
+
+	/// How much room the font itself wants between any two letters of a text that is `size` points large, as part of that size.
+	public f64 trackingAt(f64 size) {
+		return self.file.tracking.at(size);
 	}
 
 	/// How much closer or farther than usual `right` stands after `left`.
@@ -166,14 +186,22 @@ public struct FontPen {
 	public f64 length = 0.0;
 	/// The space that comes before the next letter.
 	private f64 after = 0.0;
+	/// What the font itself wants between two letters, as part of the size.
+	private const f64 own;
 
 	public FontPen(FontFace? face, LineSetting setting) {
 		self.face = face;
 		self.setting = setting;
+		self.own = face == null ? 0.0 : face.trackingAt(setting.size);
 	}
 
 	/// Goes past the letter `code`, and returns where its origin is.
 	@mut public f64 add(i64 code) {
+		return self.addLetter(code, false);
+	}
+
+	/// The same, with the higher form of a colon that stands between two digits.
+	@mut private f64 addLetter(i64 code, bool isRaised) {
 		bool isSpace = code == SPACE || code == NO_BREAK_SPACE || code == TAB;
 		self.isSeen = !isSpace && !isOnlySign(code);
 		if (!self.isSeen && !isSpace) {
@@ -186,13 +214,13 @@ public struct FontPen {
 		if (face == null) {
 			self.length = place + PLAIN_WIDTH * f64(Unicode.charWidth(i32(code))) * size;
 		} else {
-			i64 next = face.glyphOf(isSpace ? SPACE : code, self.setting.hasEqualDigits);
+			i64 next = isRaised ? face.file.raisedColon : face.glyphOf(isSpace ? SPACE : code, self.setting.hasEqualDigits);
 			place += self.glyph < 0 || self.shapes != null ? 0.0 : f64(face.between(self.glyph, next)) * size;
 			self.length = place + f64(face.widthOf(next)) * size;
 			self.glyph = next;
 			self.shapes = null;
 		}
-		self.after = (self.setting.tracking + (isSpace ? self.setting.wordSpace : 0.0)) * size;
+		self.after = (self.own + self.setting.tracking + (isSpace ? self.setting.wordSpace : 0.0)) * size;
 		self.place = place;
 		return place;
 	}
@@ -217,7 +245,7 @@ public struct FontPen {
 				return end;
 			}
 		}
-		self.add(i64(code));
+		self.addLetter(i64(code), i64(code) == COLON && isDigitAt(text, at - 1) && isDigitAt(text, at + 1));
 		return at + Math.max(1, bytes);
 	}
 
@@ -236,6 +264,11 @@ public struct FontPen {
 			at = self.addNext(text, at);
 		}
 	}
+}
+
+/// Whether one of the digits from 0 to 9 is at the byte `at` of `text`.
+@inline bool isDigitAt(string text, i64 at) {
+	return at >= 0 && at < text.length && text.byteAt(at) >= u8(FIRST_DIGIT) && text.byteAt(at) < u8(FIRST_DIGIT + 10);
 }
 
 /// Whether the sign at the byte `at` of `text` is U+FE0F, which asks for the letter before it as a picture with colors.

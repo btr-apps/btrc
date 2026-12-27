@@ -1,0 +1,97 @@
+//! The system's own font, read by us, has the widths and the letters that the system itself sets and draws. Systems whose font we don't read yet
+//! have nothing to compare.
+
+import Library.Fonts.{FontFace, FontFamily, FontFile, GlyphOutline, GlyphPicture};
+import Library.Fonts.System.{DrawnText, InstalledFont, SystemText};
+import Library.Testing.{Expect, Test};
+
+/// How many pixels a point has in these pictures.
+const f64 SCALE = 8.0;
+
+FontFace? installedFace(FontSource? source, FontFile? file, f64 weight, f64 size) {
+	if (source == null || file == null) {
+		return null;
+	}
+	var (axis, cut) = source.axesFor(weight, size);
+	return FontFace(file, file.numbersAt(installedAxes(source.file, axis, cut)));
+}
+
+FontFile? installedFile(FontSource? source) {
+	return source == null ? null : FontFile(readInstalledFont(source.file));
+}
+
+@test void aLineIsAsLongAsTheSystemSetsIt() {
+	FontSource? source = installedFont(".AppleSystemUIFont", null, null, null);
+	FontFile? file = installedFile(source);
+	Vector<f64> sizes = [9.0, 11.0, 13.0, 15.0, 17.0, 20.0, 26.0, 34.0, 100.0];
+	for isBold in [false, true] {
+		SystemPen pen = SystemPen(isBold);
+		for size in sizes {
+			FontFace? face = installedFace(source, file, isBold ? 700.0 : 400.0, size);
+			for text in ["Library", "Late Night Drive", "AVATo Type.", "3:45", "12:30 – 1,204.75", "Straße für Žluťoučký"] {
+				if (face == null) {
+					continue;
+				}
+				DrawnText drawn = Expect.notNull(pen.draw(text, size, SCALE), text);
+				// The system counts the room after the last letter too.
+				f64 length = face.setLine(text, 0, text.length, LineSetting(size)) + face.trackingAt(size) * size;
+				Expect.near(length, drawn.advance / SCALE, 0.002 * size, f"{text} at {size}, bold: {isBold}");
+			}
+		}
+	}
+}
+
+@test void aLetterHasTheSystemsOutline() {
+	FontSource? source = installedFont(".AppleSystemUIFont", null, null, null);
+	FontFile? file = installedFile(source);
+	GlyphSpace space = GlyphSpace();
+	Vector<f64> sizes = [13.0, 26.0, 60.0];
+	for isBold in [false, true] {
+		SystemPen pen = SystemPen(isBold);
+		for size in sizes {
+			FontFace? face = installedFace(source, file, isBold ? 700.0 : 400.0, size);
+			for letter in ["R", "g", "8", "&"] {
+				if (face != null) {
+					Expect.isTrue(apart(face, letter, Expect.notNull(pen.draw(letter, size, SCALE), letter), size * SCALE, space) < 0.01, f"{letter} at {size}, bold: {isBold}");
+				}
+			}
+		}
+	}
+}
+
+/// How much of the letter in `drawn` isn't covered in ours, and the other way round, as part of all that it covers.
+f64 apart(FontFace face, string letter, DrawnText drawn, f64 pixels, GlyphSpace space) {
+	i64 glyph = face.glyphOf(i64(letter.byteAt(0)));
+	GlyphBounds bounds = GlyphPicture.boundsOf(face, glyph, pixels, 0.0, space);
+	MemoryRange<u8> own = MemoryRange.allocate<u8>(bounds.width * bounds.height);
+	GlyphPicture.draw(face, glyph, pixels, 0.0, space, own, bounds.width);
+	i64 all = 0;
+	i64 different = 0;
+	for (i64 y = Math.min(bounds.top, drawn.top); y < Math.max(bounds.top + bounds.height, drawn.top + drawn.height); y += 1) {
+		for (i64 x = Math.min(bounds.left, drawn.left); x < Math.max(bounds.left + bounds.width, drawn.left + drawn.width); x += 1) {
+			i64 ours = coverAt(own, 1, 0, x - bounds.left, y - bounds.top, bounds.width, bounds.height);
+			i64 theirs = coverAt(drawn.pixels, 4, 3, x - drawn.left, y - drawn.top, drawn.width, drawn.height);
+			all += theirs;
+			different += Math.abs(ours - theirs);
+		}
+	}
+	return f64(different) / f64(Math.max(all, 1));
+}
+
+/// One pixel of a picture with `bytes` bytes for each, or 0 outside of it.
+i64 coverAt(const MemoryRange<u8> pixels, i64 bytes, i64 at, i64 x, i64 y, i64 width, i64 height) {
+	return x < 0 || y < 0 || x >= width || y >= height ? 0 : i64(pixels[(y * width + x) * bytes + at]);
+}
+
+@test void theFontWithEqualWidthsHasThem() {
+	FontSource? source = installedFont(".AppleSystemUIFontMonospaced", null, null, null);
+	FontFace? face = installedFace(source, installedFile(source), 600.0, 13.0);
+	if (face != null) {
+		Expect.equal(face.widthOf(face.glyphOf('i')), face.widthOf(face.glyphOf('W')));
+	}
+}
+
+@test void aFamilyThatNobodyHasIsNotRead() {
+	Expect.isTrue(installedFont("Papyrus of nobody", "Papyrus of nobody", "Papyrus of nobody", "Papyrus of nobody") == null);
+	Expect.isTrue(installedFont(null, null, null, null) == null);
+}
