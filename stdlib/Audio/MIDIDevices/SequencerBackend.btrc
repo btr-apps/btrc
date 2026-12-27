@@ -69,7 +69,8 @@ class SequencerSource {
 /// Several threads use it.
 class Sequencer {
 	private const FileDescriptor file;
-	private const i32 ownClient;
+	/// The program's number, by which others know it.
+	const i32 client;
 	private const i32 ownQueue;
 	private const i32 newsPort;
 	private const bool ownPackets;
@@ -81,7 +82,7 @@ class Sequencer {
 		self.file = file;
 		i32 raw = file.raw();
 		var (_, client) = sequencerNumber(raw, u32(SNDRV_SEQ_IOCTL_CLIENT_ID()));
-		self.ownClient = client;
+		self.client = client;
 		self.ownPackets = introduce(raw, client);
 		snd_seq_queue_info queue = snd_seq_queue_info();
 		queue.owner = client;
@@ -103,9 +104,6 @@ class Sequencer {
 		file.writeBytes(event);
 	}
 
-	/// The program's number, by which others know it.
-	@noThrow @realtime @send i32 client { get => self.ownClient; }
-
 	/// The number of the open file, for the calls below.
 	@send i32 raw() {
 		return self.file.raw();
@@ -124,11 +122,11 @@ class Sequencer {
 
 	/// Opens a port for what one device plays.
 	@send i32 listen(snd_seq_addr sender, MIDISource source) {
-		i32 port = makePort(self.file.raw(), self.ownClient, "in", u32(SNDRV_SEQ_PORT_CAP_WRITE()));
+		i32 port = makePort(self.file.raw(), self.client, "in", u32(SNDRV_SEQ_PORT_CAP_WRITE()));
 		self.sources.lock().value.push(SequencerSource(port, EventReader(source)));
 		snd_seq_port_subscribe wish = snd_seq_port_subscribe();
 		wish.sender = sender;
-		wish.dest = snd_seq_addr(u8(self.ownClient), u8(port));
+		wish.dest = snd_seq_addr(u8(self.client), u8(port));
 		wish.queue = u8(self.ownQueue);
 		wish.flags = u32(SNDRV_SEQ_PORT_SUBS_TIMESTAMP() | SNDRV_SEQ_PORT_SUBS_TIME_REAL());
 		try {
@@ -142,9 +140,9 @@ class Sequencer {
 
 	/// Opens a port that sends to one device.
 	@send i32 connect(snd_seq_addr destination) {
-		i32 port = makePort(self.file.raw(), self.ownClient, "out", u32(SNDRV_SEQ_PORT_CAP_READ()));
+		i32 port = makePort(self.file.raw(), self.client, "out", u32(SNDRV_SEQ_PORT_CAP_READ()));
 		snd_seq_port_subscribe wish = snd_seq_port_subscribe();
-		wish.sender = snd_seq_addr(u8(self.ownClient), u8(port));
+		wish.sender = snd_seq_addr(u8(self.client), u8(port));
 		wish.dest = destination;
 		try {
 			subscribe(self.file.raw(), wish);
@@ -159,7 +157,7 @@ class Sequencer {
 	@noThrow @send void leave(i32 port) {
 		try {
 			snd_seq_port_info info = snd_seq_port_info();
-			info.addr = snd_seq_addr(u8(self.ownClient), u8(port));
+			info.addr = snd_seq_addr(u8(self.client), u8(port));
 			sequencerPort(self.file.raw(), u32(SNDRV_SEQ_IOCTL_DELETE_PORT()), info);
 		} catch (IError isGone) {}
 		try {
@@ -221,9 +219,9 @@ class Sequencer {
 					break;
 				}
 				if (event.port == self.newsPort && !event.hasPacket) {
-					isRunning = event.kind != EVENT_END || event.sender != self.ownClient;
+					isRunning = event.kind != EVENT_END || event.sender != self.client;
 					// Its own ports are no news.
-					if (event.kind >= EVENT_FIRST_NEWS && event.kind <= EVENT_LAST_NEWS && i32(event.first & 0xFF) != self.ownClient) {
+					if (event.kind >= EVENT_FIRST_NEWS && event.kind <= EVENT_LAST_NEWS && i32(event.first & 0xFF) != self.client) {
 						changes.tell();
 					}
 				} else {
@@ -272,7 +270,7 @@ class Sequencer {
 			event[0] = EVENT_END;
 			event[EVENT_QUEUE] = NO_QUEUE;
 			event[EVENT_SOURCE + 1] = u8(self.newsPort);
-			event[EVENT_DESTINATION] = u8(self.ownClient);
+			event[EVENT_DESTINATION] = u8(self.client);
 			event[EVENT_DESTINATION + 1] = u8(self.newsPort);
 			self.file.writeBytes(event);
 		} catch (IError neverComes) {}

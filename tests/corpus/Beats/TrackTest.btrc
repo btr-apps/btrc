@@ -1,0 +1,38 @@
+//! TrackTest: a test for each way in which one can end.
+
+import Beats.Track;
+import Library.Testing.{Expect, Test};
+
+class Node {
+	public Node? next = null;
+}
+
+/// What a track does.
+class TrackTest {
+	@test void addsAll() {
+		Expect.equal(Track().sum(0), 6);
+	}
+
+	@test void isWrong() {
+		Expect.equal(Track().sum(0), 7);
+	}
+
+	@test void leavesARing() {
+		Node node = Node();
+		node.next = node;
+	}
+
+	@test void printsMore() {
+		Test.prints(["6"]);
+		Console.print(Track().sum(0));
+		Console.print("and more");
+	}
+
+	@test void isElsewhere() {
+		Test.needs(TestNeed.Browser);
+	}
+
+	@test(timeoutMs = 100) void hangs() {
+		while (Track().sum(0) == 6) {}
+	}
+}

@@ -1,6 +1,7 @@
 //! PNGDecoder: reads every kind of PNG: 1 to 16 bits per sample, gray, RGB, palette and alpha, interlaced or not.
 
 import Library.Core.Bytes.{Bytes, CRC32};
+import Library.Core.Concurrency.Thread;
 import Library.Image.{ColorProfile, ColorSpace, DecodeLimit, DecodedRows, Exif, Image, ImageHeaders, PixelFormat, PNGChunks, PNGRows};
 
 /// Deflate makes at most this many bytes of one: a copy of 258 bytes takes 2 bits.
@@ -408,6 +409,7 @@ class PNGDecoder {
 				if (source.inputUsed > self.confirmedBytes) {
 					unconfirmed = Math.min(unconfirmed, pass.y + row * pass.stepY);
 				}
+				Thread.giveWay();
 			}
 		}
 		if (missing == self.height) {
@@ -462,6 +464,7 @@ class PNGDecoder {
 		i64 downStep = 8 >> (Math.max(first - 1, 0) / 2);
 		bool addsColumns = first % 2 == 1;
 		for (i64 y = 0; y < end; y += 1) {
+			Thread.giveWay();
 			bool isInPass = y / downStep < row;
 			i64 step = 0;
 			if (y % downStep == 0) {

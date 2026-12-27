@@ -1,0 +1,22 @@
+//! What a closure on another thread may do: use what it makes, and change nothing that another thread can change.
+
+import ConcurrencyTests.Threads.AnOverrideKeepsTheRestrictionsOfItsCallers.Base;
+import ConcurrencyTests.Threads.AnOverrideKeepsTheRestrictionsOfItsCallers.Loud;
+import Library.Testing.Test;
+
+@realtime i64 tick(Base base) {
+	return base.size();
+}
+
+@ui i64 draw(Base base) {
+	return base.size();
+}
+
+@test void anOverrideKeepsTheRestrictionsOfItsCallers() {
+	Test.prints(["4", "2"]);
+	Console.print(tick(Loud()) + draw(Loud()));
+	Console.print(spawn(() => {
+		Base mine = Loud();
+		return mine.size();
+	}).join());
+}

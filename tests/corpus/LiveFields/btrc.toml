@@ -1,0 +1,4 @@
+# A program for live reload that starts again after most edits of its one class.
+[package]
+name = "LiveFields"
+stdlib = ["Library.Core"]

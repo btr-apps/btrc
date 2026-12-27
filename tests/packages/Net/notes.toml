@@ -25,7 +25,6 @@
 "test_net_windows.TestNetOnWindows.test_on_windows" = "it goes inside a copy of the library, in Wine"
 "test_net_windows.TestNetOnWindows.test_on_phones" = "it builds for phones and looks at what C says"
 "test_net_windows.TestNetOnWindows.test_on_this_machine" = "it goes inside a copy of the library"
-"test_stdlib_tls.TestStdlibTls13.test_crypto_and_net_are_right_for_other_targets" = "it builds for other systems and looks at the C"
 "test_stdlib_tls_interop.TestStdlibTls13Interop.test_live_openssl3_interop_p384_mtls_https_redirects_gzip_and_s_server" = "OpenSSL is the other side"
 "test_stdlib_tls_interop.TestStdlibTls13Interop.test_an_openssl_client_with_p384_and_a_certificate_of_its_own" = "OpenSSL is the client"
 "test_stdlib_tls_records.TestRecordPath.test_nothing_is_allocated_for_records_of_one_length" = "it goes inside a copy of the library"

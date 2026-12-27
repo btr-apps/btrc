@@ -1,0 +1,57 @@
+//! ScopePlace: memory for a scope of the browser that runs the program and has no thread of it.
+
+import Library.Interop.Web.RawPage;
+
+/// What a scope of the browser needs of the program's memory to run a function of it, such as an audio worklet, whose thread the browser
+/// makes: a stack and thread variables of its own, and a block of bytes that it gives the function to read and write.
+///
+/// The scope runs the same program on the same memory. It can wait for nothing there, so the function has to be a `realtime` callback.
+/// Nothing else may use the place, and it has to stay until the browser has ended the scope.
+public class ScopePlace {
+	/// What the browser's class `ProgramScope` gets.
+	public const i64 address;
+	/// Where the bytes are: at the beginning of the stack, which goes on below them.
+	public const i64 block;
+
+	/// A place with a block of `bytes` bytes, of the megabyte that the stack has.
+	public ScopePlace(@range(min = 1, max = 524288) i64 bytes) {
+		i64 address = i64(ProgramPage_place());
+		if (address == 0) {
+			throw StateError("the page's program has no memory for a scope of the browser");
+		}
+		self.address = address;
+		self.block = address - (bytes + 15) / 16 * 16;
+	}
+
+	@send public ~ScopePlace() {
+		try {
+			ProgramPage_drop(f64(self.address));
+		} catch (IError neverComes) {}
+	}
+}
+
+/// The first part of a scope's script: a function that makes the program from the scope's `ProgramScope`.
+///
+/// Its result has `call`, the function that the scope calls with the arguments of the callback and then `context`, and `fail`, which ends the
+/// program with an error through the scope's port. A scope makes the program once, however many functions it calls. The program asks the
+/// system for nothing there but the time.
+public string scopeScript() {
+	return string.join([
+		"let made = null, said = '';",
+		"const programOf = (given) => {",
+		"if (made === null) {",
+		"const words = new Uint32Array(given.memory.buffer), bytes = new Uint8Array(given.memory.buffer), imports = {};",
+		"const now = (clock) => { const time = globalThis.performance ? performance.timeOrigin + performance.now() : Date.now(); return clock === 0 ? time : time - given.origin; };",
+		"const system = {",
+		"clock_time_get: (clock, _precision, to) => { const time = now(clock), high = Math.floor(time / 4294.967296); words[to / 4] = Math.max(time * 1000000 - high * 4294967296, 0); words[to / 4 + 1] = high; return 0; },",
+		"fd_write: (_file, list, count, written) => { let all = 0; for (let at = list / 4; at < list / 4 + count * 2; at += 2) { for (let each = 0; each < words[at + 1]; each++) said += String.fromCharCode(bytes[words[at] + each]); all += words[at + 1]; } words[written / 4] = all; return 0; },",
+		"};",
+		"for (const { module, name, kind } of WebAssembly.Module.imports(given.compiled)) (imports[module] = imports[module] || {})[name] = kind === 'memory' ? given.memory : system[name] || (() => { throw new Error('a function that runs in ' + globalThis.constructor.name + ' needs ' + name); });",
+		"made = new WebAssembly.Instance(given.compiled, imports).exports;",
+		"made.__stack_pointer.value = given.block;",
+		"made.__wasm_init_tls(given.place);",
+		"}",
+		"return { call: made.__indirect_function_table.get(given.call), context: given.context, fail: (port, error) => port.postMessage(said + (error.stack || error)) };",
+		"};",
+	], "\n");
+}

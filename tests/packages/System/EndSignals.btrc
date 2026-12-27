@@ -1,0 +1,10 @@
+//! Restores `SIGINT` and `SIGHUP` to their default actions before testing `EndRequest`.
+//! A non-interactive shell ignores `SIGINT` for background jobs, and `nohup` ignores `SIGHUP`.
+
+import SystemTests.RawEndSignals;
+
+void resetEndSignals() {
+	sigaction standard = sigaction();
+	setAction(i32(SIGINT()), standard);
+	setAction(i32(SIGHUP()), standard);
+}

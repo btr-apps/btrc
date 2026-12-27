@@ -1,0 +1,26 @@
+//! A range of objects whose destructor writes a static field, in a program that starts another one.
+//!
+//! Two lines wait for a repair of the compiler and are comments until then. With them, a correct program gets E0136 in ByteQueue,
+//! ChildGuard and ChildPipe: a range of bytes keeps an `IStoragePin`, so the check takes it for one that could end the objects here.
+
+import Library.Testing.{Expect, Test};
+// import Library.System.Process;
+
+class Count {
+	public static i64 ended = 0;
+}
+
+class Counted {
+	~Counted() {
+		Count.ended += 1;
+	}
+}
+
+@test void aRangeOfObjectsAndAChildProcessAreInOneProgram() {
+	Test.needs(TestNeed.ChildProcesses);
+	Vector<Counted> items = [Counted()];
+	Expect.equal(items.memoryRange().length, 1);
+	// Expect.equal(Process.run("/bin/echo", ["a"]).stdout, "a\n");
+	items.clear();
+	Expect.equal(Count.ended, 1);
+}

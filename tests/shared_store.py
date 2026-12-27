@@ -38,28 +38,35 @@ BESIDE = 5  # how many packages are built at once
 KEEP = 3  # days, since a store that stays from one run of the suite to the next gets all of Core anew after each change of the engine
 
 
+def checked(store: Path, package: str, target: str, jobs: int) -> tuple[str, list[str]]:
+    """Checks a package of stdlib/ for a system, whose headers SDKROOT names. Returns what it did, and its errors."""
+    with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:  # a build writes beside the files
+        shutil.copytree(CORE.parent / package, copy := Path(folder, Path(package).name), ignore=shutil.ignore_patterns("build"))
+        result = build(copy, store, jobs=jobs, keep_days=KEEP, target=target, check_only=True)
+    return f"{len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
+
+
 def made(store: Path, each: str, jobs: int) -> tuple[str, list[str]]:
-    """Builds a package of stdlib/ or tests/corpus/ in a copy, because a build writes beside the files. Returns what it
-    did, and its errors."""
+    """Builds a package or checks it. Returns what it did, and its errors."""
     name, profile, target, only = (*each.split(":"), "", "", "")[:4]
-    with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:
-        for one in (CORE.parents[1] / "tests" / "corpus", CORE.parent):  # a package finds those that it uses beside it
-            shutil.copytree(one, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
-        before = dict(os.environ)
-        try:
-            if only:
-                with real_headers.for_target(target, unittest.TestCase()):
-                    result = build(Path(folder, name), store, jobs=jobs, keep_days=KEEP, profile=profile, target=target, check_only=True)
-                return f"{each}: {len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
+    before = dict(os.environ)
+    try:
+        if only:
+            with real_headers.for_target(target, unittest.TestCase()):
+                said, errors = checked(store, name, target, jobs)
+            return f"{each}: {said}", errors
+        with tempfile.TemporaryDirectory(prefix="btrc-shared-") as folder:
+            for one in (CORE.parents[1] / "tests" / "corpus", CORE.parent):  # a package finds those that it uses beside it
+                shutil.copytree(one, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
             if target == "windows":  # GPU's bindings read its headers
                 sdk = native_sdks.windows(unittest.TestCase())
                 os.environ.update(SDKROOT=str(sdk.root), BTRC_CC=native_sdks._script(Path(folder, "cc"), sdk.compiler))
             result = build(Path(folder, name), store, jobs=jobs, keep_days=KEEP, profile=profile, target=target)
-        except unittest.SkipTest as missing:
-            return f"{each}: {missing}", [str(missing)]
-        finally:
-            os.environ.clear()
-            os.environ.update(before)
+    except unittest.SkipTest as missing:
+        return f"{each}: {missing}", [str(missing)]
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
     return f"{each}: {len(result.ran())} jobs in {result.seconds:.1f} s", result.diagnostics
 
 

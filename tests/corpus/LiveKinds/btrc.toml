@@ -1,0 +1,4 @@
+# A program for live reload with each kind of function that a patch replaces.
+[package]
+name = "LiveKinds"
+stdlib = ["Library.Core"]

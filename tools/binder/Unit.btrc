@@ -1,0 +1,236 @@
+//! Unit: all that the files of a binding declare, and what the binder asks of them.
+
+import Binder.{Rows, Words};
+import Library.Core.Data.{JSON, JSONNode};
+import ToolRequests.Requests;
+
+/// Declarations by their names. Those of another reader are lines of JSON, and each is read when something first asks for it.
+class Table<T> {
+	private const Map<string, T> known;
+	private const Map<string, string> lines;
+	private const Function<T(JSONNode)>? read;
+
+	Table(Map<string, T> known, Map<string, string> lines = {}, Function<T(JSONNode)>? read = null) {
+		self.known = known;
+		self.lines = lines;
+		self.read = read;
+	}
+
+	bool has(string name) {
+		return self.known.has(name) || self.lines.has(name);
+	}
+
+	T? operator [](string name) {
+		T? found = self.known[name];
+		string? line = self.lines[name];
+		if (found != null || line == null) {
+			return found;
+		}
+		const Function<T(JSONNode)>? read = self.read;
+		if (read == null) {
+			return null;
+		}
+		T made = read(JSON.read(line));
+		self.known[name] = made;
+		return made;
+	}
+
+	void operator []=(string name, T value) {
+		self.known[name] = value;
+	}
+
+	/// All names, in the order of the files.
+	Vector<string> names() {
+		return self.lines.length > 0 ? self.lines.keys() : self.known.keys();
+	}
+}
+
+class Unit {
+	const Table<CFunction> functions;
+	const Table<CType> types;
+	const Table<CType> tags;
+	const Table<Constant> constants;
+	/// Macros whose value only the C compiler knows.
+	const Table<Constant> sized;
+	/// The places of the headers that the C file of the binding includes. A declaration without a header stands in the C file itself.
+	Set<string> included = Set<string>();
+	bool hasOwn = false;
+	/// The headers of the manifest that the C file doesn't include, since they are Objective-C. A system's name is in angle brackets.
+	Set<string> objectiveC = Set<string>();
+	/// A class's protocols, and its superclass at the end.
+	Map<string, Vector<string>> parents = Map<string, Vector<string>>();
+	/// The macros that the compiler has after the last header.
+	Set<string> macros = Set<string>();
+	/// The types and tags that only Objective-C headers declare, and the names of its classes and protocols.
+	Set<string> foreignTypes = Set<string>();
+	Set<string> classes = Set<string>();
+	/// The declarations that a package's own file has.
+	Vector<string> declared = [];
+
+	/// Those that this tool has read, and in `parts` the lines of another reader: for its functions, its types, its tags and its constants.
+	Unit(Declarations found, Vector<MemoryRange<u8>> parts = []) {
+		self.functions = Table<CFunction>(found.functions, linesOf(parts, 0), functionOf);
+		self.types = Table<CType>(found.types, linesOf(parts, 1), typeOf);
+		self.tags = Table<CType>(found.tags, linesOf(parts, 2), typeOf);
+		self.constants = Table<Constant>(found.constants, linesOf(parts, 3), constantOf);
+		self.sized = Table<Constant>(found.sized);
+		self.parents = found.parents;
+	}
+
+	/// Whether a header of the manifest is Objective-C, which the C file of the binding doesn't include.
+	bool isObjectiveC(string name, bool isSystem) {
+		return self.objectiveC.has(isSystem ? f"<{name}>" : name);
+	}
+
+	/// Whether the C file of the binding has nothing from the header at `path`. Without headers nothing is known.
+	bool isOutsideC(string? path) {
+		bool hasSome = self.included.length > 0 || self.hasOwn || self.objectiveC.length > 0;
+		return hasSome && !self.isIncluded(path);
+	}
+
+	/// Whether the C file of the binding includes the header at `path`.
+	bool isIncluded(string? path) {
+		return path == null ? self.hasOwn : self.included.has(path);
+	}
+
+	/// A class, then its protocols and superclasses, in the order in which it takes a method from them.
+	Vector<string> family(string name) {
+		Vector<string> waiting = [name];
+		Set<string> found = Set<string>();
+		while (!waiting.isEmpty) {
+			string each = waiting.pop() || "";
+			if (found.add(each)) {
+				Vector<string> parents = (self.parents[each] || []).clone();
+				parents.reverse();
+				waiting.extend(parents);
+			}
+		}
+		return found.toVector();
+	}
+
+	/// The method `Class.selector` as that class has it: its own, or the one of a protocol or a superclass. A class and its objects can
+	/// each have one by the same name, which are `+Class.selector` and `-Class.selector`.
+	CFunction? message(string name) {
+		string kind = name.startsWith("+") || name.startsWith("-") ? name.slice(0, 1) : "";
+		string whole = name.sliceFrom(kind.length);
+		i64 dot = whole.indexOf(".");
+		string owner = dot < 0 ? whole : whole.slice(0, dot);
+		string selector = dot < 0 ? "" : whole.sliceFrom(dot + 1);
+		for each in self.family(owner) {
+			string key = f"{each}.{selector}";
+			CFunction? function = self.functions[kind + key] || self.functions[key];
+			if (function == null || !kind.isEmpty && function.isStatic != (kind == "+")) {
+				continue;
+			}
+			refuse(kind.isEmpty && self.functions.has("+" + key), () => f"'{owner}' itself and its objects both have '{selector}': bind '+{name}' or '-{name}'");
+			CFunction made = function.copy();
+			made.owner = owner;
+			if (function.returnsOwn) {
+				made.result = function.result.copy();
+				made.result.raw = f"{owner} *";
+				made.result.base = owner;
+			}
+			return made;
+		}
+		return null;
+	}
+}
+
+Map<string, string> linesOf(Vector<MemoryRange<u8>> parts, i64 at) {
+	Map<string, string> made = Map<string, string>();
+	if (at < parts.length) {
+		for line in string.fromBytes(parts[at]).split("\n") {
+			i64 tab = line.indexOf("\t");
+			if (tab >= 0) {
+				made[line.slice(0, tab)] = line.sliceFrom(tab + 1);
+			}
+		}
+	}
+	return made;
+}
+
+string? textOrNull(JSONNode said) {
+	string text = said.textOr("");
+	return text.isEmpty ? null : text;
+}
+
+bool? flagOrNull(JSONNode said) {
+	return said.exists && !said.isNull ? said.boolean : null;
+}
+
+TypeName nameOf(JSONNode said) {
+	TypeName made = TypeName(said["raw"].text, said["base"].text);
+	made.pointers = said["pointers"].integerOr(0);
+	made.isConst = said["is_const"].booleanOr(false);
+	made.nullable = flagOrNull(said["nullable"]);
+	made.isPromise = said["is_promise"].booleanOr(false);
+	made.element = said["seq_elem"].textOr("");
+	return made;
+}
+
+Vector<Parameter> parametersIn(JSONNode said) {
+	Vector<Parameter> made = [];
+	if (said.exists) {
+		for each in said.items {
+			made.push(Parameter(each["name"].text, nameOf(each["type"]), isOptional = each["optional"].booleanOr(false)));
+		}
+	}
+	return made;
+}
+
+CFunction functionOf(JSONNode said) {
+	CFunction made = CFunction(said["name"].text, nameOf(said["result"]), parametersIn(said["params"]), said["variadic"].booleanOr(false));
+	made.kind = said["kind"].textOr("c_fn");
+	made.owner = said["owner"].textOr("");
+	made.isStatic = said["is_static"].booleanOr(false);
+	made.signature = said["jni_sig"].textOr("");
+	made.thread = said["thread"].textOr("");
+	made.availability = said["availability"].textOr("");
+	made.header = textOrNull(said["header"]);
+	return made;
+}
+
+CTypeKind kindOf(string name) {
+	switch (name) {
+		case "aggregate":
+			return CTypeKind.Struct;
+		case "choice_set":
+			return CTypeKind.Enum;
+		case "callable_sig":
+			return CTypeKind.Signature;
+		case "type_alias":
+			return CTypeKind.Alias;
+		case "contract":
+			return CTypeKind.Contract;
+		default:
+			throw Refusal([f"no reader has a type of the kind '{name}'"]);
+	}
+}
+
+CType typeOf(JSONNode said) {
+	CType made = CType(said["name"].text, kindOf(said["kind"].text), textOrNull(said["header"]));
+	if (said["target"].exists && !said["target"].isNull) {
+		made.target = nameOf(said["target"]);
+	}
+	made.fields = parametersIn(said["fields"]);
+	if (said["variants"].exists) {
+		for each in said["variants"].items {
+			made.variants.push(Variant(each.items[0].text, f"{each.items[1].integer}"));
+		}
+	}
+	made.underlying = said["underlying"].textOr("");
+	made.isCloseable = said["closeable"].booleanOr(false);
+	made.hasFailed = said["eval_failed"].booleanOr(false);
+	made.tag = said["c_tag"].textOr("");
+	return made;
+}
+
+Constant constantOf(JSONNode said) {
+	Constant made = Constant(said["name"].text, textOrNull(said["header"]), null);
+	made.value = said["value"].text;
+	made.type = said["type_hint"].textOr("");
+	made.nullable = flagOrNull(said["nullable"]);
+	made.tag = said["c_tag"].textOr("");
+	made.availability = said["availability"].textOr("");
+	return made;
+}

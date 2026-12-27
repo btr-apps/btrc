@@ -85,3 +85,14 @@ void stopBeforeTheAnswer(BlockingQueue<string> freed) {
 	stopBeforeTheAnswer(freed);
 	Expect.equal(freed.popWithin(LIMIT_NANOS), "the answer's");
 }
+
+@test(timeoutMs = 60000) void aServerThatStopsAtOnceClosesItsSocket() {
+	Test.needs(TestNeed.Sockets);
+	for (i64 round = 0; round < 100; round += 1) {
+		HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), HTTPRoutes());
+		server.stop(0);
+		// Nobody else may listen there as long as the socket is open.
+		HTTPServer next = HTTPServer.start(server.address, HTTPRoutes());
+		next.stop(0);
+	}
+}

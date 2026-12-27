@@ -1,0 +1,23 @@
+//! Screen: the window's content, which a test edits while it is open.
+
+import Library.UI.Items.ItemLayout;
+import Library.UI.View.{UI, View};
+import LiveWindow.Model;
+
+View lines() {
+	Vector<View> lines = [];
+	for (i64 i = 0; i < 40; i += 1) {
+		lines.push(UI.label(f"line {i}"));
+	}
+	return UI.scroll(UI.column(lines)).id("text");
+}
+
+public View screen(Model model) {
+	return UI.column([
+		UI.label("first").id("title"),
+		UI.textField(model.name).id("name"),
+		UI.toggle(model.isLoud).id("loud"),
+		lines(),
+		UI.items<string>(model.songs, (song) => UI.label(song.value), ItemLayout.Rows(20.0)).id("songs"),
+	]);
+}

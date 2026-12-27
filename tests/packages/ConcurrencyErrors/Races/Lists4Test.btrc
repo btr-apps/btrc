@@ -1,0 +1,387 @@
+//! Lists and items in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Item {
+	public i64 n = 0;
+	public Vector<i64> list = [1];
+	public Item? next = null;
+	public i64 size {
+		get => self.list.length;
+		set {
+			self.list.push(value);
+		}
+	}
+	public void step() {
+		self.n += 1;
+		self.list.push(self.n);
+	}
+	public i64 sum() {
+		return sum(self.list);
+	}
+}
+
+i64 sum(Vector<i64> v) {
+	i64 all = 0;
+	for (i64 k = 0; k < 3000; k += 1) {
+		for each in v {
+			all += each;
+		}
+	}
+	return all;
+}
+
+i64 look(Item b) {
+	return sum(b.list);
+}
+
+void grow(Vector<i64> v) {
+	for (i64 k = 0; k < 3000; k += 1) {
+		v.push(1);
+	}
+}
+
+class Box {
+	public Vector<i64> items = [1];
+	public Task<i64>? task = null;
+	public Item item = Item();
+}
+
+void theResultOfATaskThatBothJoin() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Task<Item> f = spawn(() => Item());
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Item x = f.join();
+			x.list = [i]; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'f' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Item x = f.join();
+			x.list = [i];
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Child {
+	public i64 n = 0;
+	public Child(Item p) {
+		p.next = Item();
+	}
+}
+
+void aNewObjectThatAConstructorPutIntoAGivenOne() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Child c = Child(b);
+			c.n = i; // 8: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Child c = Child(b);
+			c.n = i;
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void aClosureThatIsGivenTheObject() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Function<void(Item)> f = (Item x) => {
+				x.list = [1];
+			};
+			f(b); // 4: error E0136: call to '(' isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Function<void(Item)> f = (Item x) => {
+				x.list = [1];
+			};
+			f(b);
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+/// A weak variable, 2.
+void aWeakVariable2() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			@weak Item? w = b;
+			Item? c = w;
+			if (c != null) {
+				c.list = [i]; // 12: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			@weak Item? w = b;
+			Item? c = w;
+			if (c != null) {
+				c.list = [i];
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void aForInOverAnOwnListWithIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Vector<Item> own = [b];
+			for each in own {
+				each.list = [i]; // 15: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Vector<Item> own = [b];
+			for each in own {
+				each.list = [i];
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+void aMapWithIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Map<string, Item> own = {"a": b};
+			Item? c = own["a"];
+			if (c != null) {
+				c.list = [i]; // 12: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Map<string, Item> own = {"a": b};
+			Item? c = own["a"];
+			if (c != null) {
+				c.list = [i];
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Carry implements IError {
+	public Item i;
+	public Carry(Item i) {
+		self.i = i;
+	}
+	@send public string message() {
+		return "m";
+	}
+}
+
+void aCaughtErrorThatCarriesIt() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				throw Carry(b);
+			} catch (Carry e) {
+				e.i.list = [i]; // 14: error E0136: a write to an object isn't allowed here: another thread can use 'b' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			try {
+				throw Carry(b);
+			} catch (Carry e) {
+				e.i.list = [i];
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print(v.length + b.n);
+}
+
+class Set {
+	public Vector<i64> plain = [1];
+	public Item item = Item();
+	Atomic<i64> level = Atomic<i64>(0);
+	@send public i64 gain { get => self.level.get(); }
+	@send public Vector<i64> all() {
+		return self.plain;
+	}
+	@send public Item one { get => self.item; }
+	@send public MemoryRange<i64> range() {
+		return self.plain.memoryRange();
+	}
+	@send public Function<void()> doer() {
+		return () => {
+			self.plain.push(1);
+		};
+	}
+	@send public Iterator2 walk() {
+		return Iterator2(self.plain);
+	}
+	@send public void each(@send Function<void(Item)> f) {
+		f(self.item);
+	}
+	@send public Set me() {
+		return self;
+	}
+	public void more() {
+		self.plain.push(1);
+	}
+	@send public i64 length { get => self.plain.length; }
+	public Vector<VoidTask> tasks = [];
+}
+
+class Iterator2 {
+	public Vector<i64> v;
+	public Iterator2(Vector<i64> v) {
+		self.v = v;
+	}
+}
+
+void aListThatAMethodHandsOutRead() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aListThatAMethodHandsOutRead' reaches a write to an object via aListThatAMethodHandsOutRead > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			i64 n = s.all().length;
+			Vector<i64> w = s.all();
+			for each in w {
+				n += each;
+			}
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+void aListThatAMethodHandsOutChanged() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aListThatAMethodHandsOutChanged' reaches a write to an object via aListThatAMethodHandsOutChanged > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			s.all().push(1); // 11: error E0136: closure in 'aListThatAMethodHandsOutChanged' forbids 'sharedMut', reached a write to an object via aListThatAMethodHandsOutChanged > Vector.push: another thread can use 's' too, so leave that to an Atomic, or to @send code
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+void anObjectThatAGetterHandsOutChanged() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			s.one.list = [i]; // 15: error E0136: a write to an object isn't allowed here: another thread can use 's' too, so leave that to an Atomic, or to @send code
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.item.list = [i];
+	}
+	Console.print(v.length + b.n);
+}
+
+void anObjectThatAGetterHandsOutRead() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Vector<i64> w = s.one.list;
+			i64 n = w.length;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.item.list = [i]; // 15: error E0136: a write to an object isn't allowed here: another thread uses 's', and no variable has its task
+	}
+	Console.print(v.length + b.n);
+}
+
+void aRangeThatAMethodHandsOutRead() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => { // 9: error E0136: 'aRangeThatAMethodHandsOutRead' reaches a write to an object via aRangeThatAMethodHandsOutRead > Vector.push: another thread uses 's', and no variable has its task
+		for (i64 i = 0; i < 20000; i += 1) {
+			MemoryRange<i64> r = s.range();
+			i64 n = r[0];
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}
+
+void aRangeThatAMethodHandsOutWritten() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			MemoryRange<i64> r = s.range();
+			r[0] = 1;
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more(); // 3: error E0136: this can't be used here: another thread uses 's', and no variable has its task, and it writes to it
+	}
+	Console.print(v.length + b.n);
+}
+
+void aClosureThatAMethodHandsOut() {
+	Vector<i64> v = [1, 2];
+	Item b = Item();
+	Set s = Set();
+	s.tasks.push(spawn(() => {
+		for (i64 i = 0; i < 20000; i += 1) {
+			Function<void()> f = s.doer();
+			f(); // 4: error E0136: call to '(' isn't allowed here: another thread can use 's' too, so leave that to an Atomic, or to @send code
+		}
+	}));
+	for (i64 i = 0; i < 20000; i += 1) {
+		s.more();
+	}
+	Console.print(v.length + b.n);
+}

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from . import bind_com, bind_gen, bind_headers, bind_structs, conventions, jobs, tools
+from . import bind_gen, bind_headers, conventions, jobs, tools
 from .run import BuildError, describe
 
 
@@ -45,19 +45,14 @@ def bind(workspace) -> list[str]:
                     "lines": "" if "idl" in whole else bind_headers.includes(conv, found)})
                 continue
             job = bind_gen.job_of(run, root, whole, system, (found, convs, other), not foreign)
-            conv, unit = bind_gen.read_unit(job, loaded, surface, (read, {}), tokens := {})
+            conv = bind_gen.convention_of(job, loaded)
+            _, [facts] = bind_gen.read_c(job, conv, surface, (read, {}), stated=True, bound=[entry, whole])
         except conventions.BindingError as error:
             raise BuildError(error.code, f"{entry['module']}: {error}") from None
         asked.append({
-            "entry": entry, "whole": whole, "system": system, "root": root, "stated": tokens,
+            **json.loads(facts), "entry": entry, "whole": whole, "system": system, "root": root,
             "hashes": {path.as_posix(): found for path, found in read.items()},
-            "libraries": libraries["files"].get(entry["module"], []),
+            "libraries": libraries["files"].get(entry["module"], []), "handles": conv.handles,
             "tags": [*conv.syntax_union("struct_kw", "union_kw", "enum_kw")], "enums": [*conv.syntax_union("enum_kw")],
-            "handles": conv.handles, "types": [*unit.types], "sized": [*unit.sized],
-            "functions": {name: each.symbol for name, each in unit.functions.items()},
-            "constants": {name: each.value for name, each in unit.consts.items()},
-            "methods": [[[rule["of"], rule["functions"]] for rule in bind_com.method_rules(each)]
-                        for each in (entry, whole)],
-            "own": {name: each[0] for name, each in bind_structs.tags_of(unit, entry.get("fields", {})).items()},
             "constant": surface.part("module", "cConstant")})
     return [line.decode() for line in tools.ask(run.store.root, "declarations", json.dumps(asked).encode())]

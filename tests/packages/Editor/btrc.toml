@@ -1,0 +1,7 @@
+# Sessions with the servers of btrc-build: the language server, the debugger and live reload, each with a real engine behind it.
+[package]
+name = "EditorTests"
+stdlib = ["Library.Core", "Library.Net", "Library.System", "Library.Testing"]
+
+[dependencies]
+EngineClient = { path = "../../../tools/engine-client" }
