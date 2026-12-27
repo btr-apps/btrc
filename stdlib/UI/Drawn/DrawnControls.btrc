@@ -422,7 +422,7 @@ class DrawnControls {
 			state.originX = origin.x;
 			state.originY = origin.y;
 		}
-		if (state.isBusy && (state.isProgress || state.isMeter)) {
+		if (state.isBusy && state.isProgress) {
 			self.endless.begin(slot);
 			state.beat = self.endless.now;
 		} else {

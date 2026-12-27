@@ -301,8 +301,7 @@ f32 shorterAt(GlassForm form, f32x2 pixel, f32 scale) {
 
 /// A color with a grain that stays where it is on the screen.
 f32x3 grained(f32x3 color, f32x2 pixel, f32 noise) {
-	f32 grain = fract(52.982918 * fract(dot(floor(pixel), f32x2(0.06711056, 0.00583715))));
-	return mix(color, f32x3(grain), noise);
+	return mix(color, f32x3(grainAt(pixel)), noise);
 }
 
 /// What a material shows that only blurs.

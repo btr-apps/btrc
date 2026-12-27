@@ -20,7 +20,7 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.HitTest;
 import Library.UI.Tree.Session;
-import Library.UI.Tree.TextParts;
+import Library.UI.Tree.{TextParts, ValueText};
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.{Canvas, View};
 
@@ -246,7 +246,9 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 		} else if (kind == ControlKind.ProgressIndicator) {
 			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
 			painter.box(Rect(x, y, w, h), h * 0.5, elev, borderColor, 1.0, op);
-			painter.box(Rect(x, y, w * frac, h), h * 0.5, acc, acc, 0.0, op);
+			// A piece in the middle says that something goes on. A theme moves it.
+			bool isGoingOn = isEndless(tree, handle);
+			painter.box(Rect(isGoingOn ? x + w * 0.35 : x, y, w * (isGoingOn ? 0.3 : frac), h), h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.LevelIndicator) {
 			f64 lo = tree.minValueOf(handle);
 			f64 hi = tree.maxValueOf(handle);

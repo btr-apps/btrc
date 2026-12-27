@@ -7,7 +7,7 @@ import Library.UI.Drawn.{ButtonGroup, ControlPieces};
 import Library.UI.Items.ShownItem;
 import Library.UI.Person;
 import Library.UI.Themes.{Appearance, DrawnTheme, Look, Paint, Part};
-import Library.UI.Tree.{ControlHost, Siblings, TextParts, ViewTree};
+import Library.UI.Tree.{ControlHost, Siblings, TextParts, ValueText, ViewTree};
 import Library.UI.View.View;
 
 /// What an app has asked for by itself for one view, which goes before the theme.
@@ -86,7 +86,7 @@ Part stateOf(ControlHost host, Handle<View> node, DrawnTheme theme, Person perso
 	part.isOn = tree.isChecked(node);
 	part.value = shareOf(tree, node);
 	part.isScrolled = tree.kindOf(node) == ControlKind.Toolbar && isContentScrolled(tree, node);
-	part.isBusy = isBusy(tree, node);
+	part.isBusy = showsWork(tree, node);
 	part.isProgress = tree.kindOf(node) == ControlKind.ProgressIndicator;
 	part.isMeter = tree.kindOf(node) == ControlKind.LevelIndicator;
 	part.hasOnlyIcon = tree.kindOf(node) == ControlKind.Button && tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
@@ -250,6 +250,11 @@ Role roleOf(ViewTree tree, Handle<View> node, Place place) {
 		return Role.Main;
 	}
 	return place == Place.Bar || place == Place.Sidebar || tree.kindOf(node) == ControlKind.Disclosure ? Role.Quiet : Role.Plain;
+}
+
+/// Whether `node` shows work that is going on: a progress bar while nobody knows how long it takes, and the words of a label.
+bool showsWork(ViewTree tree, Handle<View> node) {
+	return tree.kindOf(node) == ControlKind.ProgressIndicator ? isEndless(tree, node) : tree.kindOf(node) == ControlKind.Label && isBusy(tree, node);
 }
 
 /// Whether `piece` moves to its new place, now that `part` is what `before` was.

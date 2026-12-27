@@ -14,50 +14,56 @@ import Library.UI.View.ImageFit;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 
-const u32 NODE_FLAG_ENABLED = 1;
-const u32 NODE_FLAG_VISIBLE = 2;
-const u32 NODE_FLAG_CHECKED = 4;
-const u32 NODE_FLAG_FOCUSED = 8;
-const u32 NODE_FLAG_HORIZONTAL = 16;
-const u32 NODE_FLAG_HAS_BG = 32;
-const u32 NODE_FLAG_HAS_FG = 64;
-const u32 NODE_FLAG_HAS_BORDER = 128;
-const u32 NODE_FLAG_EXPLICIT_POS = 256;
-const u32 NODE_FLAG_HAS_ALIGN_SELF = 512;
+const u64 NODE_FLAG_ENABLED = 1;
+const u64 NODE_FLAG_VISIBLE = 2;
+const u64 NODE_FLAG_CHECKED = 4;
+const u64 NODE_FLAG_FOCUSED = 8;
+const u64 NODE_FLAG_HORIZONTAL = 16;
+const u64 NODE_FLAG_HAS_BG = 32;
+const u64 NODE_FLAG_HAS_FG = 64;
+const u64 NODE_FLAG_HAS_BORDER = 128;
+const u64 NODE_FLAG_EXPLICIT_POS = 256;
+const u64 NODE_FLAG_HAS_ALIGN_SELF = 512;
 /// A row whose label may stand above its control, and one where it does because the row is too narrow, as the layout has found.
-const u32 NODE_FLAG_STACKS = 1024;
-const u32 NODE_FLAG_STACKED = 2048;
-const u32 NODE_FLAG_DESTRUCTIVE = 4096;
+const u64 NODE_FLAG_STACKS = 1024;
+const u64 NODE_FLAG_STACKED = 2048;
+const u64 NODE_FLAG_DESTRUCTIVE = 4096;
 /// What a node has from the look of the system, as `LookParts` gives it: its gap, its padding, and its corners. Three bits say which
 /// corner: 0 is a radius that the app has set, 1 to 4 are those of `Corner`, and 7 is the one for this kind of node.
-const u32 NODE_FLAG_LOOK_GAP = 8192;
-const u32 NODE_FLAG_LOOK_PADDING = 16384;
-const u32 NODE_FLAG_SMALL_CORNER = 32768;
-const u32 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
+const u64 NODE_FLAG_LOOK_GAP = 8192;
+const u64 NODE_FLAG_LOOK_PADDING = 16384;
+const u64 NODE_FLAG_SMALL_CORNER = 32768;
+const u64 NODE_FLAG_LOOK_CORNER = 7 * NODE_FLAG_SMALL_CORNER;
 /// A view that goes, and is only seen until it has faded: it takes no room and no input.
-const u32 NODE_FLAG_LEAVING = 262144;
+const u64 NODE_FLAG_LEAVING = 262144;
 /// A scroll view whose bars the layout decides on, and the bars that stand beside the content now, where they take room: the one at its
 /// side, and the one below it.
-const u32 NODE_FLAG_LEAVES_BARS = 524288;
-const u32 NODE_FLAG_BAR_DOWN = 1048576;
-const u32 NODE_FLAG_BAR_ACROSS = 2097152;
-const u32 NODE_FLAG_BARS = NODE_FLAG_BAR_DOWN | NODE_FLAG_BAR_ACROSS;
+const u64 NODE_FLAG_LEAVES_BARS = 524288;
+const u64 NODE_FLAG_BAR_DOWN = 1048576;
+const u64 NODE_FLAG_BAR_ACROSS = 2097152;
+const u64 NODE_FLAG_BARS = NODE_FLAG_BAR_DOWN | NODE_FLAG_BAR_ACROSS;
 /// A layer that is as large as the whole window, wherever it is in the tree, and takes no room there: the one that dims what is behind a
 /// dialog.
-const u32 NODE_FLAG_OVER_WINDOW = 8388608;
+const u64 NODE_FLAG_OVER_WINDOW = 8388608;
 /// Two bits that hold where the lines of a text lie: 0 when the app doesn't say it, and else one more than the number of its `TextAlign`.
-const u32 NODE_FLAG_TEXT_START = 16777216;
-const u32 NODE_FLAG_TEXT_ALIGN = 3 * NODE_FLAG_TEXT_START;
-const u32 NODE_FLAG_EQUAL_DIGITS = 67108864;
-const u32 NODE_FLAG_HEADING = 4194304;
+const u64 NODE_FLAG_TEXT_START = 16777216;
+const u64 NODE_FLAG_TEXT_ALIGN = 3 * NODE_FLAG_TEXT_START;
+const u64 NODE_FLAG_EQUAL_DIGITS = 67108864;
+const u64 NODE_FLAG_HEADING = 4194304;
 /// How a phone shows the title of a window: twice the first bit is no bar.
-const u32 NODE_FLAG_SMALL_TITLE = 134217728;
-const u32 NODE_FLAG_TITLE_BAR = 3 * NODE_FLAG_SMALL_TITLE;
-/// A label whose words stand for work that is going on.
-const u32 NODE_FLAG_BUSY = 2147483648;
-const u32 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
+const u64 NODE_FLAG_SMALL_TITLE = 134217728;
+const u64 NODE_FLAG_TITLE_BAR = 3 * NODE_FLAG_SMALL_TITLE;
+/// A view that takes what a person drags over it now, and one out of which a person can drag something.
+const u64 NODE_FLAG_DROP_TARGET = 536870912;
+const u64 NODE_FLAG_GIVES = 1073741824;
+const u64 NODE_FLAG_OPENS_MENU = 4294967296;
+const u64 NODE_FLAG_ROUND = 8589934592;
+const u64 NODE_FLAG_ENDLESS = 17179869184;
+const u64 NODE_FLAG_LOOK = NODE_FLAG_LOOK_GAP | NODE_FLAG_LOOK_PADDING | NODE_FLAG_LOOK_CORNER;
 
 const i64 MAX_NODE_STORAGE_CAP = 1048576;
+/// A label whose words stand for work that is going on.
+const u64 NODE_FLAG_BUSY = 2147483648;
 const f64 DEFAULT_MAX_EXTENT = 1000000.0;
 const f64 DEFAULT_CORNER_RADIUS = 6.0;
 
@@ -73,7 +79,7 @@ const f64 DEFAULT_CORNER_RADIUS = 6.0;
 }
 
 /// The bars in the `flags` of a scroll view: whether there is one beside the content, and one below it.
-@inline @noThrow (bool, bool) barsIn(u32 flags) {
+@inline @noThrow (bool, bool) barsIn(u64 flags) {
 	return ((flags & NODE_FLAG_BAR_DOWN) != 0, (flags & NODE_FLAG_BAR_ACROSS) != 0);
 }
 
@@ -156,7 +162,7 @@ class NodeStorage {
 	MemoryRange<i64> nextSiblings;
 	MemoryRange<i64> childCounts;
 
-	MemoryRange<u32> flags;
+	MemoryRange<u64> flags;
 	MemoryRange<f64> values;
 	MemoryRange<f64> minVals;
 	MemoryRange<f64> maxVals;
@@ -248,7 +254,7 @@ class NodeStorage {
 		self.prevSiblings = MemoryRange.allocate<i64>(capacity);
 		self.nextSiblings = MemoryRange.allocate<i64>(capacity);
 		self.childCounts = MemoryRange.allocate<i64>(capacity);
-		self.flags = MemoryRange.allocate<u32>(capacity);
+		self.flags = MemoryRange.allocate<u64>(capacity);
 		self.values = MemoryRange.allocate<f64>(capacity);
 		self.minVals = MemoryRange.allocate<f64>(capacity);
 		self.maxVals = MemoryRange.allocate<f64>(capacity);
@@ -535,7 +541,7 @@ class NodeStorage {
 	}
 
 	/// Takes away what the node in slot `s` has from the look of the system, as far as `flags` names it, since it gets its own now.
-	void dropFlags(i64 s, u32 flags) {
+	void dropFlags(i64 s, u64 flags) {
 		self.flags[s] = self.flags[s] & ~flags;
 	}
 

@@ -60,6 +60,8 @@ public const u32 SPAN_NO_BOTTOM = 6;
 public const u32 SPAN_NO_TOP = 7;
 /// A line along a share of the circle in the box, and not along its outline.
 public const u32 SPAN_ARC = 8;
+/// Spokes that end at the circle in the box. Each has a color of its own on the way from the first color of the paint to the second.
+public const u32 SPAN_SPOKES = 9;
 
 /// The two colors of a paint. A flat one has the same color twice.
 public struct PaintColors {
@@ -94,7 +96,7 @@ public struct EdgeForm {
 	/// outside.
 	public f32 outer = 0.0;
 	/// How much shorter a line on one side of the box is at each of its ends, which are round then. With `SPAN_ARC` it's how much of the circle the
-	/// line follows, from 0 to 1.
+	/// line follows, from 0 to 1, and with `SPAN_SPOKES` how many there are, each as long as `width`.
 	public f32 inset = 0.0;
 	/// Keeps the form at a whole vector.
 	public f32 unused = 0.0;

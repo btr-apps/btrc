@@ -44,7 +44,7 @@ class DrawnTexts implements ITextMeasurer {
 		part.theme = self.appearance.theme;
 		part.isTouched = self.isTouched;
 		part.role = tree.isDestructive(control) ? Role.Danger : Role.Plain;
-		part.isBusy = isBusy(tree, control);
+		part.isBusy = showsWork(tree, control);
 		return part;
 	}
 
