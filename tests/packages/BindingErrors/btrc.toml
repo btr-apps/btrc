@@ -1,0 +1,228 @@
+# Mistakes in what a manifest says of a library of C. All headers are ones that Linux and macOS have. A comment beside each mistake has
+# its error, which has no line, since the compiler finds it when it reads the header.
+[package]
+name = "BindingErrors"
+stdlib = ["Library.Core"]
+
+# The conventions.
+[[native.bindings]]
+module = "BindingErrors.UnknownConvention"
+conventions = "nothing" # error E0144: BindingErrors.UnknownConvention: unknown convention 'nothing'
+sdk-header = ["stdio.h"]
+symbols = ["getchar"]
+
+[[native.bindings]]
+module = "BindingErrors.MistakeInConvention"
+conventions = "bad"
+conventions-file = "bad.btrd" # error E0144: BindingErrors.MistakeInConvention: bad.btrd:6: handle 'thing_handle' requires `ownership`
+sdk-header = ["stdio.h"]
+symbols = ["getchar"]
+
+# What one system says takes the place of the entry's own, so the file isn't there twice.
+[[native.bindings]]
+module = "BindingErrors.NoFile"
+os = ["linux", "macos"]
+conventions = "own"
+conventions-file = "own.btrd"
+sdk-header = ["stdio.h"]
+symbols = ["getchar"]
+on.linux.conventions-file = "away.btrd" # error E0144: BindingErrors.NoFile: cannot locate conventions file 'away.btrd'
+on.macos.conventions-file = "away.btrd"
+
+# The symbols.
+[[native.bindings]]
+module = "BindingErrors.NoSuchFunction"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["nothingThere"] # error E0144: BindingErrors.NoSuchFunction: symbol 'nothingThere' not found in declared headers/sources
+
+# The class of a result.
+[[native.bindings]]
+module = "BindingErrors.UnknownClass"
+conventions = "posix"
+sdk-header = ["stdio.h"]
+symbols = ["fdopen"]
+overrides.fdopen.result = "handle:Nothing" # error E0144: BindingErrors.UnknownClass: result override 'handle:Nothing' is incompatible with 'fdopen'
+
+[[native.bindings]]
+module = "BindingErrors.ClassOfAnotherType"
+conventions = "posix"
+sdk-header = ["dirent.h"]
+symbols = ["opendir"]
+overrides.opendir.result = "handle:CFile" # error E0144: BindingErrors.ClassOfAnotherType: result override 'handle:CFile' is incompatible with 'opendir'
+
+[[native.bindings]]
+module = "BindingErrors.ClassOfANumber"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["getpid"]
+overrides.getpid.result = "handle:CFile" # error E0144: BindingErrors.ClassOfANumber: result override 'handle:CFile' is incompatible with 'getpid'
+
+[[native.bindings]]
+module = "BindingErrors.ClassOfAConstant"
+conventions = "posix"
+sdk-header = ["netdb.h"]
+symbols = ["gai_strerror"]
+resources.Letters = { types = ["char *"], ownership = "borrowed" }
+overrides.gai_strerror.result = "handle:Letters" # error E0144: BindingErrors.ClassOfAConstant: result override 'handle:Letters' is incompatible with 'gai_strerror'
+
+[[native.bindings]]
+module = "BindingErrors.NoRetain"
+conventions = "own"
+conventions-file = "own.btrd"
+sdk-header = ["netdb.h"]
+symbols = ["getaddrinfo"]
+on.linux.overrides.getaddrinfo.parameters.pai = "out" # error E0144: BindingErrors.NoRetain: C keeps the 'addrinfo **' that it gives, and 'Addresses' would end it: it needs 'retain'
+on.macos.overrides.getaddrinfo.parameters.arg3 = "out"
+
+# Parameters that C gets a null for, and numbers of another type.
+[[native.bindings]]
+module = "BindingErrors.ANumberIsNoNull"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["dup"]
+on.linux.overrides.dup.parameters.fd = "null" # error E0144: BindingErrors.ANumberIsNoNull: only a pointer of a C function can be left out, not ... of 'dup'
+on.macos.overrides.dup.parameters.arg0 = "null"
+
+[[native.bindings]]
+module = "BindingErrors.NeverNull"
+conventions = "posix"
+sdk-header = ["pthread.h"]
+symbols = ["pthread_create"]
+on.linux.overrides.pthread_create.parameters.newthread = "null" # error E0144: BindingErrors.NeverNull: parameter ... of 'pthread_create' is never null, so it can't be left out
+on.macos.overrides.pthread_create.parameters.arg0 = "null"
+
+[[native.bindings]]
+module = "BindingErrors.UnknownConstant"
+conventions = "posix"
+sdk-header = ["signal.h"]
+symbols = ["signal"]
+on.linux.overrides.signal.parameters.handler = "constant:SIG_NOTHING" # error E0144: BindingErrors.UnknownConstant: override 'signal.parameters. ... ' names 'SIG_NOTHING', which no header defines
+on.macos.overrides.signal.parameters.arg1 = "constant:SIG_NOTHING"
+
+[[native.bindings]]
+module = "BindingErrors.AsAFraction"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["dup"]
+on.linux.overrides.dup.parameters.fd = "as:f64" # error E0144: BindingErrors.AsAFraction: override 'as:f64' needs an integer type that fits in ... of 'dup' (type 'int')
+on.macos.overrides.dup.parameters.arg0 = "as:f64"
+
+[[native.bindings]]
+module = "BindingErrors.AsAText"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["dup"]
+on.linux.overrides.dup.parameters.fd = "as:string" # error E0144: BindingErrors.AsAText: override 'as:string' needs an integer type that fits in ... of 'dup' (type 'int')
+on.macos.overrides.dup.parameters.arg0 = "as:string"
+
+[[native.bindings]]
+module = "BindingErrors.AsNoType"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["dup"]
+on.linux.overrides.dup.parameters.fd = "as:Nothing" # error E0144: BindingErrors.AsNoType: override 'as:Nothing' needs an integer type that fits in ... of 'dup' (type 'int')
+on.macos.overrides.dup.parameters.arg0 = "as:Nothing"
+
+[[native.bindings]]
+module = "BindingErrors.AsALongerNumber"
+conventions = "posix"
+sdk-header = ["unistd.h"]
+symbols = ["dup"]
+on.linux.overrides.dup.parameters.fd = "as:u64" # error E0144: BindingErrors.AsALongerNumber: override 'as:u64' needs an integer type that fits in ... of 'dup' (type 'int')
+on.macos.overrides.dup.parameters.arg0 = "as:u64"
+
+[[native.bindings]]
+module = "BindingErrors.ATextAsANumber"
+conventions = "posix"
+sdk-header = ["stdlib.h"]
+symbols = ["atoi"]
+on.linux.overrides.atoi.parameters.nptr = "as:u32" # error E0144: BindingErrors.ATextAsANumber: override 'as:u32' needs an integer type that fits in ... of 'atoi' (type 'const char *')
+on.macos.overrides.atoi.parameters.arg0 = "as:u32"
+
+[[native.bindings]]
+module = "BindingErrors.AFractionAsANumber"
+conventions = "posix"
+sdk-header = ["math.h"]
+symbols = ["ldexp"]
+on.linux.overrides.ldexp.parameters.x = "as:u32" # error E0144: BindingErrors.AFractionAsANumber: override 'as:u32' needs an integer type that fits in ... of 'ldexp' (type 'double')
+on.macos.overrides.ldexp.parameters.arg0 = "as:u32"
+
+# Fields. `div` gives two numbers.
+[[native.bindings]]
+module = "BindingErrors.NoSuchField"
+conventions = "posix"
+sdk-header = ["stdlib.h"]
+symbols = ["div"]
+fields."div_t.missing" = "memory" # error E0144: BindingErrors.NoSuchField: no field or parameter is named 'div_t.missing'
+
+[[native.bindings]]
+module = "BindingErrors.NoSuchCount"
+conventions = "posix"
+sdk-header = ["stdlib.h"]
+symbols = ["div"]
+fields."div_t.quot" = "count:much" # error E0144: BindingErrors.NoSuchCount: 'div_t.quot' names 'much', which 'div_t' doesn't have
+
+# The classes of a library's objects.
+[[native.bindings]]
+module = "BindingErrors.TwoWaysToEnd"
+conventions = "posix"
+sdk-header = ["stdio.h"]
+symbols = ["fdopen"]
+resources.Stream = { types = ["FILE"], retain = "fflush" } # error E0144: BindingErrors.TwoWaysToEnd: resource 'Stream': 'release' ends the one owner of a "unique" object, a "counted" one has 'retain' and 'release', and a "borrowed" one has neither
+
+[[native.bindings]]
+module = "BindingErrors.NoEnd"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["fdopen"]
+resources.Stream = { types = ["FILE"] } # error E0144: BindingErrors.NoEnd: resource 'Stream' needs 'release', the function that ends one, or ownership = 'borrowed' if something else ends it
+
+[[native.bindings]]
+module = "BindingErrors.NoSuchType"
+conventions = "posix"
+sdk-header = ["stdio.h"]
+symbols = ["fdopen"]
+resources.Stream = { types = ["StreamOfNothing"], release = "fclose" } # error E0144: BindingErrors.NoSuchType: no header of the binding declares 'StreamOfNothing' as an object, a pointer or a number
+
+[[native.bindings]]
+module = "BindingErrors.PointersAndNumbers"
+conventions = "posix"
+sdk-header = ["stdio.h", "sys/types.h"]
+symbols = ["fdopen"]
+resources.Stream = { types = ["FILE", "pid_t"], ownership = "borrowed" } # error E0144: BindingErrors.PointersAndNumbers: resource 'Stream' has pointers and numbers, or numbers of several types
+
+# A class that another binding has.
+[[native.bindings]]
+module = "BindingErrors.NoStreams"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["getchar"]
+resources.Stream = { types = ["FILE"], release = "fclose" }
+
+[[native.bindings]]
+module = "BindingErrors.NoResourceThere"
+conventions = "c"
+sdk-header = ["stdio.h"]
+symbols = ["fileno"]
+resources.Stream = { module = "BindingErrors.NoStreams" } # error E0144: BindingErrors.NoStreams has no resource 'Stream', which BindingErrors.NoResourceThere takes from it
+
+# The context that C gives back to a callback is a `void *`.
+[[native.bindings]]
+module = "BindingErrors.ContextOfAnotherType"
+os = ["linux", "macos"]
+conventions = "posix"
+sdk-header = ["pthread.h"]
+symbols = []
+[[native.bindings.on.linux.callbacks]] # error E0144: BindingErrors.ContextOfAnotherType: callback_ctx override 'callback_ctx:Start' on incompatible ... of 'pthread_create'
+name = "Start"
+thread = "worker"
+c-result = "void *"
+params = [{ name = "data", c-type = "void *", role = "context" }]
+calls = [{ symbol = "pthread_create", fn = "start_routine", ctx = "newthread" }]
+[[native.bindings.on.macos.callbacks]]
+name = "Start"
+thread = "worker"
+c-result = "void *"
+params = [{ name = "data", c-type = "void *", role = "context" }]
+calls = [{ symbol = "pthread_create", fn = "arg2", ctx = "arg0" }]

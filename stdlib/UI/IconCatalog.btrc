@@ -1,7 +1,10 @@
 //! IconCatalog: the icons that an app can show, and what each system's set of icons calls them.
 
-/// Canonical cross-platform studio and system icons.
-public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24 }
+/// Canonical cross-platform studio and system icons. `Library` is all the music that a person has, and `Playlist` a list of songs.
+public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27 }
+
+/// The last of them, for a loop over all.
+const IconKind LAST_ICON = IconKind.Playlist;
 
 struct IconNames {
 	string sfSymbol;
@@ -63,6 +66,13 @@ struct IconNames {
 			return IconNames("sidebar.left", "E89F", "view-left-pane", "dock_to_left", "M2 3H14V13H2ZM6 3V13");
 		case IconKind.Inspector:
 			return IconNames("sidebar.right", "E8A0", "view-right-pane", "dock_to_right", "M2 3H14V13H2ZM10 3V13");
+		case IconKind.Library:
+			return IconNames("books.vertical.fill", "E8F1", "folder-music", "library_music", "M3 3V13M6 3V13M9 3L13 13");
+		case IconKind.Album:
+			return IconNames("square.stack.fill", "E93C", "media-optical", "album", "M8 2a6 6 0 1 0 0 12a6 6 0 1 0 0-12ZM8 6.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3Z");
+		case IconKind.Playlist:
+			// No name for a list of songs is in all three of Adwaita, Breeze and Papirus, so on Linux this is the one for a sound.
+			return IconNames("music.note.list", "E90B", "audio-x-generic", "queue_music", "M2 4H9M2 8H7M2 12H6M12 12V4L14 5M10.5 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3Z");
 	}
 }
 

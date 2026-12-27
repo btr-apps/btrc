@@ -1,0 +1,14 @@
+# The tests in Python that btrc tests have taken the place of, each with a digest of what it was then, and the literal ones that
+# stay, with the reason. move.py writes this file.
+
+[moved]
+"test_bindings_headers.Headers.test_a_mistake_in_the_conventions_is_the_error" = { digest = "sfafa3b1328085e6", tests = ["BindingErrors main"] }
+"test_c_structs.StructsOfAHeader.test_a_fact_that_fits_no_field_is_an_error" = { digest = "sf333318dda0ae9e", tests = ["BindingErrors main"] }
+"test_interop_manifest.ClassesOfResults.test_a_class_that_does_not_fit_is_refused" = { digest = "s2e38129077958bf", tests = ["BindingErrors main"] }
+"test_interop_manifest.ClassesOfResults.test_an_object_that_c_keeps_needs_retain" = { digest = "sf0a73f335551d80", tests = ["BindingErrors main"] }
+"test_interop_manifest.FieldTypes.test_a_fact_about_a_field_that_the_struct_has_not" = { digest = "s74825d1de543502", tests = ["BindingErrors main"] }
+"test_interop_manifest.LeftOut.test_a_number_is_refused" = { digest = "s65d303993ce978b", tests = ["BindingErrors main"] }
+"test_interop_manifest.OnSystems.test_what_does_not_fit_together_is_an_error" = { digest = "sa3968dc1783606a", tests = ["BindingErrors main", "ManifestErrors main"] }
+"test_interop_manifest.Resources.test_what_does_not_fit_together_is_an_error" = { digest = "s0c335534bc12c4d", tests = ["BindingErrors main", "ManifestErrors main"] }
+
+[left]

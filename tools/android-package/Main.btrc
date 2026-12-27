@@ -45,7 +45,7 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 	if (activities.length != 1) {
 		throw StateError(f"{libraries[0]} has {activities.length} classes of an activity, and an app needs one: does it call UI.run?");
 	}
-	AppFacts app = AppFacts(package);
+	AppFacts app = AppFacts(package, libraries[0]);
 	Vector<JavaClass> services = classes.filter((JavaClass each) => each.isSoundService);
 	if (app.hasBackgroundSound && services.length != 1) {
 		throw StateError(f"{app.name} has background-sound = true, and Android lets it play on only if it shows what plays: give a NowPlaying of Library.Audio.NowPlaying the track");
@@ -55,7 +55,7 @@ void writePackage(string package, Vector<string> libraries, string out, string k
 		addIcon(archive, app.icon);
 	}
 	for each in app.files {
-		archive.add(f"assets/{each.name}", File.readBytes(each.source));
+		archive.add(f"assets/Files/{each.name}", File.readBytes(each.source));
 	}
 	archive.add("classes.dex", writeDex(classes));
 	for folder, data in parts {

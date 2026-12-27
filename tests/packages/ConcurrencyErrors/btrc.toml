@@ -2,3 +2,6 @@
 [package]
 name = "ConcurrencyErrors"
 stdlib = ["Library.Core"]
+
+[dependencies]
+Bases = { path = "../../corpus/Bases" }
