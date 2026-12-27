@@ -20,8 +20,9 @@ from .symbol_table import CheckError, Local, TypeParameter, UserType, Word
 
 def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: list) -> Iterator[tuple]:
     """What is an error in a declaration, or a call to look at, only if groups.py supposes some things, each as
-    [the things, the token, the code and the text of the error] or [the things, a row like those in `inner`]."""
-    todo = [(each,) for each in asked]
+    [the things, the token, the code and the text of the error] or [the things, a row like those in `inner`]. What the
+    check without them found for the code stays: which variables give their object away."""
+    todo, found = [(each,) for each in asked], (checker.owned, checker.taken)
     for what in todo:
         try:
             made = summarize(checker, declaration, what)
@@ -30,6 +31,7 @@ def supposed(checker, declaration: Core, asked: Iterable[Core | str], known: lis
         else:
             yield from ((what, row) for row in made["inner"] if row not in known)
             todo += [(*what, each) for each in made["asked"] if each not in asked and each not in what]
+    checker.owned, checker.taken = found
 
 
 def summarize(checker, declaration: Core, suppose: tuple[Core | str, ...] = ()) -> dict:
