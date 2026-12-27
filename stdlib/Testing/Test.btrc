@@ -22,7 +22,8 @@ public enum TestNeed : u8 {
 	Browser,
 	/// Programs that it starts, which iOS and browsers refuse.
 	ChildProcesses,
-	/// Threads beside its own, because it waits in a loop for what another one does. A page whose program has one thread hasn't got them.
+	/// Threads beside its own, because it waits in a loop for what another one does, or sleeps while it has a mutex locked. A page whose
+	/// program has one thread hasn't got them.
 	Threads,
 	/// Folders, and files with links, owners, modes and times, which a page in a browser hasn't got.
 	Folders,
