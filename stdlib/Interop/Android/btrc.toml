@@ -55,7 +55,7 @@ JavaObject = { types = ["Ljava/lang/Object;", "Landroid/content/pm/ApplicationIn
 [native.bindings.overrides]
 "android/content/res/AssetManager.open(Ljava/lang/String;)Ljava/io/InputStream;".blocking = "io"
 "android/content/res/AssetManager.list".blocking = "io"
-"java/io/InputStream.read([BII)I".blocking = "io"
+"java/io/InputStream.read([BII)I" = { blocking = "io", parameters = { arg0 = "handle:ByteArray" } }
 "java/lang/System.identityHashCode" = { parameters = { arg0 = "handle:Activity" } }
 "android/app/AlertDialog$Builder.new(Landroid/content/Context;)V" = { parameters = { arg0 = "handle:Activity" } }
 "android/app/AlertDialog$Builder.setNegativeButton(ILandroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;" = { parameters = { arg1 = "nullable_handle:AndroidClick" } }

@@ -21,11 +21,7 @@ AssetManager assetsFor(string operation, string name) {
 }
 
 AssetStream openAsset(string operation, string name) {
-	AssetStream? stream = AssetManager_open(assetsFor(operation, name), f"{BESIDE}/{name}");
-	if (stream == null) {
-		throw PlatformError(operation, path = name, detail = "Android doesn't open this file of the app");
-	}
-	return stream;
+	return AssetManager_open(assetsFor(operation, name), f"{BESIDE}/{name}");
 }
 
 /// Android says of a file that isn't there only that it can't open it, and a file in the package can always be opened.
@@ -35,7 +31,7 @@ bool hasAppFile(string name) {
 		return false;
 	}
 	try {
-		AssetManager_open(assets, f"{BESIDE}/{name}")?.close();
+		AssetManager_open(assets, f"{BESIDE}/{name}").close();
 		return true;
 	} catch (PlatformError missing) {
 		return false;
