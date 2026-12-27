@@ -1,0 +1,354 @@
+//! An object that a call uses lasts until the call has ended, whatever other code does to its owner. A destructor makes its object's number negative, so a use after the end shows.
+
+import Library.Testing.Test;
+
+interface ITell {
+	i64 tell(Box box);
+}
+
+class Item {
+	public i64 n;
+	public Vector<i64> room = [];
+	public Item(i64 n) {
+		self.n = n;
+		self.room.push(n);
+	}
+	~Item() {
+		self.n = -self.n;
+	}
+	public i64 plain(i64 more) {
+		return self.n + more;
+	}
+	public i64 direct(Box box) {
+		box.item = Item(self.n + 1);
+		return self.n;
+	}
+	public i64 deep(Box box) {
+		box.renew();
+		return self.n;
+	}
+	public i64 pair(Box box) {
+		box.pair = Pair(Item(5), Item(6));
+		return self.n;
+	}
+	public i64 part(Box box) {
+		box.pair.one = Item(7);
+		return self.n;
+	}
+	public i64 change(Box box) {
+		box.pair.swap(Item(8));
+		return self.n;
+	}
+	public i64 element(Box box) {
+		box.both[0] = Item(9);
+		return self.n;
+	}
+	public i64 hook(Box box) {
+		Function<void()>? hook = box.hook;
+		if (hook != null) {
+			hook();
+		}
+		return self.n;
+	}
+	public i64 through(ITell teller, Box box) {
+		i64 made = teller.tell(box);
+		return self.n + made;
+	}
+	public i64 many(Box box) {
+		box.many.clear();
+		return self.n;
+	}
+	public i64 ending(Box box) {
+		box.guard = null;
+		return self.n;
+	}
+	public i64 lazily(Box box) {
+		return self.n + Shared.count(box);
+	}
+	public i64 property(Box box) {
+		box.prop = Item(77);
+		return self.n;
+	}
+}
+
+class Quiet {
+	public Quiet() {}
+	public i64 look(Box box) {
+		return 1;
+	}
+}
+
+class Loud extends Quiet {
+	public Loud() {
+		super();
+	}
+	public override i64 look(Box box) {
+		box.item = Item(3);
+		return 2;
+	}
+}
+
+class Tells implements ITell {
+	public Tells() {}
+	public i64 tell(Box box) {
+		box.item = Item(4);
+		return 0;
+	}
+}
+
+class Guard {
+	@weak Box? box;
+	public Guard(Box box) {
+		self.box = box;
+	}
+	~Guard() {
+		try {
+			self.box?.renew();
+		} catch (IError error) {}
+	}
+}
+
+class Shared {
+	static i64 calls = 0;
+	public static i64 count(Box box) {
+		box.item = Item(44);
+		return 0;
+	}
+}
+
+struct Pair {
+	public Item one;
+	public Item two;
+	public Pair(Item one, Item two) {
+		self.one = one;
+		self.two = two;
+	}
+	@mut public void swap(Item other) {
+		self.one = other;
+	}
+}
+
+class Box {
+	public Item item = Item(1);
+	public Pair pair = Pair(Item(1), Item(2));
+	public Item[2] both = [Item(1), Item(2)];
+	public Vector<Item> many = [Item(1), Item(2)];
+	public Function<void()>? hook = null;
+	public Guard? guard = null;
+	public Quiet quiet = Quiet();
+	public Item prop { get; set; }
+	public Box() {
+		self.prop = Item(1);
+	}
+	public void renew() {
+		self.item = Item(2);
+	}
+	i64 number(Quiet quiet) {
+		i64 made = quiet.look(self);
+		return made;
+	}
+	public i64 plain() {
+		return self.item.plain(1) + self.pair.one.plain(1) + self.both[1].plain(1);
+	}
+	public i64 direct() {
+		return self.item.direct(self);
+	}
+	public i64 deep() {
+		return self.item.deep(self);
+	}
+	public i64 pairs() {
+		return self.pair.one.pair(self) + self.pair.one.part(self) + self.pair.one.change(self);
+	}
+	public i64 element() {
+		return self.both[0].element(self);
+	}
+	public i64 hooked() {
+		return self.item.hook(self);
+	}
+	public i64 through(ITell teller) {
+		return self.item.through(teller, self);
+	}
+	public i64 list() {
+		return self.many[0].many(self);
+	}
+	public i64 ending() {
+		return self.item.ending(self);
+	}
+	public i64 lazily() {
+		return self.item.lazily(self);
+	}
+	public i64 property() {
+		return self.prop.property(self);
+	}
+	public i64 argument() {
+		return self.item.plain(self.number(self.quiet));
+	}
+	public i64 given() {
+		return read(self.item, self);
+	}
+	public i64 givenAfter() {
+		return pick(self.item, self.number(self.quiet));
+	}
+}
+
+i64 read(Item item, Box box) {
+	box.renew();
+	return item.n;
+}
+
+i64 pick(Item item, i64 more) {
+	return item.n * 10 + more;
+}
+
+@test void aMethodCanReplaceTheFieldThatItsObjectIsIn() {
+	Test.prints([
+		"plain 7", "direct 1 2", "deep 2 2", "pairs 13", "element 1", "hooked 2 10", "through 10 4", "list 1",
+		"ending 4 2", "lazily 2 44", "property 1 77", "argument 46 3", "given 3 2", "after 22 3",
+	]);
+	Box box = Box();
+	Console.print(f"plain {box.plain()}");
+	Console.print(f"direct {box.direct()} {box.item.n}");
+	Console.print(f"deep {box.deep()} {box.item.n}");
+	Console.print(f"pairs {box.pairs()}");
+	Console.print(f"element {box.element()}");
+	box.hook = () => {
+		box.item = Item(10);
+	};
+	Console.print(f"hooked {box.hooked()} {box.item.n}");
+	box.hook = null;
+	Console.print(f"through {box.through(Tells())} {box.item.n}");
+	Console.print(f"list {box.list()}");
+	box.guard = Guard(box);
+	Console.print(f"ending {box.ending()} {box.item.n}");
+	Console.print(f"lazily {box.lazily()} {box.item.n}");
+	Console.print(f"property {box.property()} {box.prop.n}");
+	box.quiet = Loud();
+	Console.print(f"argument {box.argument()} {box.item.n}");
+	Console.print(f"given {box.given()} {box.item.n}");
+	Console.print(f"after {box.givenAfter()} {box.item.n}");
+}
+
+class Leaf {
+	public i64 n;
+	public Leaf(i64 n) {
+		self.n = n;
+	}
+	~Leaf() {
+		self.n = -self.n;
+	}
+	public i64 owner(Root root) {
+		root.mid = Mid(100);
+		return self.n;
+	}
+	public i64 local(Root root) {
+		root.clear();
+		return self.n;
+	}
+	public i64 defaulted(Root root, i64 more = 1) {
+		return self.n + more;
+	}
+	public i64 weak(Root root) {
+		root.mid = Mid(200);
+		return self.n;
+	}
+	public i64 cell(Function<void()> f) {
+		f();
+		return self.n;
+	}
+	public i64 reads(Root root) {
+		return self.n + root.mid.leaf.n;
+	}
+	public i64 plainly(Root root) {
+		root.wrap = Wrap(Leaf(400));
+		return self.n;
+	}
+	public i64 wrapped(Root root) {
+		root.wrap = Wrap(Leaf(600));
+		return self.n;
+	}
+}
+
+struct Wrap {
+	public Leaf leaf;
+	public Wrap(Leaf leaf) {
+		self.leaf = leaf;
+	}
+	public i64 inside(Root root) {
+		return self.leaf.plainly(root);
+	}
+	public i64 whole(Root root) {
+		root.wrap = Wrap(Leaf(500));
+		return self.leaf.n;
+	}
+	@mut public i64 changing(Root root) {
+		return self.leaf.wrapped(root);
+	}
+}
+
+class Mid {
+	public Leaf leaf;
+	public Wrap wrap;
+	public Mid(i64 n) {
+		self.leaf = Leaf(n);
+		self.wrap = Wrap(Leaf(n + 1));
+	}
+}
+
+class Root {
+	public Mid mid = Mid(10);
+	public Wrap wrap = Wrap(Leaf(20));
+	public Mid? other = null;
+	public Root() {}
+	public void clear() {
+		self.other = null;
+		self.mid = Mid(300);
+	}
+	public i64 owner() {
+		return self.mid.leaf.owner(self);
+	}
+	public i64 local() {
+		Mid mid = self.mid;
+		return mid.leaf.local(self);
+	}
+	public i64 wrapped() {
+		return self.mid.wrap.leaf.owner(self);
+	}
+	public i64 inside() {
+		return self.wrap.inside(self);
+	}
+	public i64 whole() {
+		return self.wrap.whole(self);
+	}
+	public i64 reads() {
+		return self.mid.leaf.reads(self);
+	}
+	public i64 defaulted() {
+		return self.mid.leaf.defaulted(self);
+	}
+	public i64 cell() {
+		Mid mid = Mid(40);
+		return mid.leaf.cell(() => {
+			mid = Mid(50);
+		});
+	}
+	public i64 middle() {
+		return self.mid.leaf.owner(self) + self.mid.leaf.owner(self);
+	}
+}
+
+@test void anObjectCanLoseWhatItsFieldIsIn() {
+	Test.prints([
+		"owner 10 100", "local 100 300", "wrapped 301 100", "inside 20 400", "whole 400 500", "reads 200",
+		"defaulted 101", "cell 40", "middle 200",
+	]);
+	Root root = Root();
+	Console.print(f"owner {root.owner()} {root.mid.leaf.n}");
+	Console.print(f"local {root.local()} {root.mid.leaf.n}");
+	Console.print(f"wrapped {root.wrapped()} {root.mid.leaf.n}");
+	Console.print(f"inside {root.inside()} {root.wrap.leaf.n}");
+	Console.print(f"whole {root.whole()} {root.wrap.leaf.n}");
+	Console.print(f"reads {root.reads()}");
+	Console.print(f"defaulted {root.defaulted()}");
+	Console.print(f"cell {root.cell()}");
+	Console.print(f"middle {root.middle()}");
+}

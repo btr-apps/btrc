@@ -1,0 +1,301 @@
+//! Handles: which class of btrc holds an object of the headers. A rule of the convention or of the manifest says it, by the type that
+//! C has for the object.
+
+import Binder.{Bound, Language, Rows, Rules, Types, Unit, Words};
+
+class Handles {
+	private const Types types;
+	private const Language language;
+	private const Rules rules;
+	private const Unit unit;
+	private const BoundModule module;
+	/// The classes that a declaration can name: the module's, and those of the manifest's structs, arrays and sinks.
+	private const Map<string, HandleClass> named = {};
+	private Vector<string>? sorted = null;
+	private Set<string>? helpers = null;
+
+	Handles(Types types, BoundModule module) {
+		self.types = types;
+		self.language = types.language;
+		self.rules = types.rules;
+		self.unit = types.unit;
+		self.module = module;
+	}
+
+	/// The names of the headers' types in the order of the alphabet.
+	private Vector<string> typeNames() {
+		Vector<string> names = self.sorted || self.unit.types.names().clone();
+		if (self.sorted == null) {
+			names.sort();
+			self.sorted = names;
+		}
+		return names;
+	}
+
+	/// Whether a type that the pattern of a rule fits is one that the rule means.
+	private bool isMeant(HandleRule rule, string raw, string tag) {
+		string keyword = rule.said["keyword"];
+		if (!keyword.isEmpty) {
+			return (tag.isEmpty || tag != self.rules.word("enum_kw")) && (keyword == "*" || tag == keyword);
+		}
+		return !self.types.isNoHandle(raw, tag, rule.said);
+	}
+
+	bool holds(HandleRule rule, string raw, string tag) {
+		return rule.fits(raw) && self.isMeant(rule, raw, tag);
+	}
+
+	/// The first rule with a class for the C type `raw`.
+	HandleRule? ruleOf(string raw, string tag = "") {
+		for rule in self.rules.handles {
+			if (rule.said["catchAll"].isEmpty && self.holds(rule, raw, tag)) {
+				return rule;
+			}
+		}
+		return null;
+	}
+
+	/// The class that a rule has for the C type `raw`, a tag's with `tag` as its keyword.
+	HandleClass make(string name, HandleRule rule, string raw, string tag) {
+		const Row said = rule.said;
+		string pointer = self.language.pointer;
+		string rawType = said.has("rawType") ? said["rawType"] : pointer;
+		string word = self.rules.constWord;
+		HandleClass made = HandleClass(name, said["ownership"], rawType, said.has("cType") ? said["cType"] : withTag(raw, tag, word));
+		made.origin = said.says("unify") ? Origin(pattern = name) : Origin(withoutConst(raw, word), tag, rule.start + rule.pattern);
+		made.memory = said["memory"];
+		if (!made.memory.isEmpty) {
+			refuse(rawType != pointer, () => f"handle '{name}' memory = '{said["memory"]}' requires pointer rawType");
+			self.module.views.add(self.language.callback(made.memory == "readOnly" ? "readViewName" : "writeViewName"));
+		}
+		CType? type = self.unit.types[raw] || self.unit.types[name];
+		string closeable = !said["closeable"].isEmpty ? said["closeable"] : type != null && type.isCloseable ? "t" : "";
+		made.closes = said.says("closes");
+		made.closer = (said["closes"].isEmpty ? closeable : said["closes"]).startsWith("t") ? said["closer"] : "";
+		made.retain = said["retain"];
+		made.release = said["release"];
+		made.isNullable = said.says("nullable");
+		made.hasOwnType = said.has("cType");
+		made.retainsOut = said.says("outRetain");
+		made.abiType = said["abiType"];
+		made.isSynthetic = said.has("_synthetic");
+		made.isPointer = rawType == pointer;
+		made.isShared = said.says("send");
+		made.module = said["module"];
+		made.isLent = said.has("_lent");
+		if (said.has("holds")) {
+			made.element = said.has("elem") ? "" : className(raw.sliceFrom(1), "");
+			string element = said.has("elem") ? said["elem"] : made.element;
+			Map<string, string> given = {
+				"name": name, "elem": element, "java": raw.length > 3 ? raw.slice(2, raw.length - 1) : "", "kind": raw.sliceFrom(1),
+				"send": made.isShared ? self.language.templates.part("handle", "sendMark") : "", "zero": self.language.templates.zero(said["elem"]),
+			};
+			made.holds = ["elements", said["holds"]].map((string part) => self.language.templates.fill("handle", part, given));
+		}
+		return made;
+	}
+
+	private HandleClass? made(string name, HandleRule rule, string raw, string tag) {
+		return self.holds(rule, raw, tag) ? self.make(name, rule, raw, tag) : null;
+	}
+
+	/// The class for the first type of the headers that a rule with a name fits.
+	private HandleClass? firstOf(string name, HandleRule rule) {
+		for type in self.typeNames() {
+			HandleClass? found = self.made(name, rule, f"{type} *", "") || self.made(name, rule, type, "");
+			if (found != null) {
+				return found;
+			}
+		}
+		Vector<string> tags = self.unit.tags.names().clone();
+		tags.sort();
+		for tag in tags {
+			CType? known = self.unit.tags[tag];
+			if (known != null && known.kind != CTypeKind.Enum && known.kind != CTypeKind.Union && known.kind != CTypeKind.Signature) {
+				HandleClass? found = self.made(name, rule, f"{tag} *", self.rules.word("struct_kw"));
+				if (found != null) {
+					return found;
+				}
+			}
+		}
+		return null;
+	}
+
+	/// The class `name` as the conventions declare it, for the first type of the headers that it can hold. A rule says its name, or makes
+	/// it from the name of the type.
+	private HandleClass? declared(string name) {
+		if (!isNameText(name)) {
+			return null;
+		}
+		for rule in self.rules.handles {
+			const Row said = rule.said;
+			if (said["name"] != name || said.has("_synthetic") && !said.has("_sink") && !said.has("keyword")) {
+				continue;
+			}
+			HandleClass? found = self.firstOf(name, rule);
+			if (found != null) {
+				return found;
+			}
+			string type = said["cType"];
+			if (!type.isEmpty && (type == self.language.callback("cVoidPtr") || self.isMeant(rule, type, ""))) {
+				return self.make(name, rule, type, "");
+			}
+		}
+		bool isType = !self.rules.isC || self.unit.types.has(name);
+		if (!isType && !self.unit.tags.has(name)) {
+			return null;
+		}
+		Vector<string> spellings = self.rules.isJava ? self.unit.types.names() : [f"{name} *", name];
+		for rule in self.rules.handles {
+			if (!rule.said["name"].isEmpty || rule.said.says("catchAll")) {
+				continue;
+			}
+			for each in spellings {
+				if (className(each, rule.said["strip"]) == name) {
+					HandleClass? found = self.made(name, rule, each, isType ? "" : self.rules.word("struct_kw"));
+					if (found != null) {
+						return found;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	/// The class that a role of a function names. The module gets it if it's one of the conventions.
+	HandleClass? ofRole(string name) {
+		HandleClass? known = self.module.handles[name];
+		if (known == null && !self.language.names.has(name)) {
+			known = self.declared(name);
+			if (known != null) {
+				self.module.handles[name] = known;
+			}
+		}
+		return known;
+	}
+
+	/// The class that a struct, a closure or an array names. The module gets it if it's one of the conventions.
+	HandleClass? find(string name) {
+		HandleClass? known = self.named[name];
+		if (known != null) {
+			return known;
+		}
+		HandleClass? made = self.declared(name);
+		if (made != null) {
+			refuse(self.language.names.has(name) || self.module.taken.has(name), () => f"handle '{name}' collides with reserved or existing symbol");
+			self.checkHelpers(made);
+			self.module.taken.add(name);
+			self.module.handles[name] = made;
+			self.named[name] = made;
+			if (!made.element.isEmpty) {
+				self.find(made.element);
+			}
+		}
+		return made;
+	}
+
+	/// Whether the headers or the manifest give the name another meaning than a class that the module has.
+	private bool canName(string name) {
+		HandleClass? known = self.module.handles[name];
+		return known == null || known.isSynthetic;
+	}
+
+	void name(HandleClass made) {
+		if (self.canName(made.name)) {
+			self.named[made.name] = made;
+		}
+	}
+
+	/// From here on a declaration can name the classes that the module's functions have.
+	void nameThoseOfFunctions() {
+		for name, each in self.module.handles {
+			self.named[name] = each;
+		}
+	}
+
+	bool isNamed(string name) {
+		return self.named.has(name);
+	}
+
+	/// The class of the module for objects of `name`, a class of Objective-C that the manifest extends, or else for those of the nearest
+	/// one that `name` extends. The new class is one of it, unless other threads use its objects or the program has to end each itself.
+	HandleClass? above(string name) {
+		for each in self.unit.family(name) {
+			string raw = f"{each} *";
+			HandleRule? rule = self.ruleOf(raw);
+			bool hasName = rule != null && rule.said.has("name");
+			HandleClass? found = rule != null && hasName ? self.find(rule.said["name"]) : self.module.handles[className(raw, rule == null ? "" : rule.said["strip"])];
+			if (found != null) {
+				bool isOther = found.isSynthetic || found.isShared || found.closes || found.ownership == "unique" || !found.isPointer;
+				return isOther ? null : found;
+			}
+		}
+		return null;
+	}
+
+	/// An error for a class whose retain or release function no header of the C file has, nor a prelude of the runtime.
+	void checkHelpers(HandleClass handle) {
+		Set<string> known = self.helpers || self.rules.wordsOf("runtime_prelude", "symbols");
+		self.helpers = known;
+		for symbol in [handle.retain, handle.module.isEmpty ? handle.release : ""] {
+			if (symbol.isEmpty || known.has(symbol)) {
+				continue;
+			}
+			CFunction? function = self.unit.functions[symbol];
+			refuse(self.unit.isOutsideC(function == null ? null : function.path), () => f"handle '{handle.name}' helper '{symbol}' is not declared in any C11-included header");
+		}
+	}
+}
+
+/// What a call gives back of an object: a reference that the program has from then on (`retained`), or one that something else has.
+string ownershipOf(CFunction function, HandleClass handle, string said, Rules rules) {
+	if (said == "retained" || said == "owned" || said == "borrowed") {
+		return said == "borrowed" ? said : "retained";
+	}
+	string attribute = function.result.owner;
+	if (attribute == "retained" || attribute == "not_retained") {
+		return attribute == "retained" ? attribute : "borrowed";
+	}
+	if (handle.closer.isEmpty && (handle.ownership == "unique" || handle.ownership == "borrowed")) {
+		return handle.ownership == "unique" ? "retained" : "borrowed";
+	}
+	Vector<string> parts = partsOf(function.name);
+	for rule in rules.of("ownership_name") {
+		if (!rule["target"].isEmpty && rule["target"] != function.kind) {
+			continue;
+		}
+		for key in ["owned", "borrowed"] {
+			Vector<string> words = rule.list(key);
+			if (rule["match"] == "prefix" ? beginsWithWord(function.name, words) : hasCommon(parts, words)) {
+				return key == "owned" ? "retained" : key;
+			}
+		}
+	}
+	return "borrowed";
+}
+
+bool hasCommon(Vector<string> some, Vector<string> others) {
+	for each in some {
+		if (others.contains(each)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Whether a function ends a reference to the object that gets it.
+bool consumesReceiver(CFunction function, Rules rules) {
+	for rule in rules.of("ownership_name") {
+		if (rule["target"] == function.kind && beginsWithWord(function.name, rule.list("consumesSelf"))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// `borrowed` if an out parameter gives an object that something else owns. The header says, or else its type.
+string ownershipOfOut(TypeName type, HandleClass handle) {
+	bool isLent = type.owner == "not_retained" || handle.retainsOut && type.owner != "retained";
+	refuse(isLent && !handle.release.isEmpty && handle.retain.isEmpty, () => f"C keeps the '{type.raw}' that it gives, and '{handle.name}' would end it: it needs 'retain'");
+	return isLent ? "borrowed" : "";
+}

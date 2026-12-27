@@ -51,6 +51,13 @@ class EffectQueries:
         active = self.shown(table, modules)
         [errors, *effects] = yield [("effect errors", *active), *(("module effects", path) for path in active)]
         made = [(path, each["module"], each) for path, each in zip(active, effects)]
+        if errors and self.probe:  # what another target compiles has its errors where they are written, not here too
+            [reached] = yield [("reached",)]
+            keys = [key for key in reached if key[1:] in [each[:2] for each in errors.get(table["names"][key[0]], ())]]
+            told = zip(keys, (yield from self.errors_in(table, keys)))
+            there = {(table["names"][module], *rest) for (module, *rest), found in told if found}
+            errors = {path: [each for each in found if (path, *each[:2]) not in there]
+                      for path, found in errors.items()}
         failed = {(module, *place): (path, error) for path, module, each in made
                   for *place, error in each.get("failed", ())}
         users = effect_graph.users(made, failed) if failed else {}
@@ -103,7 +110,8 @@ class EffectQueries:
             names = {name for each in made.values() for name in effect_graph.called_modules(each)}
             wanted = sorted({table["names"][name] for name in names & {*table["names"]}} - {*made})
         entries = [(path, each["module"], each) for path, each in made.items() if each["module"]]
+        own = {path for path in made if table["owner"][path] == self.package}
         by_p: dict[str, list] = {}
-        for p, *rest in effect_graph.verify(entries, self.language):
+        for p, *rest in effect_graph.verify(entries, self.language, own):
             by_p.setdefault(p, []).append(rest)
         return by_p

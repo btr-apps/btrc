@@ -1,0 +1,7 @@
+//! A handle for the list that `getaddrinfo` gives. C keeps what it points to, and no rule says how to take one more reference.
+
+@extends(posix) @reader(c)
+convention own;
+
+@map(pattern = "^(?:const\\s+)?addrinfo\\s*\\*$", keyword = "struct", name = "Addresses", ownership = "unique", release = "freeaddrinfo", outRetain = "true")
+handle addresses;

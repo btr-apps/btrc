@@ -24,11 +24,12 @@ class Declarations {
 	string text {
 		get {
 			Regex bare = Regex.compile("^[A-Za-z0-9_-]+$");
-			string all = self.comment;
+			StringBuilder all = StringBuilder();
+			all.append(self.comment);
 			for name in self.rows.keys() {
-				all += f"{bare.isMatch(name) ? name : json(name)} = {json(self.rows[name] || "")}\n";
+				all.append(f"{bare.isMatch(name) ? name : json(name)} = {json(self.rows[name] || "")}\n");
 			}
-			return all;
+			return all.toString();
 		}
 	}
 }

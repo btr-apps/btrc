@@ -1,0 +1,586 @@
+//! Texts in two threads. In each of these one thread changes what another uses at the same time.
+
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Concurrency.Task;
+
+class Box {
+	public string s = "a";
+	public Vector<i64> v = [1];
+	public Box? next = null;
+}
+
+class Stream {
+	Vector<VoidTask> tasks = [];
+	public Stream() {
+		self.tasks.push(spawn(() => self.tick()));
+	}
+	@send public void tick() {}
+}
+
+class Kid extends Stream {
+	string s;
+	Atomic<i64> n;
+	public Kid() {
+		super();
+		i64 x = 0;
+		for (i64 i = 0; i < 100000; i += 1) {
+			x += i;
+		}
+		self.s = f"a text {x}";
+		self.n = Atomic<i64>(1);
+	}
+	@send public override void tick() { // 2: error E0116: 'Kid.tick' can run before 'Kid' has set its fields, because 'Stream.Stream', which makes the object, uses 'Stream.tick' on it: call it when the object is made, or let 'Stream.Stream' use a private member function
+		self.n.add(self.s.length);
+	}
+}
+
+void aBaseClassStartsItTheMethodIsOfTheDerivedOne() {
+	Box b = Box();
+	for (i64 k = 0; k < 200; k += 1) {
+		Kid s = Kid();
+	}
+	Console.print("end");
+}
+
+enum Cell { None, Has(Box i) }
+
+void anObjectInAnEnumByASwitch() {
+	Box b = Box();
+	Cell c = Cell.Has(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			switch (c) {
+				case Cell.Has(x):
+					x.s = f"a new text {i} that is long enough for the heap"; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+				default:
+					{}
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			switch (c) {
+				case Cell.Has(x):
+					x.s = f"a new text {i} that is long enough for the heap";
+				default:
+					{}
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+void anEnumInAList() {
+	Box b = Box();
+	Vector<Cell> c = [Cell.Has(b)];
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			for each in c {
+				switch (each) {
+					case Cell.Has(x):
+						x.s = f"a new text {i} that is long enough for the heap"; // 11: error E0136: a write to an object isn't allowed here: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+					default:
+						{}
+				}
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			for each in c {
+				switch (each) {
+					case Cell.Has(x):
+						x.s = f"a new text {i} that is long enough for the heap";
+					default:
+						{}
+				}
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+struct Wrap {
+	public Cell cell;
+}
+
+void anEnumInAStruct() {
+	Box b = Box();
+	Wrap c = Wrap(Cell.Has(b));
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			switch (c.cell) {
+				case Cell.Has(x):
+					x.s = f"a new text {i} that is long enough for the heap"; // 10: error E0136: a write to an object isn't allowed here: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+				default:
+					{}
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			switch (c.cell) {
+				case Cell.Has(x):
+					x.s = f"a new text {i} that is long enough for the heap";
+				default:
+					{}
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+enum Cell2 { None, Has(Vector<string> i) }
+
+void aListInAnEnum() {
+	Box b = Box();
+	Cell2 c = Cell2.Has(["a"]);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			switch (c) {
+				case Cell2.Has(x):
+					x[0] = f"a new text {i} that is long enough for the heap"; // 11: error E0136: closure in 'aListInAnEnum' forbids 'sharedMut', reached a write to an object via aListInAnEnum > Vector.operator []= > Memory.replace: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+				default:
+					{}
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			switch (c) {
+				case Cell2.Has(x):
+					x[0] = f"a new text {i} that is long enough for the heap"; // 11: error E0136: closure in 'aListInAnEnum' forbids 'sharedMut', reached a write to an object via aListInAnEnum > Vector.operator []= > Memory.replace: another thread can use 'c' too, so leave that to an Atomic, or to @send code
+				default:
+					{}
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+interface IAny {
+	@send i64 get();
+}
+
+class Hold implements IAny {
+	public Box b;
+	public Hold(Box b) {
+		self.b = b;
+	}
+	@send public i64 get() {
+		return 1;
+	}
+}
+
+void aCast() {
+	Box b = Box();
+	IAny a = Hold(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			Hold? h = a as Hold?; // 16: error E0136: what this cast finds can be changed by other threads, so give the closure a 'Hold'
+			if (h != null) {
+				h.b.s = f"a new text {i} that is long enough for the heap";
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			Hold? h = a as Hold?;
+			if (h != null) {
+				h.b.s = f"a new text {i} that is long enough for the heap";
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+class Hold2 {
+	private Box b;
+	public Hold2(Box b) {
+		self.b = b;
+	}
+	@send public i64 get() {
+		return 1;
+	}
+	public static void poke(Hold2 h, string s) {
+		h.b.s = s;
+	}
+}
+
+void aStaticMethod() {
+	Box b = Box();
+	Hold2 h = Hold2(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			Hold2.poke(h, f"a new text {i} that is long enough for the heap"); // 4: error E0136: closure in 'aStaticMethod' forbids 'sharedMut', reached a write to an object via aStaticMethod > Hold2.poke: another thread can use 'h' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			Hold2.poke(h, f"a new text {i} that is long enough for the heap"); // 4: error E0136: closure in 'aStaticMethod' forbids 'sharedMut', reached a write to an object via aStaticMethod > Hold2.poke: another thread can use 'h' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+class Bad implements IError {
+	public string s = "a";
+	@send public string message() {
+		return "m";
+	}
+}
+
+void theErrorOfAJoinedTask() {
+	Box b = Box();
+	VoidTask f = spawn(() => {
+		throw Bad();
+	});
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			try {
+				f.join();
+			} catch (Bad e) {
+				e.s = f"a new text {i} that is long enough for the heap"; // 9: error E0136: a write to an object isn't allowed here: another thread can use 'f' too, so leave that to an Atomic, or to @send code
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			try {
+				f.join();
+			} catch (Bad e) {
+				e.s = f"a new text {i} that is long enough for the heap";
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+class Bad2 implements IError { // 7: error E0137: 'message' must keep effect restriction 'sharedMut' from 'IError'
+	i64 n = 0;
+	string s = "a";
+	public string message() {
+		self.n += 1;
+		self.s = f"a message {self.n} that is long enough for the heap";
+		return self.s;
+	}
+}
+
+void theSameAnyError() {
+	Box b = Box();
+	VoidTask f = spawn(() => {
+		throw Bad2();
+	});
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			try {
+				f.join();
+			} catch (IError e) {
+				string s = e.message();
+			}
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			try {
+				f.join();
+			} catch (IError e) {
+				string s = e.message();
+			}
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+class Hold3 {
+	Box b;
+	public Hold3(Box b) {
+		self.b = b;
+	}
+	@send public i64 get() {
+		return 1;
+	}
+}
+
+void poke(Hold3 h, string s) {
+	h.b.s = s;
+}
+
+/// A private field of a type with only @send methods, by another of the file.
+void aPrivateFieldOfATypeWithOnlySendMethodsByAnotherOfTheFile() {
+	Box b = Box();
+	Hold3 h = Hold3(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			poke(h, f"a new text {i} that is long enough for the heap"); // 4: error E0136: closure in 'aPrivateFieldOfATypeWithOnlySendMethodsByAnotherOfTheFile' forbids 'sharedMut', reached a write to an object via aPrivateFieldOfATypeWithOnlySendMethodsByAnotherOfTheFile > poke: another thread can use 'h' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	VoidTask u = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			poke(h, f"a new text {i} that is long enough for the heap"); // 4: error E0136: closure in 'aPrivateFieldOfATypeWithOnlySendMethodsByAnotherOfTheFile' forbids 'sharedMut', reached a write to an object via aPrivateFieldOfATypeWithOnlySendMethodsByAnotherOfTheFile > poke: another thread can use 'h' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	t.join();
+	u.join();
+	Console.print("end");
+}
+
+void aTaskThatAClosureStartsAndAssigns() {
+	Box b = Box();
+	VoidTask? t = null;
+	Function<void()> go = () => {
+		t = spawn(() => { // 5: error E0136: another thread still uses 'b' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
+			for (i64 i = 0; i < 100000; i += 1) {
+				string s = b.s;
+			}
+		});
+	};
+	go();
+	for (i64 i = 0; i < 100000; i += 1) {
+		b.s = f"a new text {i} that is long enough for the heap";
+	}
+	t?.join();
+	Console.print("end");
+}
+
+void aJoinedThreadHandsBackWhatAnotherHas() {
+	Box b = Box();
+	Task<Box> a = spawn(() => b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	Box w = a.join();
+	for (i64 i = 0; i < 100000; i += 1) {
+		w.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print("end");
+}
+
+void theSameJoinedBeforeTheSecond() {
+	Box b = Box();
+	Task<Box> a = spawn(() => b);
+	Box w = a.join();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		w.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print("end");
+}
+
+Box same(Function<Box()> f) {
+	return f();
+}
+
+void aParameterForTheClosuresResult() {
+	Box b = Box();
+	Box w = same(() => b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		w.s = f"a new text {i} that is long enough for the heap"; // 7: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+	}
+	t.join();
+	Console.print("end");
+}
+
+void mainChangesItThroughAnEnum() {
+	Box b = Box();
+	Cell c = Cell.Has(b);
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	switch (c) {
+		case Cell.Has(x):
+			for (i64 i = 0; i < 100000; i += 1) {
+				x.s = f"a new text {i} that is long enough for the heap"; // 9: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+			}
+		default:
+			{}
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Bad3 implements IError {
+	public Box b;
+	public Bad3(Box b) {
+		self.b = b;
+	}
+	@send public string message() {
+		return "m";
+	}
+}
+
+void mainChangesItThroughAJoinedTasksError() {
+	Box b = Box();
+	VoidTask f = spawn(() => {
+		throw Bad3(b);
+	});
+	try {
+		f.join();
+	} catch (Bad3 e) {
+		VoidTask t = spawn(() => {
+			for (i64 i = 0; i < 100000; i += 1) {
+				string s = b.s;
+			}
+		});
+		for (i64 i = 0; i < 100000; i += 1) {
+			e.b.s = f"a new text {i} that is long enough for the heap"; // 10: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+		}
+		t.join();
+	}
+	Console.print("end");
+}
+
+void aSecondObjectOfOneConstructor() {
+	Box b = Box();
+	Box w = Box();
+	w.next = b;
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	Box? x = w.next;
+	if (x != null) {
+		for (i64 i = 0; i < 100000; i += 1) {
+			x.s = f"a new text {i} that is long enough for the heap"; // 8: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+		}
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Keep {
+	Box? b = null;
+	public void put(Box b) {
+		self.b = b;
+	}
+	public void change() {
+		Box? b = self.b;
+		if (b != null) {
+			for (i64 i = 0; i < 100000; i += 1) {
+				b.s = f"a new text {i} that is long enough for the heap";
+			}
+		}
+	}
+}
+
+void putIntoItByAMethodAfterTheStart() {
+	Box b = Box();
+	Keep k = Keep();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	k.put(b); // 2: error E0136: 'putIntoItByAMethodAfterTheStart' reaches a write to an object via putIntoItByAMethodAfterTheStart > Keep.put: another thread uses 'b' until 't' is joined
+	k.change();
+	t.join();
+	Console.print("end");
+}
+
+class Bad4 implements IError {
+	public Box b;
+	public Bad4(Box b) {
+		self.b = b;
+	}
+	@send public string message() {
+		return "m";
+	}
+}
+
+void thrownByMainAndCaught() {
+	Box b = Box();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = b.s;
+		}
+	});
+	try {
+		throw Bad4(b);
+	} catch (Bad4 e) {
+		for (i64 i = 0; i < 100000; i += 1) {
+			e.b.s = f"a new text {i} that is long enough for the heap"; // 10: error E0136: a write to an object isn't allowed here: another thread uses 'b' until 't' is joined
+		}
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Keep2 {
+	Vector<string> v = [];
+	@send public Vector<string> all { get => self.v; }
+	public void more() {
+		self.v = ["a"];
+	}
+}
+
+void aNestedClosureInTheThread() {
+	Box b = Box();
+	Keep2 k = Keep2();
+	VoidTask t = spawn(() => {
+		Function<i64()> f = () => k.all.length;
+		for (i64 i = 0; i < 100000; i += 1) {
+			i64 n = f(); // 12: error E0136: call to '(' isn't allowed here: another thread can use 'k' too, so leave that to an Atomic, or to @send code
+		}
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		k.more();
+	}
+	t.join();
+	Console.print("end");
+}
+
+class Keep3 {
+	string s = "a";
+	@send public string name { get => self.s; }
+	public void set(string s) {
+		self.s = s;
+	}
+}
+
+/// A @send getter for a text that a plain method sets.
+void aSendGetterForATextThatAPlainMethodSets() {
+	Box b = Box();
+	Keep3 k = Keep3();
+	VoidTask t = spawn(() => {
+		for (i64 i = 0; i < 100000; i += 1) {
+			string s = k.name;
+		}
+	});
+	for (i64 i = 0; i < 100000; i += 1) {
+		k.set(f"a new text {i} that is long enough for the heap"); // 3: error E0136: 'aSendGetterForATextThatAPlainMethodSets' reaches a write to an object via aSendGetterForATextThatAPlainMethodSets > Keep3.set: another thread uses 'k' until 't' is joined
+	}
+	t.join();
+	Console.print("end");
+}

@@ -161,8 +161,14 @@ class Embedded:
             reached = [(module, label, n) for label, n, _ in listed or ()]
         else:
             [reached] = yield [("reached",)]
-        keys = [(table["names"][module], label, n) for module, label, n in reached]
-        made = yield [("check", *key) for key in keys]
-        answers = yield [("on", target, COMPILED, module, *key) for (module, *_), key, each in zip(reached, keys, made)
-                         for target, _, empty in MARKER.findall((each or {}).get("definition", "")) if not empty]
-        return [error for _, errors in answers for error in errors]
+        return [error for errors in (yield from self.errors_in(table, reached)) for error in errors]
+
+    def errors_in(self, table: dict, keys: Iterable[Iterable]):
+        """What another target can't do in each of some declarations."""
+        keys = [(module, table["names"][module], *rest) for module, *rest in keys]
+        made = yield [("check", *key[1:]) for key in keys]
+        asked = [(at, target) for at, each in enumerate(made)
+                 for target, _, empty in MARKER.findall((each or {}).get("definition", "")) if not empty]
+        answers = yield [("on", target, COMPILED, *keys[at]) for at, target in asked]
+        return [[error for (each, _), (_, errors) in zip(asked, answers) if each == at for error in errors]
+                for at in range(len(keys))]

@@ -1,0 +1,10 @@
+//! The names of the processor's instructions, as in `@instructions(aes)`, stay free as a program's own names.
+
+import Library.Testing.Expect;
+
+@test void theNamesOfInstructionsAreStillNames() {
+	i64 aes = 1;
+	i64 sha256 = 2;
+	i64 carryless = 3;
+	Expect.equal(aes + sha256 + carryless, 6);
+}

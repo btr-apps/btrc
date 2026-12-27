@@ -1,0 +1,98 @@
+//! The numbers that errors and signals have in the headers of each system.
+
+import Library.Core.Errors.ErrorCodes;
+import Library.Core.Errors.HostErrors;
+import Library.System.{Env, Process, Signal, TargetOS};
+import Library.Testing.{Expect, Test};
+
+/// linux/include/uapi/asm-generic/errno-base.h and errno.h. Android has the same.
+const string LINUX = "EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 ENOTBLK 15 EBUSY 16 EEXIST 17 EXDEV 18 ENODEV 19 ENOTDIR 20 EISDIR 21 EINVAL 22 ENFILE 23 EMFILE 24 ENOTTY 25 ETXTBSY 26 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EMLINK 31 EPIPE 32 EDOM 33 ERANGE 34 EDEADLK 35 ENAMETOOLONG 36 ENOLCK 37 ENOSYS 38 ENOTEMPTY 39 ELOOP 40 ENOMSG 42 EIDRM 43 ENOSTR 60 ENODATA 61 ETIME 62 ENOSR 63 ENOLINK 67 EPROTO 71 EMULTIHOP 72 EBADMSG 74 EOVERFLOW 75 EILSEQ 84 EUSERS 87 ENOTSOCK 88 EDESTADDRREQ 89 EMSGSIZE 90 EPROTOTYPE 91 ENOPROTOOPT 92 EPROTONOSUPPORT 93 ESOCKTNOSUPPORT 94 EOPNOTSUPP 95 EPFNOSUPPORT 96 EAFNOSUPPORT 97 EADDRINUSE 98 EADDRNOTAVAIL 99 ENETDOWN 100 ENETUNREACH 101 ENETRESET 102 ECONNABORTED 103 ECONNRESET 104 ENOBUFS 105 EISCONN 106 ENOTCONN 107 ESHUTDOWN 108 ETOOMANYREFS 109 ETIMEDOUT 110 ECONNREFUSED 111 EHOSTDOWN 112 EHOSTUNREACH 113 EALREADY 114 EINPROGRESS 115 ESTALE 116 EDQUOT 122 ECANCELED 125 EOWNERDEAD 130 ENOTRECOVERABLE 131";
+
+/// sys/errno.h of the SDK for macOS 27.
+const string APPLE = "EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EDEADLK 11 ENOMEM 12 EACCES 13 EFAULT 14 ENOTBLK 15 EBUSY 16 EEXIST 17 EXDEV 18 ENODEV 19 ENOTDIR 20 EISDIR 21 EINVAL 22 ENFILE 23 EMFILE 24 ENOTTY 25 ETXTBSY 26 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EMLINK 31 EPIPE 32 EDOM 33 ERANGE 34 EAGAIN 35 EINPROGRESS 36 EALREADY 37 ENOTSOCK 38 EDESTADDRREQ 39 EMSGSIZE 40 EPROTOTYPE 41 ENOPROTOOPT 42 EPROTONOSUPPORT 43 ESOCKTNOSUPPORT 44 ENOTSUP 45 EPFNOSUPPORT 46 EAFNOSUPPORT 47 EADDRINUSE 48 EADDRNOTAVAIL 49 ENETDOWN 50 ENETUNREACH 51 ENETRESET 52 ECONNABORTED 53 ECONNRESET 54 ENOBUFS 55 EISCONN 56 ENOTCONN 57 ESHUTDOWN 58 ETOOMANYREFS 59 ETIMEDOUT 60 ECONNREFUSED 61 ELOOP 62 ENAMETOOLONG 63 EHOSTDOWN 64 EHOSTUNREACH 65 ENOTEMPTY 66 EUSERS 68 EDQUOT 69 ESTALE 70 ENOLCK 77 ENOSYS 78 EOVERFLOW 84 ECANCELED 89 EIDRM 90 ENOMSG 91 EILSEQ 92 ENOATTR 93 EBADMSG 94 ENODATA 96 EPROTO 100 ETIME 101 EOPNOTSUPP 102 ENOTRECOVERABLE 104 EOWNERDEAD 105";
+
+/// errno.h of the Windows SDK: learn.microsoft.com/cpp/c-runtime-library/errno-constants.
+const string WINDOWS = "EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EBUSY 16 EEXIST 17 EXDEV 18 ENODEV 19 ENOTDIR 20 EISDIR 21 EINVAL 22 ENFILE 23 EMFILE 24 ENOTTY 25 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EMLINK 31 EPIPE 32 EDOM 33 ERANGE 34 EDEADLK 36 ENAMETOOLONG 38 ENOLCK 39 ENOSYS 40 ENOTEMPTY 41 EILSEQ 42";
+
+/// The `errno` of WASI: github.com/WebAssembly/WASI, legacy/preview1/docs.md.
+const string WASI = "E2BIG 1 EACCES 2 EADDRINUSE 3 EADDRNOTAVAIL 4 EAFNOSUPPORT 5 EAGAIN 6 EALREADY 7 EBADF 8 EBADMSG 9 EBUSY 10 ECANCELED 11 ECHILD 12 ECONNABORTED 13 ECONNREFUSED 14 ECONNRESET 15 EDEADLK 16 EDESTADDRREQ 17 EDOM 18 EDQUOT 19 EEXIST 20 EFAULT 21 EFBIG 22 EHOSTUNREACH 23 EIDRM 24 EILSEQ 25 EINPROGRESS 26 EINTR 27 EINVAL 28 EIO 29 EISCONN 30 EISDIR 31 ELOOP 32 EMFILE 33 EMLINK 34 EMSGSIZE 35 EMULTIHOP 36 ENAMETOOLONG 37 ENETDOWN 38 ENETRESET 39 ENETUNREACH 40 ENFILE 41 ENOBUFS 42 ENODEV 43 ENOENT 44 ENOEXEC 45 ENOLCK 46 ENOLINK 47 ENOMEM 48 ENOMSG 49 ENOPROTOOPT 50 ENOSPC 51 ENOSYS 52 ENOTCONN 53 ENOTDIR 54 ENOTEMPTY 55 ENOTRECOVERABLE 56 ENOTSOCK 57 ENOTSUP 58 ENOTTY 59 ENXIO 60 EOVERFLOW 61 EOWNERDEAD 62 EPERM 63 EPIPE 64 EPROTO 65 EPROTONOSUPPORT 66 EPROTOTYPE 67 ERANGE 68 EROFS 69 ESPIPE 70 ESRCH 71 ESTALE 72 ETIMEDOUT 73 ETXTBSY 74 EXDEV 75 ENOTCAPABLE 76";
+
+/// The names with their numbers in a table from above.
+Map<string, i64> numbersIn(string table) {
+	Vector<string> words = table.split(" ");
+	Map<string, i64> numbers = {};
+	for (i64 i = 0; i + 1 < words.length; i += 2) {
+		numbers[words[i]] = Expect.notNull(words[i + 1].parseI64());
+	}
+	return numbers;
+}
+
+/// Each error that `factsOf` knows has the number that the table has for its name, and no name has two.
+void agrees(string table, Function<ErrorFacts(i32)> factsOf) {
+	Map<string, i64> numbers = numbersIn(table);
+	Set<string> seen = Set<string>();
+	for (i32 code = 0; code < 4096; code += 1) {
+		string symbol = factsOf(code).symbol;
+		if (symbol != "UNKNOWN") {
+			Expect.equal(numbers[symbol] || -1, i64(code), symbol);
+			Expect.isFalse(seen.has(symbol), symbol);
+			seen.add(symbol);
+		}
+	}
+	Expect.greaterThan(seen.length, 15);
+}
+
+/// How many errors mean something else to the system than in its table. A realtime thread may ask.
+@realtime i64 wrongKinds(ErrorPlatform here) {
+	i64 wrong = 0;
+	for (i32 code = 0; code < 4096; code += 1) {
+		wrong += hostErrorFacts(code).kind == errorFacts(here, code).kind ? 0 : 1;
+	}
+	return wrong;
+}
+
+@test void anErrnoHasTheNumberThatTheHeadersGiveIt() {
+	agrees(LINUX, (code) => errorFacts(ErrorPlatform.Linux, code));
+	agrees(APPLE, (code) => errorFacts(ErrorPlatform.Apple, code));
+	for table in [LINUX, APPLE, WINDOWS] {
+		agrees(table, (code) => errorFacts(ErrorPlatform.Posix, code));
+	}
+}
+
+@test void theSystemsOwnErrorsAreThoseOfItsTable() {
+	Test.needs(TestNeed.POSIX);
+	TargetOS here = PlatformInfo.current().target;
+	Expect.equal(wrongKinds(here == TargetOS.Linux || here == TargetOS.Android ? ErrorPlatform.Linux : ErrorPlatform.Apple), 0);
+}
+
+@test void anErrnoOfWasiHasTheNumberThatItsHeadersGiveIt() {
+	Test.needs(TestNeed.Browser);
+	agrees(WASI, (code) => hostErrorFacts(code));
+}
+
+@test void anErrorOfAppleHasItsName() {
+	Test.needs(TestNeed.MacOS);
+	Expect.equal(PlatformError("connect", 39).message(), "connect: destination address required (code 39)");
+	Expect.isTrue(hostErrorFacts(39).kind == ErrorKind.InvalidPath);
+	Expect.equal(PlatformError("send", 40).message(), "send: message too long (code 40)");
+}
+
+/// signal(7) of Linux for x86 and ARM, and sys/signal.h of the SDK for macOS 27.
+const string LINUX_SIGNALS = "SIGHUP 1 SIGINT 2 SIGQUIT 3 SIGILL 4 SIGTRAP 5 SIGABRT 6 SIGBUS 7 SIGFPE 8 SIGKILL 9 SIGUSR1 10 SIGSEGV 11 SIGUSR2 12 SIGPIPE 13 SIGALRM 14 SIGTERM 15 SIGCHLD 17 SIGCONT 18 SIGSTOP 19 SIGTSTP 20 SIGTTIN 21 SIGTTOU 22 SIGURG 23 SIGXCPU 24 SIGXFSZ 25 SIGVTALRM 26 SIGPROF 27 SIGWINCH 28";
+const string APPLE_SIGNALS = "SIGHUP 1 SIGINT 2 SIGQUIT 3 SIGILL 4 SIGTRAP 5 SIGABRT 6 SIGFPE 8 SIGKILL 9 SIGBUS 10 SIGSEGV 11 SIGPIPE 13 SIGALRM 14 SIGTERM 15 SIGURG 16 SIGSTOP 17 SIGTSTP 18 SIGCONT 19 SIGCHLD 20 SIGTTIN 21 SIGTTOU 22 SIGXCPU 24 SIGXFSZ 25 SIGVTALRM 26 SIGPROF 27 SIGWINCH 28 SIGUSR1 30 SIGUSR2 31";
+
+/// Every signal that has a name in btrc is in the table, and every name of the table is a signal.
+@test void aSignalHasTheNumberThatTheHeadersGiveIt() {
+	Test.needs(TestNeed.POSIX);
+	TargetOS here = PlatformInfo.current().target;
+	Map<string, i64> numbers = numbersIn(here == TargetOS.Linux || here == TargetOS.Android ? LINUX_SIGNALS : APPLE_SIGNALS);
+	i32 at = 0;
+	Signal? signal = Signal.of(at);
+	while (signal != null) {
+		string name = f"{signal}".replace("Signal.", "");
+		Expect.equal(i64(Process.signalNumber(signal)), numbers[name] || -1, name);
+		at += 1;
+		signal = Signal.of(at);
+	}
+	Expect.equal(i64(at), numbers.length);
+}

@@ -165,7 +165,7 @@ Win32Icon? trayIconOf(Win32Program program, string name, f64 scale) {
 }
 
 IconKind kindOfSymbol(string name) {
-	for (i64 i = 1; i <= i64(IconKind.Inspector); i += 1) {
+	for (i64 i = 1; i <= i64(LAST_ICON); i += 1) {
 		IconKind kind = IconKind(u8(i));
 		if (iconNames(kind).sfSymbol == name) {
 			return kind;
