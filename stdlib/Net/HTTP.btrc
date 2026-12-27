@@ -220,6 +220,9 @@ struct HTTPHeaderPlace {
 ///
 /// All of them stand in one piece of memory, and a `string` is made only for what somebody asks for. `clear` keeps the memory, so one such
 /// object can take the headers of one message after the other.
+///
+/// A server that looks for a token in a header compares it as a `SecretText`: `SecretText(value.toBytes()) == known`. Two strings are compared
+/// only up to the first difference, and the time that this takes tells a client how much of its guess is right.
 public class HTTPHeaders {
 	private MemoryRange<u8> bytes = MemoryRange.allocate<u8>(0);
 	private i64 used = 0;

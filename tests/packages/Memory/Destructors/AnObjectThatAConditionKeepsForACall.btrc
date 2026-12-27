@@ -1,4 +1,4 @@
-//! Moved from test_changes.Destructors.
+//! Code of the program's that runs at a place that doesn't name it, and changes there what a proof rests on.
 
 import Library.Testing.Test;
 
@@ -30,6 +30,7 @@ i32 read(Holder h) {
     return -1;
 }
 
+/// `replaced` gives the slot another item, so the condition has the last reference to the old one.
 @test void anObjectThatAConditionKeepsForACall() {
 	Test.prints(["caught"]);
 	Holder h = Holder();

@@ -1,0 +1,21 @@
+//! The first start of a program that this Windows hasn't seen.
+
+import DeviceAgent.RawFirstStart;
+import DeviceAgent.RawMemory;
+import Library.Interop.Windows.WideString;
+
+/// Starts the program `path` and ends it before it does anything. Windows looks at each new file with a program when it's started, for up
+/// to a minute and a half, and lets it start at once from then on.
+void letWindowsLookAt(string path) {
+	STARTUPINFOW startup = STARTUPINFOW();
+	startup.cb = u32(STARTUPINFOW.byteSize());
+	PROCESS_INFORMATION started = PROCESS_INFORMATION();
+	CreateProcessW(utf8ToWideNullTerminated(path), null, null, null, 0, u32(CREATE_SUSPENDED()), null, null, startup, started);
+	Handle? process = started.hProcess;
+	if (process != null) {
+		TerminateProcess(process, 0);
+		WaitForSingleObject(process, u32(INFINITE()));
+		process.close();
+	}
+	started.hThread?.close();
+}

@@ -1,4 +1,4 @@
-//! Moved from test_stdlib_hardware.TestLibraryHardware.
+//! End-to-end build, E0141 @closes, transport polymorphism, and security tests for `Library.Hardware`.
 
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Bytes.Hex;

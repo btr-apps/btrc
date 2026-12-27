@@ -4,7 +4,6 @@
 import Library.Core.Bytes.{Bits, Bytes};
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
-import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.String;
@@ -196,7 +195,7 @@ public class UTF8 {
 	}
 
 	/// Encodes a sequence of Unicode scalar values into a UTF-8 `string`.
-	public static string fromCodePoints(IIterable<i32> codePoints) {
+	public static string fromCodePoints(Vector<i32> codePoints) {
 		StringBuilder sb = StringBuilder(codePoints.length);
 		for cp in codePoints {
 			sb.appendChar(cp);

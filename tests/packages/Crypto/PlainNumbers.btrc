@@ -1,0 +1,331 @@
+//! Numbers modulo another one, and points of curves, in the simplest way there is: one bit after the other, and each sum of points by its
+//! formula. This is slow, takes no care of secrets, and is only for comparisons with the library.
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Core.Math.Random;
+
+/// Adds `b` to `a`, both with their lowest word first, and drops what doesn't fit.
+void addTo(MemoryRange<u64> a, const MemoryRange<u64> b) {
+	u64 carry = 0;
+	for (i64 i = 0; i < a.length; i += 1) {
+		u64 sum = a[i] + b[i];
+		u64 next = sum < a[i] ? 1 : 0;
+		a[i] = sum + carry;
+		carry = a[i] < sum ? 1 : next;
+	}
+}
+
+/// Takes `b` from `a`, which isn't less.
+void takeFrom(MemoryRange<u64> a, const MemoryRange<u64> b) {
+	u64 borrow = 0;
+	for (i64 i = 0; i < a.length; i += 1) {
+		u64 left = a[i] - b[i];
+		u64 next = a[i] < b[i] ? 1 : 0;
+		a[i] = left - borrow;
+		borrow = left < borrow ? 1 : next;
+	}
+}
+
+bool isLess(const MemoryRange<u64> a, const MemoryRange<u64> b) {
+	for (i64 i = a.length - 1; i >= 0; i -= 1) {
+		if (a[i] != b[i]) {
+			return a[i] < b[i];
+		}
+	}
+	return false;
+}
+
+bool isNothing(const MemoryRange<u64> a) {
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i] != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void halve(MemoryRange<u64> a) {
+	for (i64 i = 0; i < a.length; i += 1) {
+		a[i] = (a[i] >> 1) | (i + 1 < a.length ? a[i + 1] << 63 : 0);
+	}
+}
+
+bool bitOf(const MemoryRange<u64> a, i64 bit) {
+	return ((a[bit / 64] >> u64(bit % 64)) & 1) == 1;
+}
+
+/// The number in hex with so many bytes, highest first.
+string hexOf(const MemoryRange<u64> a, i64 bytes) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes);
+	for (i64 i = 0; i < bytes; i += 1) {
+		made[bytes - 1 - i] = i / 8 < a.length ? u8((a[i / 8] >> u64(8 * (i % 8))) & 0xFF) : 0;
+	}
+	return Hex.encode(made);
+}
+
+/// The bytes of a hex text in the other order, as X25519 and Ed25519 have them.
+string turnedAround(string hex) {
+	MemoryRange<u8> bytes = Hex.decode(hex);
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes.length);
+	for (i64 i = 0; i < bytes.length; i += 1) {
+		made[i] = bytes[bytes.length - 1 - i];
+	}
+	return Hex.encode(made);
+}
+
+/// So many bytes of any kind in hex.
+string anyHex(Random random, i64 bytes) {
+	MemoryRange<u8> made = MemoryRange.allocate<u8>(bytes);
+	for (i64 i = 0; i < bytes; i += 1) {
+		made[i] = u8(random.nextU32() & 0xFF);
+	}
+	return Hex.encode(made);
+}
+
+/// Numbers modulo one number, which is odd wherever `inverse` is used. Each has a word more than the modulus, so that twice a number fits.
+class PlainModulus {
+	public const string hex;
+	public const i64 bytes;
+	public const MemoryRange<u64> modulus;
+	private const i64 words;
+
+	PlainModulus(string hex) {
+		self.hex = hex;
+		MemoryRange<u8> digits = Hex.decode(hex);
+		self.bytes = digits.length;
+		i64 words = (digits.length + 7) / 8 + 1;
+		self.words = words;
+		MemoryRange<u64> made = MemoryRange.allocate<u64>(words);
+		for (i64 i = 0; i < digits.length; i += 1) {
+			made[i / 8] |= u64(digits[digits.length - 1 - i]) << u64(8 * (i % 8));
+		}
+		self.modulus = made;
+	}
+
+	MemoryRange<u64> small(u64 value) {
+		MemoryRange<u64> made = MemoryRange.allocate<u64>(self.words);
+		made[0] = value;
+		return self.lowered(made);
+	}
+
+	/// What is left of a number with any length.
+	MemoryRange<u64> number(string hex) {
+		MemoryRange<u8> digits = Hex.decode(hex);
+		MemoryRange<u64> made = MemoryRange.allocate<u64>(self.words);
+		MemoryRange<u64> one = MemoryRange.allocate<u64>(self.words);
+		one[0] = 1;
+		for (i64 bit = 0; bit < 8 * digits.length; bit += 1) {
+			addTo(made, made);
+			self.lowered(made);
+			if (((digits[bit / 8] >> u8(7 - bit % 8)) & 1) == 1) {
+				addTo(made, one);
+				self.lowered(made);
+			}
+		}
+		return made;
+	}
+
+	MemoryRange<u64> any(Random random) {
+		return self.number(anyHex(random, self.bytes + 8));
+	}
+
+	string text(const MemoryRange<u64> a) {
+		return hexOf(a, self.bytes);
+	}
+
+	MemoryRange<u64> plus(const MemoryRange<u64> a, const MemoryRange<u64> b) {
+		MemoryRange<u64> made = a.clone();
+		addTo(made, b);
+		return self.lowered(made);
+	}
+
+	MemoryRange<u64> minus(const MemoryRange<u64> a, const MemoryRange<u64> b) {
+		MemoryRange<u64> made = a.clone();
+		addTo(made, self.modulus);
+		takeFrom(made, b);
+		return self.lowered(made);
+	}
+
+	MemoryRange<u64> times(const MemoryRange<u64> a, const MemoryRange<u64> b) {
+		MemoryRange<u64> made = MemoryRange.allocate<u64>(self.words);
+		for (i64 bit = 8 * self.bytes - 1; bit >= 0; bit -= 1) {
+			addTo(made, made);
+			self.lowered(made);
+			if (bitOf(a, bit)) {
+				addTo(made, b);
+				self.lowered(made);
+			}
+		}
+		return made;
+	}
+
+	MemoryRange<u64> power(const MemoryRange<u64> a, const MemoryRange<u64> exponent) {
+		MemoryRange<u64> made = self.small(1);
+		bool hasStarted = false;
+		for (i64 bit = 64 * exponent.length - 1; bit >= 0; bit -= 1) {
+			if (hasStarted) {
+				made = self.times(made, made);
+			}
+			if (bitOf(exponent, bit)) {
+				made = self.times(made, a);
+				hasStarted = true;
+			}
+		}
+		return made;
+	}
+
+	/// The number whose product with `a` is 1, by the binary form of Euclid's algorithm: `x a = u` and `y a = v` throughout.
+	MemoryRange<u64> inverse(const MemoryRange<u64> a) {
+		MemoryRange<u64> u = a.clone();
+		MemoryRange<u64> v = self.modulus.clone();
+		MemoryRange<u64> x = self.small(1);
+		MemoryRange<u64> y = self.small(0);
+		while (!isNothing(u)) {
+			while (!bitOf(u, 0)) {
+				halve(u);
+				self.halveModulo(x);
+			}
+			while (!bitOf(v, 0)) {
+				halve(v);
+				self.halveModulo(y);
+			}
+			if (isLess(u, v)) {
+				takeFrom(v, u);
+				y = self.minus(y, x);
+			} else {
+				takeFrom(u, v);
+				x = self.minus(x, y);
+			}
+		}
+		return y;
+	}
+
+	private void halveModulo(MemoryRange<u64> a) {
+		if (bitOf(a, 0)) {
+			addTo(a, self.modulus);
+		}
+		halve(a);
+	}
+
+	private MemoryRange<u64> lowered(MemoryRange<u64> a) {
+		while (!isLess(a, self.modulus)) {
+			takeFrom(a, self.modulus);
+		}
+		return a;
+	}
+}
+
+/// A point, or the one at infinity without numbers.
+class PlainPoint {
+	public const MemoryRange<u64> x;
+	public const MemoryRange<u64> y;
+	public const bool isAtInfinity;
+
+	PlainPoint(MemoryRange<u64> x, MemoryRange<u64> y, bool isAtInfinity = false) {
+		self.x = x;
+		self.y = y;
+		self.isAtInfinity = isAtInfinity;
+	}
+}
+
+/// `y^2 = x^3 - 3 x + b` with a base point of prime order. FIPS 186-4, D.1.2.
+class PlainCurve {
+	public const string name;
+	public const PlainModulus field;
+	public const PlainModulus order;
+	public const PlainPoint base;
+
+	PlainCurve(string name, string prime, string order, string x, string y) {
+		self.name = name;
+		PlainModulus field = PlainModulus(prime);
+		self.field = field;
+		self.order = PlainModulus(order);
+		self.base = PlainPoint(field.number(x), field.number(y));
+	}
+
+	PlainPoint infinity() {
+		return PlainPoint(self.field.small(0), self.field.small(0), true);
+	}
+
+	PlainPoint negative(PlainPoint a) {
+		return PlainPoint(a.x.clone(), self.field.minus(self.field.small(0), a.y), a.isAtInfinity);
+	}
+
+	PlainPoint sum(PlainPoint a, PlainPoint b) {
+		if (a.isAtInfinity) {
+			return b;
+		}
+		if (b.isAtInfinity) {
+			return a;
+		}
+		PlainModulus f = self.field;
+		bool isDouble = a.x == b.x;
+		if (isDouble && isNothing(f.plus(a.y, b.y))) {
+			return self.infinity();
+		}
+		MemoryRange<u64> over = isDouble ? f.times(f.small(3), f.minus(f.times(a.x, a.x), f.small(1))) : f.minus(b.y, a.y);
+		MemoryRange<u64> slope = f.times(over, f.inverse(isDouble ? f.plus(a.y, a.y) : f.minus(b.x, a.x)));
+		MemoryRange<u64> x = f.minus(f.minus(f.times(slope, slope), a.x), b.x);
+		return PlainPoint(x, f.minus(f.times(slope, f.minus(a.x, x)), a.y));
+	}
+
+	PlainPoint multiple(const MemoryRange<u64> count, PlainPoint a) {
+		PlainPoint made = self.infinity();
+		for (i64 bit = 64 * count.length - 1; bit >= 0; bit -= 1) {
+			made = self.sum(made, made);
+			if (bitOf(count, bit)) {
+				made = self.sum(made, a);
+			}
+		}
+		return made;
+	}
+
+	/// The point as SEC 1, 2.3.3 has it without compression.
+	string text(PlainPoint a) {
+		return f"04{self.field.text(a.x)}{self.field.text(a.y)}";
+	}
+}
+
+/// Ed25519's curve `y^2 - x^2 = 1 + d x^2 y^2`. RFC 8032, 5.1.
+class PlainEdwards {
+	public const PlainModulus field;
+	public const PlainModulus order = PlainModulus("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed");
+	public const PlainPoint base;
+	private const MemoryRange<u64> d;
+
+	PlainEdwards() {
+		PlainModulus field = PlainModulus("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed");
+		self.field = field;
+		self.d = field.number("52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3");
+		self.base = PlainPoint(field.number("216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"), field.number("6666666666666666666666666666666666666666666666666666666666666658"));
+	}
+
+	PlainPoint sum(PlainPoint a, PlainPoint b) {
+		PlainModulus f = self.field;
+		MemoryRange<u64> k = f.times(f.times(self.d, f.times(a.x, b.x)), f.times(a.y, b.y));
+		MemoryRange<u64> x = f.times(f.plus(f.times(a.x, b.y), f.times(b.x, a.y)), f.inverse(f.plus(f.small(1), k)));
+		return PlainPoint(x, f.times(f.plus(f.times(a.y, b.y), f.times(a.x, b.x)), f.inverse(f.minus(f.small(1), k))));
+	}
+
+	PlainPoint multiple(const MemoryRange<u64> count, PlainPoint a) {
+		PlainPoint made = PlainPoint(self.field.small(0), self.field.small(1));
+		bool hasStarted = false;
+		for (i64 bit = 64 * count.length - 1; bit >= 0; bit -= 1) {
+			if (hasStarted) {
+				made = self.sum(made, made);
+			}
+			if (bitOf(count, bit)) {
+				made = self.sum(made, a);
+				hasStarted = true;
+			}
+		}
+		return made;
+	}
+
+	/// The point's 32 bytes in hex: `y` with its lowest byte first, and the lowest bit of `x` on top.
+	string text(PlainPoint a) {
+		MemoryRange<u64> y = a.y.clone();
+		y[3] |= u64(bitOf(a.x, 0) ? 1 : 0) << 63;
+		return turnedAround(hexOf(y, 32));
+	}
+}

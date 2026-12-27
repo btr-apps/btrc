@@ -1,4 +1,4 @@
-//! Moved from test_tuples.Tuples.
+//! Tuples and destructuring: variadic Tuple<T...>, var (a, b) = ..., and _ discards.
 
 (i64, string) pair() {
 	return (1, "a");

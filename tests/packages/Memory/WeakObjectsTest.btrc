@@ -1,4 +1,5 @@
-//! Moved from test_arc_weak.WeakObjects.
+//! Tests for `@weak(x)` in a lambda, which takes a variable's object without keeping it alive, and for the error of a lambda that keeps the
+//! object for good which stores it.
 
 import Library.Testing.Test;
 

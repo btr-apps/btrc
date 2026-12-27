@@ -34,7 +34,7 @@ def _gpu_pkg(tmp: Path, name: str, src: str) -> tuple[Path, Path]:
     pkg.mkdir()
     (pkg / "btrc.toml").write_text(manifest(name))
     (pkg / "Kernels.btrc").write_text(src)
-    return pkg, tmp / f"store_{name}"
+    return pkg, tmp / "store"
 
 
 class StructsRound1(unittest.TestCase):
@@ -488,63 +488,6 @@ void main() {
             _check_error(tmp, "R2InlineClassCtor", {
                 "Main.btrc": "class C { @inline public C() {} } void main() { C c = C(); }\n",
             }, "E0122")
-
-    def test_round2_bounds_soundness_and_regressions(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-r2-bounds-") as td:
-            tmp = Path(td)
-            # Soundness #5a: mutating a local value struct inside a short-circuit condition invalidates
-            # its proven length bound (must NOT rewrite `r.get(i)` to `getUnchecked`).
-            bad_src = (
-                "struct LocalBuf {\n"
-                "\tpublic i64 count = 2;\n"
-                "\t@get public i64 length() { return self.count; }\n"
-                "\t@proven(index < length => getUnchecked)\n"
-                "\tpublic i64 get(i64 index) {\n"
-                "\t\tif (index < 0 || index >= self.count) { throw IndexError(index, self.count); }\n"
-                "\t\treturn index;\n\t}\n"
-                "\t@dsp public i64 getUnchecked(i64 index) { return 999; }\n"
-                "\t@mut public bool clear() { self.count = 0; return true; }\n"
-                "}\n"
-                "void main() {\n"
-                "\tLocalBuf a = LocalBuf(2);\n\ti64 r1 = -1;\n\ti64 i = 1;\n"
-                "\ttry {\n"
-                "\t\tif (i >= 0 && i < a.length) {\n"
-                "\t\t\tfor (i64 k = 0; k < 2; k = k + 1) {\n"
-                "\t\t\t\tif (k == 1) { r1 = a.get(i); }\n"
-                "\t\t\t\ta.count = 0;\n\t\t\t}\n\t\t}\n"
-                "\t}\n\tcatch (IndexError e) { r1 = -7; }\n"
-                "\tLocalBuf b = LocalBuf(2);\n\ti64 r2 = -1;\n"
-                "\ttry { if (i >= 0 && i < b.length && b.clear()) { r2 = b.get(i); } }\n"
-                "\tcatch (IndexError e) { r2 = -8; }\n"
-                "\tConsole.print(f\"{r1},{r2}\");\n}\n"
-            )
-            res, out = _build_and_run(tmp, "R2BoundsSound", {"Main.btrc": bad_src})
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out, "-7,-8")
-
-            # Soundness #5b & #5c: `v[i]` fast path and non-`@mut` plain struct methods preserve `length` under `@dsp`/`@realtime`.
-            good_src = (
-                "struct Color {\n"
-                "\tpublic f32 r = 0.0;\n\tpublic f32 g = 0.0;\n\tpublic f32 b = 0.0;\n"
-                "\t@dsp public f32 luminance() { return self.r * 0.25 + self.g * 0.5 + self.b * 0.25; }\n"
-                "}\n"
-                "@dsp i64 patchZero(Vector<i64> v, i64 i) {\n"
-                "\tif (i >= 0 && i < v.length && v[i] == 0) { v[i] = 7; return v[i]; }\n"
-                "\treturn -1;\n}\n"
-                "@realtime f32 totalLum(Vector<Color> cs) {\n"
-                "\tf32 s = 0.0;\n"
-                "\tfor (i64 i = 0; i < cs.length; i = i + 1) {\n"
-                "\t\tf32 l = cs[i].luminance();\n\t\ts = s + l + cs[i].r;\n\t}\n"
-                "\treturn s;\n}\n"
-                "void main() {\n"
-                "\tVector<i64> v = [1, 0, 3];\n"
-                "\ti64 got = patchZero(v, 1);\n"
-                "\tVector<Color> cs = [Color(2.0, 2.0, 2.0), Color(4.0, 4.0, 4.0)];\n"
-                "\tConsole.print(f\"{got},{v[1]},{totalLum(cs)}\");\n}\n"
-            )
-            res2, out2 = _build_and_run(tmp, "R2BoundsRt", {"Main.btrc": good_src})
-            self.assertEqual(res2.diagnostics, [], res2.diagnostics)
-            self.assertEqual(out2, "7,7,12")
 
     def test_round2_gpu_nested_mut_sizeof_alignof_nested_align64_and_generic_structs(self):
         with tempfile.TemporaryDirectory(prefix="btrc-r2-gpu-") as td:

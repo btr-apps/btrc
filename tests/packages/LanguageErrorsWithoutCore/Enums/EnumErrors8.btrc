@@ -1,4 +1,4 @@
-//! Moved from test_enums.Enums.
+//! Enums: plain integer-backed enums, spare-value Optionals, and tagged-union data enums.
 
 enum AutoDup { A = 1, B, C = 2 } // 26: error E0111: 'C' has the same value (2) as 'B'
 

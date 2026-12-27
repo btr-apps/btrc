@@ -1,4 +1,4 @@
-//! Moved from test_array_elements.Elements.
+//! A change to a part of an element: a field of it, or a call of its @mut method.
 
 import Library.Core.Concurrency.Mutex;
 import Library.Core.MemoryRange;
@@ -22,6 +22,7 @@ i64 make(O o) { o.box = Box(); return 7; }
 
 i64 more(O o) { for (i64 i = 0; i < 100; i += 1) { o.box.values.push(i); } return 8; }
 
+/// Also where a method, or the value that is stored, replaces the object or makes a list longer.
 @test void theObjectOfAChangedElementLastsUntilTheChangeIsDone1() {
 	Test.prints([
 		"list 11 11 0",

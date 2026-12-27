@@ -1,0 +1,165 @@
+//! What the reader finds in classes, methods and properties of Objective-C.
+//! Written by hand.
+
+import BinderTests.Asked;
+import Library.Core.Data.JSONNode;
+import Library.Testing.{Expect, Test};
+
+@test void aClassWithAProtocolIsAClass() {
+	Found found = Found.readObjectiveC("typedef Class<NSObject> Appearance;\nClass objc_lookUpClass(const char *name);\n");
+	Expect.equal(found.targetOf("Appearance"), "Class");
+	Expect.isFalse(found.types.has("Class"));
+}
+
+/// Words such as `oneway` and `null_unspecified` stand only in the type of a method or a property, and are no part of the type.
+@test void theWordsOfAMethodAreNoPartOfItsType() {
+	string open = "extern __attribute((visibility(\"default\")))";
+	Found found = Found.readObjectiveC(linesOf([
+		"@class NSString, NSError;", "#pragma clang assume_nonnull begin",
+		f"{open} __attribute__((availability(macos,introduced=10.7)))", "@interface Curve",
+		"@property (null_unspecified) NSString *title;", "@property (nullable, readonly) NSString *note;",
+		"+ (Curve *)curveWithPoints:(float)c1x :(float)c1y :(float)c2x :(float)c2y;", "- (oneway void)release;",
+		"- (null_unspecified NSString *)name:(out NSError **)error;", "@end",
+	]) + f"{open} NSString *nameOf(Curve *curve, __nullable id other, ...);\n#pragma clang assume_nonnull end\n");
+	Vector<string> names = [];
+	for each in found.function("Curve.curveWithPoints::::")["params"].items {
+		names.push(each["name"].text);
+	}
+	Expect.equalItems(names, ["c1x", "c1y", "c2x", "c2y"]);
+	Expect.equal(found.function("Curve.release")["result"]["raw"].text, "void");
+	JSONNode name = found.function("Curve.name:");
+	Expect.equal(name["result"]["raw"].text, "NSString *");
+	Expect.equal(nullOf(name["result"]), "null");
+	Expect.equal(name["params"].items[0]["type"]["raw"].text, "NSError **");
+	Expect.equal(nullOf(found.function("Curve.title")["result"]), "null");
+	Expect.equal(nullOf(found.function("Curve.note")["result"]), "null");
+	Expect.isFalse(found.functions.has("Curve.setNote:"), "it is only read");
+	JSONNode free = found.function("nameOf");
+	Expect.equal(nullOf(free["result"]), "never");
+	Expect.equal(nullOf(free["params"].items[1]["type"]), "null");
+	Expect.isTrue(free["variadic"].boolean);
+}
+
+const string TAKES = "__attribute__((ns_consumed))";
+const string GIVES = "__attribute__((ns_returns_retained))";
+const string KEEPS = "__attribute__((ns_returns_not_retained))";
+
+void expectShown(Found found, Map<string, string> functions) {
+	for name, shown in functions {
+		Expect.equal(found.shown(name), shown, name);
+	}
+}
+
+/// Its words stand before the name, after a parameter's type, or at the end.
+@test void aMethodSaysWhoOwnsAnObjectAndWhatCanBeNull() {
+	Found found = Found.readObjectiveC(linesOf([
+		"@interface NSFoo", "- (void)__attribute__((__deprecated__)) myMethod;",
+		"- (void)__attribute__((objc_returns_inner_pointer)) myMethod2;", f"- (id){GIVES} myRetained;",
+		"- (void)foo:(int)__attribute__((__unused__));", "- (void)bar:(int)_Nonnull;", "- (NSString *)pAttr:(int)_Nonnull;",
+		f"- (NSString *)take:(NSString *){TAKES} obj;", "- (NSString *)named:(NSString *)_Nonnull x;",
+		f"- (NSString *){GIVES} retAndTake:(NSString *){TAKES};", f"- (NSString *)newFoo:(int)n {KEEPS};",
+		f"- (NSString *)getFoo:(int)n {GIVES};", "#pragma clang assume_nonnull begin",
+		"- (NSArray<NSString * _Nullable> *)nonnullArr;", "- (NSString *)inNonnull:(NSString *)_Nullable;",
+		"#pragma clang assume_nonnull end", "- (NSArray<NSString * _Nonnull> *)unspecArr;",
+		"- (NSString *)availFoo:(int)n __attribute__((availability(macos,introduced=10.15)));", "@end",
+	]));
+	expectShown(found, {
+		"NSFoo.myMethod": "void ()", "NSFoo.myMethod2": "void ()", "NSFoo.myRetained": "id retained ()",
+		"NSFoo.foo:": "void (arg0: int)", "NSFoo.bar:": "void (arg0: int never)", "NSFoo.pAttr:": "NSString* (arg0: int never)",
+		"NSFoo.take:": "NSString* (obj: NSString* consumed)", "NSFoo.named:": "NSString* (x: NSString* never)",
+		"NSFoo.retAndTake:": "NSString* retained (arg0: NSString* consumed)", "NSFoo.newFoo:": "NSString* not_retained (n: int)",
+		"NSFoo.getFoo:": "NSString* retained (n: int)", "NSFoo.nonnullArr": "NSArray* never ()",
+		"NSFoo.inNonnull:": "NSString* never (arg0: NSString* null)", "NSFoo.unspecArr": "NSArray* ()",
+	});
+	Expect.equal(found.functions.length, 15);
+	Expect.contains(found.function("NSFoo.availFoo:")["availability"].text, "10");
+}
+
+/// A `<` can start the types of a class, or compare two numbers in an attribute, a length or a block's parameter.
+@test void theTypesOfAClassAreNoPartOfItsType() {
+	Found found = Found.readObjectiveC(linesOf([
+		"typedef NSArray<NSString * _Nullable> *MyArr;", "typedef NSArray<NSString *> MyNoStar;",
+		"static const CFStringRef _Nonnull (MY_KEY) = 0;", "static const int X_ATTR = __attribute__((1 < 2)) (a < b >> 1);",
+		"void f_attr_ang(__attribute__((1 < 2)) NSArray<NSString >> *x);",
+		"void f_attr_nl(__attribute__((1 < 2)) NSString * _Nullable *s __attribute__((3 > 1)));",
+		"void f_attr_mul(NSString * _Nonnull * _Nullable outError __attribute__((aligned(2 * 4))));",
+		"void f_blk_gen(NSDictionary<NSString *, void (^)(int, int)> *dict, int count);",
+		"void f_lt_gen(NSArray<NSString * _Nullable __attribute__((1 < 2))> *arr);",
+		"void f_gt_blk(NSDictionary<NSString *, void (^)(int a[3 > 1])> *dict);",
+		"void f_arr_mul(NSString * _Nonnull * _Nullable arr[2 * 4]);", "void f_arr_lt_gt(int fds[1 + (0 < 1 ? 0 : 2 > + 1)]);",
+		"#pragma clang assume_nonnull begin",
+		"void f_nn_lt(NSDictionary<NSString *, void (^)(int __attribute__((aligned(1 < 2 ? 4 : 8))), NSString * _Nonnull)> * *out);",
+		"void f_nl_lt(NSDictionary<NSString *, void (^)(int __attribute__((aligned(1 < 2 ? 4 : 8))), NSString * _Nullable)> *x);",
+		"void f_attr_gt(NSDictionary<NSString *, void (^)(int __attribute__((aligned(1 > 2 ? 4 : 8))), int)> *dict, int count);",
+		"#pragma clang assume_nonnull end", "int avail_fn(int x) __attribute__((availability(macos, introduced=10.15)));",
+		"void dict_fn(NSDictionary<NSString *, NSObject *> *dict);",
+	]));
+	expectShown(found, {
+		"f_attr_nl": "void (s: NSString** inner null)", "f_attr_mul": "void (outError: NSString** null inner never)",
+		"f_blk_gen": "void (dict: NSDictionary*, count: int)", "f_lt_gen": "void (arr: NSArray*)",
+		"f_gt_blk": "void (dict: NSDictionary*)", "f_arr_mul": "void (arr: NSString** null inner never)",
+		"f_nn_lt": "void (out: NSDictionary**)", "f_nl_lt": "void (x: NSDictionary* never)",
+		"f_attr_gt": "void (dict: NSDictionary* never, count: int)", "dict_fn": "void (dict: NSDictionary*)",
+		"avail_fn": "int (x: int)",
+	});
+	Expect.notEqual(found.function("f_arr_lt_gt")["params"].items[0]["type"]["array_len"].integer, 2);
+	Expect.equal(shownType(found.type("MyArr")["target"]), "NSArray*");
+	Expect.equal(shownType(found.type("MyNoStar")["target"]), "NSArray");
+}
+
+/// The words after a list in braces, as `sizeof(struct S { int x; })` has it, count too. What is set to 0 is no function.
+@test void aFunctionSaysWhoOwnsItsResult() {
+	string braces = "__attribute__((aligned(sizeof(struct S { int x; }))))";
+	string since = "__attribute__((availability(macosx,introduced=10)))";
+	Found found = Found.readObjectiveC(linesOf([
+		"int f_not_fn(int x) __attribute__((__deprecated__))({ 1 }) = 0;", f"int f_avail(int x) {braces} {since};",
+		f"CFStringRef CreateFoo(void) {braces} __attribute__((cf_returns_not_retained));", f"NSString *getFoo(void) {braces} {GIVES};",
+		"#pragma clang assume_nonnull begin", f"CFStringRef getBar(void) {braces} _Nullable;", "#pragma clang assume_nonnull end",
+	]));
+	expectShown(found, {
+		"f_not_fn": "none", "f_avail": "int (x: int)", "CreateFoo": "CFStringRef not_retained ()", "getFoo": "NSString* retained ()",
+		"getBar": "CFStringRef null ()",
+	});
+	Expect.equal(found.function("f_avail")["availability"].text, "macosx , introduced = 10");
+}
+
+@test void aParameterCanBeABlockOrTheAddressOfAnObject() {
+	Found found = Found.readObjectiveC(linesOf([
+		"void f(NSString * __autoreleasing (*outError));", "void g(__attribute__((noescape)) void (^cb)(int));",
+		"void h(NSString * __strong (*cb)(void));", "void i(NSString * __attribute__((__noescape__)) (*out));",
+		"void j(int __attribute__((availability(macosx,introduced=10))) (*out));",
+	]));
+	expectShown(found, {
+		"f": "void (outError: NSString**)", "g": "void (cb: function)", "h": "void (cb: function)", "i": "void (out: NSString**)",
+		"j": "void (out: int*)",
+	});
+	Expect.equal(Found.readObjectiveC("typedef int __strong (CFBadRef);\n").targetOf("CFBadRef"), "int");
+}
+
+/// The names of the classes in a function's type declare nothing.
+@test void aFunctionsTypeCanHaveObjects() {
+	Found found = Found.readObjectiveC(linesOf([
+		"@class NSArray, NSString;", "@protocol NSCopying;", "typedef void MyIdH(id x);", "typedef void MyIdP(id<NSCopying> x);",
+		"typedef void MyArrHandler(NSArray<NSString *> *items);",
+		"typedef void (^Block)(NSDictionary<NSString *, id<NSSecureCoding>> *dict, NSError *error);",
+	]));
+	for name in ["MyIdH", "MyIdP", "MyArrHandler", "Block"] {
+		Expect.equal(found.type(name)["kind"].text, "callable_sig", name);
+	}
+	Expect.equal(found.types.length, 4);
+}
+
+/// A property has a function that sets it, unless it is only read, with the name that the header gives it.
+@test void aPropertyIsReadAndSet() {
+	Found found = Found.readObjectiveC(linesOf([
+		"@interface NSView", "@property (nonatomic) double alphaValue;", "@property (nonatomic, readonly) double backingScale;",
+		"@property (nonatomic, setter=applyLevel:) long level;", "+ (instancetype)make:(const char *)text;", "@end",
+	]));
+	expectShown(found, {
+		"NSView.alphaValue": "double ()", "NSView.setAlphaValue:": "void (alphaValue: double)", "NSView.backingScale": "double ()",
+		"NSView.setBackingScale:": "none", "NSView.level": "long ()", "NSView.applyLevel:": "void (level: long)",
+		"NSView.setLevel:": "none",
+	});
+	Expect.isTrue(found.function("NSView.make:")["is_static"].boolean);
+	Expect.isFalse(found.function("NSView.level")["is_static"].exists);
+}

@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
 from manifests import manifest  # noqa: E402
+from test_stdlib_gpu_xplat import gpu_app_store  # noqa: E402
 
 
 class TestStdlibMetal(unittest.TestCase):
@@ -36,7 +37,7 @@ class TestStdlibMetal(unittest.TestCase):
             pkg.mkdir()
             (pkg / "btrc.toml").write_text(manifest("MetalApp", "Library.Core", "Library.System", "Library.GPU"))
             (pkg / "Main.btrc").write_text(code)
-            res = build(pkg, td / "store", jobs=4)
+            res = build(pkg, gpu_app_store(), jobs=4)
             if res.diagnostics:
                 raise AssertionError("\n".join(res.diagnostics))
             proc = subprocess.run(

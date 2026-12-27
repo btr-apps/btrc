@@ -3,19 +3,22 @@
 import Library.Commands.Command;
 import Library.Commands.Commands;
 import Library.Core.Data.JSON;
+import Library.Core.Text.SecretText;
 
 /// The values that a command was given. Each function reads one by its name, and throws an `InvalidArgumentError` with the
 /// name when there is none and no fallback, or when it's of another kind.
 public struct CommandArguments {
-	/// Every value by its name, with the fallbacks of the parameters that weren't given.
+	/// Every value by its name, with the fallbacks of the parameters that weren't given. A secret isn't in here: `secret` gives it.
 	public const Map<string, JSONValue> values;
+	private const Map<string, SecretText> secrets;
 	/// Weak, because a step of undo can keep the arguments, and the commands keep the step.
 	@weak private const Commands? owner;
 	/// Gets the answer, if the command works in the background.
 	private const CommandRun? run;
 
-	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null) {
+	public CommandArguments(Map<string, JSONValue>? values = null, Commands? commands = null, CommandRun? run = null, Map<string, SecretText>? secrets = null) {
 		self.values = values || Map<string, JSONValue>();
+		self.secrets = secrets || Map<string, SecretText>();
 		self.owner = commands;
 		self.run = run;
 	}
@@ -44,9 +47,20 @@ public struct CommandArguments {
 	}
 
 	/// The values for `command`: each is one of its parameters and of the right kind, and all that it needs are there. Null
-	/// counts as not given.
-	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null) {
+	/// counts as not given. A secret can be in `given` too, as what comes as JSON has it there, but not in what this returns. With
+	/// `asksLater` a secret can be missing.
+	static CommandArguments check(Command command, Map<string, JSONValue>? given, Commands? commands = null, CommandRun? run = null, Map<string, SecretText>? secrets = null, bool asksLater = false) {
 		Map<string, JSONValue> values = Map<string, JSONValue>();
+		Map<string, SecretText> hidden = Map<string, SecretText>();
+		if (secrets != null) {
+			for name, secret in secrets {
+				CommandParameter? parameter = command.parameter(name);
+				if (parameter == null || parameter.kind != ParameterKind.Secret) {
+					throw InvalidArgumentError(f"'{command.name}' has no secret '{name}'");
+				}
+				hidden[name] = secret;
+			}
+		}
 		if (given != null) {
 			for name in given.keys() {
 				CommandParameter? parameter = command.parameter(name);
@@ -60,11 +74,15 @@ public struct CommandArguments {
 				if (!parameter.accepts(value)) {
 					throw InvalidArgumentError(f"'{name}' must be of type {CommandParameter.schemaType(parameter.kind)}");
 				}
-				values[name] = value;
+				if (parameter.kind == ParameterKind.Secret) {
+					hidden[name] = CommandArguments.hide(value);
+				} else {
+					values[name] = value;
+				}
 			}
 		}
 		for parameter in command.parameters {
-			if (values.has(parameter.name)) {
+			if (values.has(parameter.name) || hidden.has(parameter.name) || (asksLater && parameter.kind == ParameterKind.Secret)) {
 				continue;
 			}
 			JSONValue? fallback = parameter.fallback;
@@ -74,11 +92,46 @@ public struct CommandArguments {
 				throw InvalidArgumentError(f"'{command.name}' needs '{parameter.name}'");
 			}
 		}
-		return CommandArguments(values, commands, run);
+		return CommandArguments(values, commands, run, hidden);
+	}
+
+	/// The text of `value` as a secret.
+	private static SecretText hide(JSONValue value) {
+		MemoryRange<u8> text = (JSON.asString(value) || "").toBytes();
+		try {
+			return SecretText(text);
+		} finally {
+			text.wipe();
+		}
+	}
+
+	/// Takes the secrets of `command` out of `given`.
+	static Map<string, SecretText> takeSecrets(Command command, Map<string, JSONValue> given) {
+		Map<string, SecretText> taken = Map<string, SecretText>();
+		for parameter in command.parameters {
+			JSONValue? value = parameter.kind == ParameterKind.Secret ? given[parameter.name] : null;
+			if (value != null && parameter.accepts(value)) {
+				taken[parameter.name] = CommandArguments.hide(value);
+				given.remove(parameter.name);
+			}
+		}
+		return taken;
+	}
+
+	/// Holds what `other` does from now on.
+	void become(CommandArguments other) {
+		self.values.clear();
+		self.secrets.clear();
+		for name, value in other.values {
+			self.values[name] = value;
+		}
+		for name, secret in other.secrets {
+			self.secrets[name] = secret;
+		}
 	}
 
 	public bool has(string name) {
-		return self.values.has(name);
+		return self.values.has(name) || self.secrets.has(name);
 	}
 
 	private InvalidArgumentError wrong(string name, ParameterKind kind) {
@@ -96,6 +149,16 @@ public struct CommandArguments {
 
 	public string text(string name, string? fallback = null) {
 		return self.chosen(name, ParameterKind.Text, JSON.asString(self.values[name]), fallback);
+	}
+
+	/// A password or another text that isn't for everybody. It's wiped when nobody has it any more, so a function that records a step of undo
+	/// doesn't capture it: the step would keep it.
+	public SecretText secret(string name, SecretText? fallback = null) {
+		SecretText? found = self.secrets[name] || fallback;
+		if (found == null) {
+			throw self.wrong(name, ParameterKind.Secret);
+		}
+		return found;
 	}
 
 	public i64 integer(string name, i64? fallback = null) {

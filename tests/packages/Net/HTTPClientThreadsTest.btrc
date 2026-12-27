@@ -1,0 +1,63 @@
+//! One client for all threads of a program.
+
+import Library.Core.Concurrency.Task;
+import Library.Net.{HTTPClient, HTTPFraming};
+import Library.Testing.Expect;
+
+/// How a request ends that no server has to answer.
+string reasonFor(HTTPClient client, string address) {
+	try {
+		client.get(address);
+	} catch (IError wrong) {
+		return "refused";
+	}
+	return "sent";
+}
+
+/// Has a client for all that it loads, as most apps do.
+class Loader {
+	private const HTTPClient client;
+
+	Loader(HTTPClientConfig? config) {
+		self.client = HTTPClient(config);
+	}
+
+	/// Starts a thread that goes on after this. The compiler refuses that if other code can change something that the client reads.
+	Task<string> load(string address) {
+		HTTPClient client = self.client;
+		return spawn(() => reasonFor(client, address));
+	}
+}
+
+@test void aClientOfAFunctionGoesToThreadsThatGoOn() {
+	HTTPClient client = HTTPClient();
+	Vector<Task<string>> tasks = [];
+	for address in ["nowhere", "ftp://127.0.0.1/"] {
+		tasks.push(spawn(() => reasonFor(client, address)));
+	}
+	for task in tasks {
+		Expect.equal(task.join(), "refused");
+	}
+}
+
+@test void aClientInAFieldGoesToThreadsThatGoOn() {
+	Loader loader = Loader(null);
+	Task<string> one = loader.load("nowhere");
+	Task<string> other = loader.load("ftp://127.0.0.1/");
+	Expect.equal(one.join(), "refused");
+	Expect.equal(other.join(), "refused");
+}
+
+/// Each client has taken what it needs out of the config when it was made, so what happens to that later is nothing to it.
+@test void twoClientsWithOneConfigGoToThreads() {
+	HTTPClientConfig config = HTTPClientConfig();
+	config.pinnedRootsDER = [];
+	Loader one = Loader(config);
+	Loader other = Loader(config);
+	Task<string> first = one.load("nowhere");
+	Task<string> second = other.load("nowhere");
+	config.pinnedRootsDER = null;
+	config.maxBodyBytes = 1;
+	Expect.equal(first.join(), "refused");
+	Expect.equal(second.join(), "refused");
+}

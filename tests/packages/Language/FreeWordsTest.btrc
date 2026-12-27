@@ -1,4 +1,4 @@
-//! Moved from test_free_words.FreeWords.
+//! The words of patterns such as `mix(a, b, t)` stay free as a program's own names (@contextual).
 
 import Library.Testing.Test;
 
