@@ -122,7 +122,9 @@ string includedOf(Vector<(string, string)> headers) {
 	var types = ("mmsyscom.h", "typedef void (*CALLBACK_OF_TIME)(unsigned id);");
 	var uses = ("mmddk.h", "unsigned start(unsigned delay, CALLBACK_OF_TIME call);");
 	Expect.equalItems(Found.read(includedOf([types, uses])).functions.keys(), ["start"]);
-	Expect.throws(() => { Found.read(includedOf([uses, types])); }, "mmddk.h uses the type 'CALLBACK_OF_TIME', which none of the headers before it declares");
+	Expect.throws(() => {
+		Found.read(includedOf([uses, types]));
+	}, "mmddk.h uses the type 'CALLBACK_OF_TIME', which none of the headers before it declares");
 }
 
 /// Headers of a system can rely on each other in ways that only the compiler sees, so those that another header includes aren't checked.
