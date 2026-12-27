@@ -92,6 +92,10 @@ const i64 CALL_ABORT = 10;
 	callSystem(CALL_ABORT);
 }
 
+@noThrow void endForBlock() {
+	endProgram("a block of memory was freed twice, or it never was one");
+}
+
 /// The lock for the chunks, and after it 16 for the heaps of the threads. A heap has the one that its number leads to.
 const i64 CHUNKS_LOCK = 0;
 const i64 LOCKS = 17;

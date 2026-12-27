@@ -69,5 +69,6 @@
 "test_stdlib_x509.TestStdlibX509AndCrypto.test_directory_name_constraints_and_distrusted_certificates" = { digest = "s175da155e364266", tests = ["Crypto anAuthorityKeepsToItsSubjects", "Crypto aRejectedCertificateIsNeverTrusted", "Crypto aDistrustedCertificateRejectsEachChainThatHasIt"] }
 "test_stdlib_x509.TestStdlibX509AndCrypto.test_every_kind_of_name_that_a_program_asks_for_is_kept" = { digest = "sa9a41992251a63d", tests = ["Crypto aNameIsWhatTheCertificateSays"] }
 "test_stdlib_x509.TestStdlibX509AndCrypto.test_what_was_checked_keeps_bytes_of_its_own" = { digest = "s8d3dd3dd2fccecc", tests = ["Crypto whatWasCheckedKeepsBytesOfItsOwn"] }
+"test_stdlib_x509.TestStdlibX509AndCrypto.test_p384_sha384_rsa_generalized_zero_alloc_aead_and_exporters" = { digest = "sd3a20c364237fee", tests = ["Crypto sha384HasItsKnownAnswers", "Crypto twoSidesAgreeAndSignOnP384", "Crypto rsaSignsWithTheLongerHashes", "Crypto aFaultyRsaKeyBetraysNothing", "Crypto aCipherWritesIntoMemoryThatIsThere", "Net labelsAndExportedKeysWithSha384"] }
 
 [left]

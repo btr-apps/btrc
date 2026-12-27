@@ -147,7 +147,6 @@ public class BitReader {
 			self.advance(BITS_AT_ONCE);
 			zeros += BITS_AT_ONCE;
 		}
-		return zeros;
 	}
 
 	/// Goes to the next whole byte.

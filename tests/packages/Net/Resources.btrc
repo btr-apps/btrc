@@ -1,0 +1,106 @@
+//! What a test opens, in classes that close it when the variable that has them ends. So a test that fails leaves nothing open, and none of them
+//! needs a `finally`.
+
+import Library.Core.Concurrency.Mutex;
+import Library.Net.{SocketAddr, TCP, TLSConfig, TLSServer, Transport};
+import Library.Testing.TestRunner;
+import NetTests.Wire;
+
+/// A folder for the files of one test, which goes with it.
+class FolderOfTests {
+	private const TestDir folder;
+
+	FolderOfTests(string prefix) {
+		self.folder = TestDir.create(prefix);
+	}
+
+	string root { get => self.folder.root; }
+
+	string path(string name) {
+		return self.folder.path(name);
+	}
+
+	string writeText(string name, string text) {
+		return self.folder.writeText(name, text);
+	}
+
+	string writeBytes(string name, const MemoryRange<u8> bytes) {
+		return self.folder.writeBytes(name, bytes);
+	}
+}
+
+/// A listener, on a free port of this computer unless a test says where.
+class ListenerOfTests {
+	const TCPListener listener;
+
+	ListenerOfTests(SocketAddr? address = null, i32 backlog = 128) {
+		self.listener = TCPListener.bind(address || here(), backlog);
+	}
+
+	@send ~ListenerOfTests() {
+		self.listener.close();
+	}
+
+	@send SocketAddr address { get => self.listener.localAddr(); }
+
+	/// The connection of the next client, which has to come.
+	@exclusive @send TCPStream accept() {
+		TCPStream? stream = self.listener.accept(PATIENCE_MS);
+		if (stream == null) {
+			throw StateError("nobody came");
+		}
+		stream.setReadTimeout(PATIENCE_MS);
+		stream.setWriteTimeout(PATIENCE_MS);
+		return stream;
+	}
+}
+
+/// Both ends of one TCP connection.
+class ConnectedStreams {
+	const TCPStream near;
+	const TCPStream far;
+
+	ConnectedStreams() {
+		ListenerOfTests door = ListenerOfTests();
+		self.near = TCPStream.connect(door.address, PATIENCE_MS);
+		self.far = door.accept();
+	}
+
+	@send ~ConnectedStreams() {
+		self.near.close();
+		self.far.close();
+	}
+}
+
+/// Both ends of a connection in memory, which leaves nothing open.
+class ConnectedMemory {
+	const MemoryTransport near;
+	const MemoryTransport far;
+
+	ConnectedMemory() {
+		MemoryTransport near = MemoryTransport.create();
+		self.near = near;
+		self.far = near.makePeer();
+	}
+}
+
+/// A server of TLS on a free port of this computer unless a test says where.
+class TLSServerOfTests {
+	const TLSServer server;
+
+	TLSServerOfTests(TLSServerConfig config, SocketAddr? address = null) {
+		self.server = TLSServer.bind(address || here(), config);
+	}
+
+	@send ~TLSServerOfTests() {
+		self.server.close();
+	}
+
+	@send SocketAddr address { get => self.server.localAddr(); }
+}
+
+/// What threads have noted so far.
+Vector<string> noted(Mutex<Vector<string>> lines) {
+	MutexGuard<Vector<string>> guard = lines.lock();
+	return guard.value.clone();
+}

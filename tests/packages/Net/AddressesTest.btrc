@@ -1,0 +1,64 @@
+//! Addresses are values: two that say the same are equal wherever they are kept, and a copy is a copy.
+
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{ASN1, X509Certificate, X509Chain};
+import Library.Net.{HTTPFraming, IPAddr, SocketAddr, UDP};
+import Library.Testing.Expect;
+
+@test void equalAddressesAreOneKey() {
+	IPv4Addr parsed = IPv4Addr.parse("127.0.0.1");
+	Expect.isTrue(parsed == IPv4Addr.localhost());
+	Expect.equal(parsed.hashCode(), IPv4Addr.localhost().hashCode());
+	Expect.equal(i64(parsed.toU32()), 0x7F000001);
+	Map<IPv4Addr, string> names = Map<IPv4Addr, string>();
+	names[parsed] = "loop";
+	names[IPv4Addr(192, 168, 1, 1)] = "lan";
+	Expect.equal(names[IPv4Addr.localhost()] || "none", "loop");
+	Expect.equal(names.length, 2);
+	IPv6Addr wide = IPv6Addr.parse("fe80::1");
+	IPv6Addr written = IPv6Addr(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+	Expect.isTrue(wide == written);
+	Expect.equal(wide.hashCode(), written.hashCode());
+	Expect.equal(wide.toString(), "fe80::1");
+	Map<IPv6Addr, i64> numbers = Map<IPv6Addr, i64>();
+	numbers[wide] = 42;
+	Expect.equal(numbers[written] || 0, 42);
+}
+
+@test void anIPv6AddressHasEightParts() {
+	IPv6Addr address = IPv6Addr.parse("fe80::1");
+	Expect.isTrue(address[0] == 0xfe80 && address[7] == 1);
+	try {
+		Expect.fail(f"a ninth part: {address[8]}");
+	} catch (IndexError outside) {}
+}
+
+@test void aSocketAddressIsItsAddressAndItsPort() {
+	SocketAddr one = SocketAddr.v4(IPv4Addr.localhost(), 443);
+	SocketAddr same = SocketAddr.parse("127.0.0.1:443");
+	Expect.isTrue(one == same);
+	Expect.equal(one.hashCode(), same.hashCode());
+	SocketAddr wide = SocketAddr.v6(IPv6Addr.localhost(), 443);
+	SocketAddr otherPort = SocketAddr.v4(IPv4Addr.localhost(), 80);
+	Expect.isTrue(one != wide && one != otherPort);
+	Set<SocketAddr> all = Set<SocketAddr>();
+	for address in [one, same, wide, otherPort] {
+		all.add(address);
+	}
+	Expect.equal(all.length, 3);
+}
+
+@test void aCopyOfAValueChangesByItself() {
+	HTTPLimits limits = HTTPLimits(1024, 2048, 512, 4);
+	HTTPLimits larger = limits;
+	larger.maxBodyBytes = 9999;
+	Expect.equal(limits.maxBodyBytes, 2048);
+	Expect.equal(larger.maxBodyBytes, 9999);
+	Expect.isTrue(X509VerifyResult.ok().isValid);
+	Expect.isTrue(ASN1.parseExact(Hex.decode("0500")).tag == 0x05);
+	Expect.equal(PEMBlock("TEST", Hex.decode("0500")).label, "TEST");
+	SocketAddr sender = SocketAddr.v4(IPv4Addr.localhost(), 443);
+	UDPDatagram datagram = UDPDatagram("hi".toBytes(), sender);
+	Expect.equal(datagram.bodyText(), "hi");
+	Expect.isTrue(datagram.sender == sender);
+}

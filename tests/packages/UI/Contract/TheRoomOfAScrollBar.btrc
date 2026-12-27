@@ -1,0 +1,160 @@
+//! Moved from test_ui_contract.Contract.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Collections.Handle;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Image.Color;
+import Library.Testing.Test;
+import Library.UI.Backends.{DrawnUIBackend, UIBackend};
+import Library.UI.ControlCatalog;
+import Library.UI.Input.Keymap;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
+import Library.UI.Services.{FallbackServices, Menu, UIServices};
+import Library.UI.Theme;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.{ControlHost, Session, ViewTree};
+import Library.UI.View.{Axis, UI, View, Window};
+
+class Told implements IUIBackend {
+	public Map<Handle<View>, u64> told = {};
+	@weak public UISession? session = null;
+	public Told() {}
+	public UIBackendKind backendKind { get => UIBackendKind.Drawn; }
+	public ITextMeasurer texts { get => DrawnTextMeasurer(); }
+	public void attachSession(UISession? session) { self.session = session; }
+	@noThrow public void askForFrame() {}
+	public void showWindow() {}
+	public void closeWindow() {}
+	public void createNativeNode(Handle<View> _handle, ControlKind _kind) {}
+	public void destroyNativeNode(Handle<View> _handle) {}
+	public void attachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void detachChild(Handle<View> _parent, Handle<View> _child) {}
+	public void setMenu(Handle<View> _handle, @ui Function<Vector<Command>(Point?)>? _shown, Commands _commands) {}
+	public void updateProps(ViewTree _tree, Handle<View> handle, u64 dirtyMask) { self.told[handle] = dirtyMask; }
+	public void beginBatchArrange() {}
+	public void arrangeNode(Handle<View> _handle, f64 _x, f64 _y, f64 _width, f64 _height) {}
+	public void endBatchArrange() {}
+	public void shiftNode(Handle<View> _handle, f64 _x, f64 _y) {}
+	public void setThemeMode(ThemeMode _mode) {}
+	public Color colorOf(Ink ink) { return themeColor(ThemeMode.Dark, ink); }
+	public FormLook formLook { get => desktopFormLook(); }
+	public ViewLook viewLook { get; private set; } = ViewLook(barRoom = 15.0);
+	public void lieOver() { self.viewLook = ViewLook(); }
+	public bool reducesMotion { get => false; }
+	public bool hasHighContrast { get => false; }
+	public void useTheme(Theme? _theme) {}
+	public void resizeSurface(f64 _width, f64 _height) {}
+	public void setBackingScale(f64 _scale) {}
+}
+
+string barsOf(UISession session, View view) {
+	var (isDown, isAcross) = session.tree.barsOf(view.handle);
+	return (isDown ? "|" : "") + (isAcross ? "_" : "") + (isDown || isAcross ? "" : "none");
+}
+
+f64 widthOf(UISession session, View view) {
+	Rect? place = session.host.layout.frame.rectOf(session.tree, view.handle);
+	return place == null ? -1.0 : place.width;
+}
+
+/// The bars of a scroll view with this content in a window that is 200 points wide and high, and how wide the content is.
+void show(string name, View content, Axis axis = Axis.Vertical) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		View view = UI.scroll(content, axis);
+		UI.window("Bars", 200.0, 200.0).body(view).mount(session.host);
+		session.sync();
+		string before = f"{barsOf(session, view)} {widthOf(session, content)}";
+		backend.lieOver();
+		session.measureAgain();
+		session.sync();
+		Console.print(f"{name}: {before}, over it {barsOf(session, view)} {widthOf(session, content)}");
+	} finally { session.close(); }
+}
+
+View listOf(i64 count, ItemLayout layout) {
+	StateList<string> songs = StateList<string>();
+	for (i64 i = 0; i < count; i += 1) {
+		songs.add(f"Song {i}");
+	}
+	return UI.items<string>(songs, (song) => UI.label(song.value), layout);
+}
+
+void showList(string name, View list) {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 200.0, 60.0);
+	try {
+		UI.window("Bars", 200.0, 200.0).body(list).mount(session.host);
+		session.sync();
+		Rect? first = session.host.layout.frame.rectOf(session.tree, session.tree.firstChildOf(list.handle));
+		string cell = first == null ? "none" : f"{first.width} by {first.height}";
+		session.dispatchEvent(UISyntheticEvent.Scroll(list.handle, 100000.0, 100000.0));
+		session.sync();
+		Console.print(f"{name}: {barsOf(session, list)}, a cell {cell}, scrolled to {session.tree.viewportScrollXOf(list.handle)} {session.tree.viewportScrollYOf(list.handle)}");
+	} finally { session.close(); }
+}
+
+/// In windows of each height, first higher and higher and then lower again, how often the bar comes and goes.
+void resize() {
+	Told backend = Told();
+	UISession session = UISession.withBackend(backend, 200.0, 40.0, 60.0);
+	try {
+		View text = UI.label("a text that is so long that it has to be broken into some more lines than it has in a view that is wider");
+		View view = UI.scroll(text);
+		UI.window("Bars", 200.0, 40.0).body(view).mount(session.host);
+		session.sync();
+		Vector<string> bars = [];
+		i64 changes = 0;
+		i64 cutOff = 0;
+		i64 others = 0;
+		for (i64 step = 0; step <= 320; step += 1) {
+			f64 height = step <= 160 ? 40.0 + f64(step) : 40.0 + f64(320 - step);
+			session.dispatchEvent(UISyntheticEvent.Resize(200.0, height));
+			session.sync();
+			string now = barsOf(session, view);
+			Rect place = session.host.layout.frame.rectOf(session.tree, text.handle) || Rect();
+			cutOff += now == "none" && place.height > height + 0.5 ? 1 : 0;
+			if (step > 0 && now != bars[bars.length - 1]) {
+				changes += 1;
+			}
+			if (step > 160 && now != bars[320 - step]) {
+				others += 1;
+			}
+			bars.push(now);
+		}
+		Console.print(f"higher and lower: {changes} changes, {others} heights with another bar than before, {cutOff} cut off, {bars[0]} and {bars[160]}");
+	} finally { session.close(); }
+}
+
+@test void theRoomOfAScrollBar() {
+	Test.prints([
+		"a long content: | 185, over it none 200", "a short content: none 200, over it none 200",
+		"a wide content: _ 500, over it none 500", "as large as the view: none 200, over it none 200",
+		"a bit higher: |_ 200, over it none 200", "narrower and higher: | 185, over it none 200",
+		"many rows: |, a cell 185 by 20, scrolled to 0 19800", "few rows: none, a cell 200 by 20, scrolled to 0 0",
+		"one more: |, a cell 185 by 20, scrolled to 0 20", "beside each other: _, a cell 50 by 185, scrolled to 1300 0",
+		"a grid: |, a cell 37 by 37, scrolled to 0 22",
+		"higher and lower: 2 changes, 0 heights with another bar than before, 0 cut off, | and none",
+	]);
+	Vector<View> many = [];
+	for (i64 i = 0; i < 40; i += 1) {
+		many.push(UI.label(f"line {i}").height(20.0));
+	}
+	show("a long content", UI.column(many));
+	show("a short content", UI.column([UI.label("one").height(20.0)]));
+	show("a wide content", UI.label("wide").size(500.0, 20.0), Axis.Horizontal);
+	show("as large as the view", UI.label("whole").size(200.0, 200.0), Axis.Both);
+	show("a bit higher", UI.label("higher").size(200.0, 210.0), Axis.Both);
+	show("narrower and higher", UI.label("higher").size(150.0, 210.0), Axis.Both);
+	showList("many rows", listOf(1000, ItemLayout.Rows(20.0)));
+	showList("few rows", listOf(10, ItemLayout.Rows(20.0)));
+	showList("one more", listOf(11, ItemLayout.Rows(20.0)));
+	showList("beside each other", listOf(30, ItemLayout.Strip(50.0)));
+	showList("a grid", listOf(30, ItemLayout.Grid(37.0)));
+	resize();
+}

@@ -208,8 +208,7 @@ void main() {
             no_gpu("vulkan", "found no Vulkan loader or no glslang")
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        made = benchmark_gpu.built(benchmark_gpu.ROOT, Path(directory.name) / "benchmark", "", 4, gpu_apps.gpu_app_store())
-        made = benchmark_gpu.counting(made, 4)
+        made = benchmark_gpu.counted(benchmark_gpu.ROOT, Path(directory.name) / "counted", 4, gpu_apps.gpu_app_store())
         for driver in vulkan_drivers():
             with self.subTest(driver=driver):
                 few, many = (benchmark_gpu.counts(made, options(calls, driver)) for calls in (50, 200))
