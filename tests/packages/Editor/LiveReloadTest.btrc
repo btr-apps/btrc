@@ -106,9 +106,9 @@ string stepOf(string body, string imports = "import Live.{Shape, Square};") {
 			("another field", "private i64 size;", "public i64 before = 7; private i64 size;"), ("a field of another type", "Vector<i32> list", "Vector<i64> list"),
 			("a field that can change now", "return self.size > WIDE;", "self.size += 0; return false;"),
 			("another method in the class's table", "public bool wide", "public void first() { } public bool wide"),
-			("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
+			("a function that calls something now", "i64 plain() {\n\treturn 1;\n}", "i64 plain() {\n\treturn seven();\n}"),
 			("another value of a constant", "2 * 4", "2 * 5"), ("what is done when an object ends", "public bool wide", "~Window() { self.size = 0; } public bool wide"),
-			("what a constructor does", "self.size = size; }", "self.size = size; self.list.push(5); self.list.pop(); }"),
+			("what a constructor does", "self.size = size;\n\t}", "self.size = size; self.list.push(5); self.list.pop();\n\t}"),
 			("a field's value at the start", "= [1, 2, 3, 4]", "= [4, 3, 2, 1]"), ("another parameter", "seven() {", "seven(i64 more = 0) {"),
 		] {
 			var (what, old, text) = edit;

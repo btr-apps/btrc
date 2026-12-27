@@ -82,6 +82,12 @@ public class Connection {
 	}
 
 	@closes @noThrow public void close() {
+		try {
+			self.process.input.close();
+			if (self.process.waitFor(2000) == null) {
+				self.process.stop();
+			}
+		} catch (IError ended) {}
 		self.process.close();
 	}
 }

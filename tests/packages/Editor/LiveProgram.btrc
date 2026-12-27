@@ -98,6 +98,11 @@ public class LiveProgram {
 
 	/// Ends the command and the program at once, as a crash would.
 	@closes @noThrow public void stop() {
+		try {
+			if (self.process.tryWait() == null) {
+				self.process.stop();
+			}
+		} catch (IError ended) {}
 		self.process.close();
 	}
 }
