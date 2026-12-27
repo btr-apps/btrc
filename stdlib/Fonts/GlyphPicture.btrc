@@ -1,10 +1,7 @@
 //! GlyphPicture: an outline as a small gray picture, for a painter that keeps letters in a texture.
 
-import Library.Fonts.GlyphOutline;
+import Library.Fonts.{GlyphOutline, OutlineEdges};
 
-/// How far a curve may be from the straight lines that it's drawn with, in pixels.
-const f32 TOLERANCE = 0.01;
-const i64 MOST_STEPS = 64;
 /// No letter is drawn larger than this. A painter draws larger ones from the outline.
 const i64 MOST_SIDE = 4096;
 
@@ -66,6 +63,8 @@ public class GlyphPicture {
 		f32 moveX = f32(shift - f64(bounds.left));
 		f32 moveY = f32(-f64(bounds.top));
 		GlyphOutline outline = space.outline;
+		OutlineEdges edges = space.edges;
+		edges.begin(cover, across, bounds.height);
 		i64 start = 0;
 		for end in outline.ends {
 			OutlinePoint from = outline.points[start];
@@ -76,12 +75,13 @@ public class GlyphPicture {
 				OutlinePoint to = outline.points[i + 1];
 				f32 toX = to.x * scale + moveX;
 				f32 toY = to.y * scale + moveY;
-				coverCurve(cover, across, bounds.height, x, y, control.x * scale + moveX, control.y * scale + moveY, toX, toY);
+				edges.addCurve(x, y, control.x * scale + moveX, control.y * scale + moveY, toX, toY);
 				x = toX;
 				y = toY;
 			}
 			start = end;
 		}
+		edges.end();
 		for (i64 row = 0; row < bounds.height; row += 1) {
 			f32 sum = 0.0;
 			for (i64 column = 0; column < bounds.width; column += 1) {
@@ -90,74 +90,4 @@ public class GlyphPicture {
 			}
 		}
 	}
-}
-
-/// Adds a curve as straight lines, as many as its bend needs.
-void coverCurve(MemoryRange<f32> cover, i64 across, i64 height, f32 x0, f32 y0, f32 controlX, f32 controlY, f32 x1, f32 y1) {
-	f64 bend = Math.hypot(f64(x0 - controlX * 2.0 + x1), f64(y0 - controlY * 2.0 + y1));
-	i64 steps = Math.clamp(i64(Math.ceil(Math.sqrt(bend * 0.25 / f64(TOLERANCE)))), 1, MOST_STEPS);
-	f32 x = x0;
-	f32 y = y0;
-	for (i64 step = 1; step <= steps; step += 1) {
-		f32 t = f32(step) / f32(steps);
-		f32 rest = 1.0 - t;
-		f32 toX = step == steps ? x1 : x0 * rest * rest + controlX * 2.0 * rest * t + x1 * t * t;
-		f32 toY = step == steps ? y1 : y0 * rest * rest + controlY * 2.0 * rest * t + y1 * t * t;
-		coverLine(cover, across, height, x, y, toX, toY);
-		x = toX;
-		y = toY;
-	}
-}
-
-/// Adds what lies to the right of a straight line: in each row it crosses, the pixel that it's in gets the part right of it, and the next one the
-/// rest, so that adding a row up from the left gives the covered part of each pixel. A line that goes up takes away what one down adds.
-void coverLine(MemoryRange<f32> cover, i64 across, i64 height, f32 x0, f32 y0, f32 x1, f32 y1) {
-	if (y0 == y1) {
-		return;
-	}
-	f32 way = y0 < y1 ? 1.0 : -1.0;
-	f32 top = Math.min(y0, y1);
-	f32 bottom = Math.min(Math.max(y0, y1), f32(height));
-	f32 slope = (x1 - x0) / (y1 - y0);
-	f32 x = y0 < y1 ? x0 : x1;
-	if (top < 0.0) {
-		x -= top * slope;
-		top = 0.0;
-	}
-	f32 most = f32(across - 2);
-	for (i64 row = i64(top); row < height && f32(row) < bottom; row += 1) {
-		f32 crossed = Math.min(f32(row + 1), bottom) - Math.max(f32(row), top);
-		f32 next = x + slope * crossed;
-		f32 left = Math.clamp(Math.min(x, next), f32(0.0), most);
-		f32 right = Math.clamp(Math.max(x, next), f32(0.0), most);
-		coverRow(cover, row * across, left, right, crossed * way);
-		x = next;
-	}
-}
-
-/// Adds a line that goes from `left` to `right` within the row that starts at `row`, and covers `part` of its height.
-void coverRow(MemoryRange<f32> cover, i64 row, f32 left, f32 right, f32 part) {
-	i64 first = i64(left);
-	i64 last = i64(Math.ceil(f64(right)));
-	if (last <= first + 1) {
-		// All of it is in one pixel, whose part right of the line is a trapezoid.
-		f32 beside = (left + right) * 0.5 - f32(first);
-		cover[row + first] += part * (1.0 - beside);
-		cover[row + first + 1] += part * beside;
-		return;
-	}
-	f32 each = 1.0 / (right - left);
-	// What each pixel has covered is a triangle in the first one, and grows by the same from one to the next.
-	f32 inFirst = 1.0 - (left - f32(first));
-	f32 before = 0.5 * each * inFirst * inFirst;
-	cover[row + first] += part * before;
-	for (i64 column = first + 1; column < last - 1; column += 1) {
-		f32 now = each * (f32(column) + 0.5 - left);
-		cover[row + column] += part * (now - before);
-		before = now;
-	}
-	f32 inLast = right - f32(last - 1);
-	f32 end = 1.0 - 0.5 * each * inLast * inLast;
-	cover[row + last - 1] += part * (end - before);
-	cover[row + last] += part * (1.0 - end);
 }

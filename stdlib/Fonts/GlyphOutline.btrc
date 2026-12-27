@@ -1,6 +1,6 @@
 //! GlyphOutline: the shape of a letter or a symbol, as curves around what is filled.
 
-import Library.Fonts.{GlyphPoints, LinePath};
+import Library.Fonts.{GlyphPoints, LinePath, OutlineEdges};
 
 /// A place on an outline.
 public struct OutlinePoint {
@@ -89,6 +89,7 @@ public class GlyphSpace {
 	/// The lines of a symbol that is drawn with a pen.
 	public const LinePath line = LinePath();
 	const GlyphPoints points = GlyphPoints();
+	const OutlineEdges edges = OutlineEdges();
 	/// The part of each pixel that is covered, before it's added up along its row.
 	MemoryRange<f32> cover = MemoryRange.allocate<f32>(0);
 
