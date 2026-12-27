@@ -1,16 +1,36 @@
-//! Transfers over usbfs, apart from `UsbfsTransport` because its `ioctl` takes a struct where the other requests take bytes.
+//! Transfers, control requests, and kernel-driver rebind over Linux `usbfs`.
 
 import Library.Hardware.Backends.Providers;
 import Library.Hardware.Backends.RawUsbfsBulk;
 
 /// Moves up to `data.length` bytes over a bulk or interrupt endpoint of the claimed device `fd`, into `data` when the address
-/// is an IN endpoint and out of it otherwise. Returns how many went. `isUsbfsTimeout` tells whether an error is the time limit.
-i64 transferUsbfs(i32 fd, u8 endpointAddress, MemoryRange<u8> data) {
+/// is an IN endpoint and out of it otherwise. Returns how many went. `timeoutMs == 0` waits without limit.
+i64 transferUsbfs(i32 fd, u8 endpointAddress, MemoryRange<u8> data, u32 timeoutMs = USB_TRANSFER_TIMEOUT_MS) {
 	usbdevfs_bulktransfer request = usbdevfs_bulktransfer();
 	request.ep = u32(endpointAddress);
-	request.timeout = USB_TRANSFER_TIMEOUT_MS;
+	request.timeout = timeoutMs;
 	request.data = data;
 	return i64(ioctl(fd, u32(USBDEVFS_BULK()), request));
+}
+
+/// Runs a control transfer on endpoint 0 of `fd`. Returns bytes transferred.
+i64 controlUsbfs(i32 fd, u8 requestType, u8 request, u16 value, u16 index, MemoryRange<u8> data, u32 timeoutMs) {
+	usbdevfs_ctrltransfer transfer = usbdevfs_ctrltransfer();
+	transfer.bRequestType = requestType;
+	transfer.bRequest = request;
+	transfer.wValue = value;
+	transfer.wIndex = index;
+	transfer.timeout = timeoutMs;
+	transfer.data = data;
+	return i64(usbfsControl(fd, u32(USBDEVFS_CONTROL()), transfer));
+}
+
+/// Asks the kernel to re-attach a kernel driver to `interfaceNumber` after release.
+void rebindKernelDriverUsbfs(i32 fd, i32 interfaceNumber) {
+	usbdevfs_ioctl cmd = usbdevfs_ioctl();
+	cmd.ifno = interfaceNumber;
+	cmd.ioctl_code = i32(USBDEVFS_CONNECT());
+	usbfsIoctl(fd, u32(USBDEVFS_IOCTL()), cmd);
 }
 
 bool isUsbfsTimeout(PlatformError error) {

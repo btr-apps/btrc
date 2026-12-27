@@ -1,0 +1,262 @@
+//! OpenSSH: low-level wire framing, PEM codec, and `ssh-keygen`-compatible `SHA256:` fingerprints for Ed25519 keys.
+
+import Library.Core.Bytes.{Base64, ByteWriter, Bytes};
+import Library.Core.Text.UTF8;
+import Library.Crypto.SHA256;
+import Library.Crypto.SystemRandom;
+
+/// The OpenSSH algorithm name for Ed25519 keys.
+public const string OPENSSH_ED25519_TYPE = "ssh-ed25519";
+
+const string OPENSSH_PRIVATE_BEGIN = "-----BEGIN OPENSSH PRIVATE KEY-----";
+const string OPENSSH_PRIVATE_END = "-----END OPENSSH PRIVATE KEY-----";
+const string OPENSSH_KEY_MAGIC = "openssh-key-v1";
+
+/// Decoded seed and public key pair from an unencrypted OpenSSH private key block.
+public struct OpenSSHPrivateParts {
+	public const MemoryRange<u8> seed;
+	public const MemoryRange<u8> publicKey;
+
+	public OpenSSHPrivateParts(MemoryRange<u8> seed, MemoryRange<u8> publicKey) {
+		self.seed = seed;
+		self.publicKey = publicKey;
+	}
+}
+
+/// Wire framing and PEM codecs for OpenSSH `ssh-ed25519` public and private keys.
+public class OpenSSH {
+	private static void writeField(ByteWriter out, const MemoryRange<u8> value) {
+		out.writeU32BE(u32(value.length));
+		out.writeBytes(value);
+	}
+
+	private static void writeTextField(ByteWriter out, string text) {
+		OpenSSH.writeField(out, text.toBytes());
+	}
+
+	private static i64 readU32BE(const MemoryRange<u8> data, i64 offset) {
+		if (offset < 0 || offset + 4 > data.length) {
+			return -1;
+		}
+		return i64(Bytes.readU32BE(data, offset));
+	}
+
+	private static MemoryRange<u8>? readField(const MemoryRange<u8> data, i64 offset) {
+		i64 len = OpenSSH.readU32BE(data, offset);
+		if (len < 0 || len > data.length - offset - 4) {
+			return null;
+		}
+		return data.subrange(offset + 4, len).clone();
+	}
+
+	/// Encodes the OpenSSH wire blob (`string "ssh-ed25519"` + `string pubkey32`).
+	public static MemoryRange<u8> publicKeyBlob(const MemoryRange<u8> pub32) {
+		ByteWriter out = ByteWriter(64);
+		OpenSSH.writeTextField(out, OPENSSH_ED25519_TYPE);
+		OpenSSH.writeField(out, pub32);
+		return out.toMemoryRange();
+	}
+
+	/// Formats a 32-byte Ed25519 public key as an OpenSSH `authorized_keys` line.
+	public static string encodePublicKeyBytes(const MemoryRange<u8> pub32, string comment = "") {
+		string line = f"{OPENSSH_ED25519_TYPE} {Base64.encode(OpenSSH.publicKeyBlob(pub32))}";
+		return comment.isEmpty ? line : f"{line} {comment}";
+	}
+
+	/// Returns the `ssh-keygen -l` fingerprint (`SHA256:<unpadded-base64>` of the SSH key blob).
+	public static string fingerprintBytes(const MemoryRange<u8> pub32) {
+		MemoryRange<u8> digest = SHA256.hash(OpenSSH.publicKeyBlob(pub32));
+		return f"SHA256:{Base64.encode(digest, pad = false)}";
+	}
+
+	/// Parses the 32 raw Ed25519 public key bytes from an OpenSSH `authorized_keys` or `known_hosts` line, or returns `null`.
+	public static MemoryRange<u8>? parsePublicKeyBytes(string line) {
+		Vector<string> words = [];
+		for word in line.trim().split(" ") {
+			string cleaned = word.trim();
+			if (!cleaned.isEmpty) {
+				words.push(cleaned);
+			}
+		}
+		for (i64 i = 0; i + 1 < words.length; i += 1) {
+			if (words[i] != OPENSSH_ED25519_TYPE) {
+				continue;
+			}
+			MemoryRange<u8>? blob = null;
+			try {
+				blob = Base64.decode(words[i + 1], requirePadding = false);
+			} catch (IError ignored) {
+				return null;
+			}
+			if (blob == null) {
+				return null;
+			}
+			MemoryRange<u8>? kind = OpenSSH.readField(blob, 0);
+			if (kind == null || UTF8.decodeLossy(kind) != OPENSSH_ED25519_TYPE) {
+				return null;
+			}
+			MemoryRange<u8>? keyBytes = OpenSSH.readField(blob, 4 + kind.length);
+			if (keyBytes == null || keyBytes.length != 32 || blob.length != 8 + kind.length + 32) {
+				return null;
+			}
+			return keyBytes.clone();
+		}
+		return null;
+	}
+
+	/// Extracts the comment or `known_hosts` hostname label from an OpenSSH key line.
+	public static string extractLineLabel(string line) {
+		Vector<string> words = [];
+		for word in line.trim().split(" ") {
+			string cleaned = word.trim();
+			if (!cleaned.isEmpty) {
+				words.push(cleaned);
+			}
+		}
+		i64 at = 0;
+		while (at < words.length && words[at] != OPENSSH_ED25519_TYPE) {
+			at += 1;
+		}
+		string label = "";
+		for (i64 i = at + 2; i < words.length; i += 1) {
+			label = label.isEmpty ? words[i] : f"{label} {words[i]}";
+		}
+		if (label.isEmpty && at > 0 && at < words.length) {
+			label = words[0];
+		}
+		return label;
+	}
+
+	private static string stripWhitespace(string text) {
+		StringBuilder sb = StringBuilder(text.length);
+		for (i64 i = 0; i < text.length; i += 1) {
+			u8 b = text.byteAt(i);
+			if (b != ' ' && b != '\t' && b != '\r' && b != '\n') {
+				sb.appendByte(b);
+			}
+		}
+		return sb.toString();
+	}
+
+	/// Parses an unencrypted OpenSSH Ed25519 private key PEM block into its 32-byte seed and 32-byte public key, or returns `null`.
+	public static OpenSSHPrivateParts? parsePrivateKeyParts(string text) {
+		i64 start = text.indexOf(OPENSSH_PRIVATE_BEGIN);
+		i64 end = text.indexOf(OPENSSH_PRIVATE_END);
+		if (start < 0 || end < start) {
+			return null;
+		}
+		string body = OpenSSH.stripWhitespace(text.slice(start + OPENSSH_PRIVATE_BEGIN.length, end));
+		MemoryRange<u8>? decoded = null;
+		try {
+			decoded = Base64.decode(body, requirePadding = false);
+		} catch (IError ignored) {
+			return null;
+		}
+		if (decoded == null) {
+			return null;
+		}
+		MemoryRange<u8> file = decoded;
+		try {
+			if (file.length < 15 || UTF8.decodeLossy(file.subrange(0, 14)) != OPENSSH_KEY_MAGIC || file[14] != 0) {
+				return null;
+			}
+			i64 offset = 15;
+			MemoryRange<u8>? cipher = OpenSSH.readField(file, offset);
+			if (cipher == null || UTF8.decodeLossy(cipher) != "none") {
+				return null;
+			}
+			offset += 4 + cipher.length;
+			MemoryRange<u8>? kdf = OpenSSH.readField(file, offset);
+			if (kdf == null) {
+				return null;
+			}
+			offset += 4 + kdf.length;
+			MemoryRange<u8>? kdfOptions = OpenSSH.readField(file, offset);
+			if (kdfOptions == null || OpenSSH.readU32BE(file, offset + 4 + kdfOptions.length) != 1) {
+				return null;
+			}
+			offset += 8 + kdfOptions.length;
+			MemoryRange<u8>? published = OpenSSH.readField(file, offset);
+			if (published == null) {
+				return null;
+			}
+			MemoryRange<u8>? sealed = OpenSSH.readField(file, offset + 4 + published.length);
+			if (sealed == null) {
+				return null;
+			}
+			i64 check1 = OpenSSH.readU32BE(sealed, 0);
+			i64 check2 = OpenSSH.readU32BE(sealed, 4);
+			if (check1 < 0 || check1 != check2) {
+				return null;
+			}
+			MemoryRange<u8>? kind = OpenSSH.readField(sealed, 8);
+			if (kind == null || UTF8.decodeLossy(kind) != OPENSSH_ED25519_TYPE) {
+				return null;
+			}
+			MemoryRange<u8>? pubBytes = OpenSSH.readField(sealed, 12 + kind.length);
+			if (pubBytes == null || pubBytes.length != 32) {
+				return null;
+			}
+			MemoryRange<u8>? secBytes = OpenSSH.readField(sealed, 16 + kind.length + 32);
+			if (secBytes == null || secBytes.length != 64) {
+				return null;
+			}
+			return OpenSSHPrivateParts(secBytes.subrange(0, 32).clone(), pubBytes.clone());
+		} finally {
+			file.wipe();
+		}
+	}
+
+	/// Serializes a 32-byte Ed25519 seed and 32-byte public key as an unencrypted OpenSSH private key PEM file.
+	public static string encodePrivateKeyBytes(const MemoryRange<u8> seed32, const MemoryRange<u8> pub32, string comment = "") {
+		MemoryRange<u8> check = SystemRandom.bytes(4);
+		MemoryRange<u8> secret64 = MemoryRange.allocate<u8>(64);
+		secret64.copyRange(0, seed32, 0, 32);
+		secret64.copyRange(32, pub32, 0, 32);
+		MemoryRange<u8> published = OpenSSH.publicKeyBlob(pub32);
+		ByteWriter innerWriter = ByteWriter(160);
+		ByteWriter fileWriter = ByteWriter(256);
+		MemoryRange<u8> innerBytes = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> fileBytes = MemoryRange.allocate<u8>(0);
+		try {
+			innerWriter.writeBytes(check);
+			innerWriter.writeBytes(check);
+			OpenSSH.writeTextField(innerWriter, OPENSSH_ED25519_TYPE);
+			OpenSSH.writeField(innerWriter, pub32);
+			OpenSSH.writeField(innerWriter, secret64);
+			OpenSSH.writeTextField(innerWriter, comment);
+			u8 pad = 1;
+			while ((innerWriter.length % 8) != 0) {
+				innerWriter.writeU8(pad);
+				pad += 1;
+			}
+			innerBytes = innerWriter.toMemoryRange();
+			fileWriter.writeBytes(OPENSSH_KEY_MAGIC.toBytes());
+			fileWriter.writeU8(0);
+			OpenSSH.writeTextField(fileWriter, "none");
+			OpenSSH.writeTextField(fileWriter, "none");
+			OpenSSH.writeTextField(fileWriter, "");
+			fileWriter.writeU32BE(1);
+			OpenSSH.writeField(fileWriter, published);
+			OpenSSH.writeField(fileWriter, innerBytes);
+			fileBytes = fileWriter.toMemoryRange();
+			string body = Base64.encode(fileBytes);
+			StringBuilder pem = StringBuilder(body.length + 96);
+			pem.append(OPENSSH_PRIVATE_BEGIN);
+			pem.appendByte('\n');
+			for (i64 i = 0; i < body.length; i += 70) {
+				i64 end = i + 70 <= body.length ? i + 70 : body.length;
+				pem.append(body.slice(i, end));
+				pem.appendByte('\n');
+			}
+			pem.append(OPENSSH_PRIVATE_END);
+			pem.appendByte('\n');
+			return pem.toString();
+		} finally {
+			check.wipe();
+			secret64.wipe();
+			innerBytes.wipe();
+			fileBytes.wipe();
+		}
+	}
+}

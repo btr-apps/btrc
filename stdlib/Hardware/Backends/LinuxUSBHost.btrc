@@ -1,0 +1,398 @@
+//! Linux USB host backend (`usbfs` + `sysfs` + `vhci_hcd` + `AF_UNIX` local socketpair).
+
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Hardware.Backends.KernelDevices;
+import Library.Hardware.Backends.RawLinuxSocketHw;
+import Library.Hardware.Backends.UsbfsTransport;
+import Library.Hardware.USB;
+import Library.System.File;
+
+const string VHCI_CONTROLLER_PATH = "/sys/devices/platform/vhci_hcd.0";
+const i64 NANOS_PER_MS = 1000000;
+
+string hexU16Lower(u16 value) {
+	StringBuilder sb = StringBuilder(4);
+	for (i64 shift = 12; shift >= 0; shift -= 4) {
+		sb.appendByte(Hex.encodeNibbleLower(u8((u32(value) >> u32(shift)) & 0x0F)));
+	}
+	return sb.toString();
+}
+
+string hexU32Lower(u32 value) {
+	StringBuilder sb = StringBuilder(8);
+	for (i64 shift = 28; shift >= 0; shift -= 4) {
+		sb.appendByte(Hex.encodeNibbleLower(u8((value >> u32(shift)) & 0x0F)));
+	}
+	return sb.toString();
+}
+
+string padThreeDigits(string digits) {
+	string out = digits;
+	while (out.length < 3) {
+		out = "0" + out;
+	}
+	return out;
+}
+
+/// Writes a plain sysfs attribute without atomic rename (sysfs rejects rename).
+bool writeSysfsAttribute(string path, string value) {
+	return writeSysfsText(path, value);
+}
+
+/// An open Linux `usbfs` host connection supporting driver detach, control transfers, and timed bulk/interrupt I/O.
+class PlatformUSBHostConnection {
+	private UsbfsTransport? inner;
+
+	PlatformUSBHostConnection(UsbfsTransport transport) {
+		self.inner = transport;
+	}
+
+	~PlatformUSBHostConnection() {
+		self.close();
+	}
+
+	bool claim(u8 interfaceNumber) {
+		UsbfsTransport? t = self.inner;
+		if (t == null) {
+			return false;
+		}
+		try {
+			t.disconnectClaimInterface(interfaceNumber);
+			return true;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	bool unclaim(u8 interfaceNumber) {
+		UsbfsTransport? t = self.inner;
+		return t != null && t.unclaimAndRebindInterface(interfaceNumber);
+	}
+
+	i64 control(u8 requestType, u8 request, u16 value, u16 index, MemoryRange<u8> data, u32 timeoutMs) {
+		UsbfsTransport? t = self.inner;
+		return t == null ? -9 : t.controlTransfer(requestType, request, value, index, data, timeoutMs);
+	}
+
+	i64 transfer(u8 endpointAddress, MemoryRange<u8> data, u32 timeoutMs) {
+		UsbfsTransport? t = self.inner;
+		return t == null ? -9 : t.rawTransfer(endpointAddress, data, timeoutMs);
+	}
+
+	@noThrow void close() {
+		UsbfsTransport? t = self.inner;
+		self.inner = null;
+		if (t != null) {
+			t.closeTransport();
+		}
+	}
+}
+
+/// Non-blocking Linux `AF_UNIX` stream socket end for local USB/IP and `vhci_hcd` attachment.
+class PlatformUSBIPSocket {
+	private const Atomic<i32> fd;
+
+	PlatformUSBIPSocket(i32 fd) {
+		self.fd = Atomic<i32>(fd);
+	}
+
+	~PlatformUSBIPSocket() {
+		self.close();
+	}
+
+	static (i32, i32) localPairFds() {
+		return socketpair(i32(AF_UNIX()), i32(SOCK_STREAM() | SOCK_NONBLOCK() | SOCK_CLOEXEC()), 0);
+	}
+
+	@noThrow static void closeFd(i32 raw) {
+		if (raw >= 0) {
+			close(raw);
+		}
+	}
+
+	@inline @realtime @send i32 rawFd() {
+		return self.fd.get();
+	}
+
+	@inline @realtime @send bool isClosed { get => self.fd.get() < 0; }
+
+	@noThrow @send void close() {
+		i32 raw = self.fd.get();
+		while (raw >= 0) {
+			if (self.fd.trySet(raw, -1)) {
+				close(raw);
+				return;
+			}
+			raw = self.fd.get();
+		}
+	}
+
+	private static i32 remainingMs(i64? deadlineNs) {
+		if (deadlineNs == null) {
+			return -1;
+		}
+		i64 leftNs = deadlineNs - Clock.monotonicNanos();
+		if (leftNs <= 0) {
+			return 0;
+		}
+		i64 ms = (leftNs + NANOS_PER_MS - 1) / NANOS_PER_MS;
+		return ms > 86400000 ? 86400000 : i32(ms);
+	}
+
+	private bool waitEvents(i16 events, i64? deadlineNs) {
+		i32 raw = self.fd.get();
+		if (raw < 0) {
+			return false;
+		}
+		MemoryRange<pollfd> fds = MemoryRange.allocate<pollfd>(1);
+		while (true) {
+			fds[0] = pollfd(raw, events, 0);
+			i32 waitMs = PlatformUSBIPSocket.remainingMs(deadlineNs);
+			try {
+				i32 ready = poll(fds, waitMs);
+				if (ready > 0) {
+					return (fds[0].revents & (events | i16(POLLERR()) | i16(POLLHUP()))) != 0;
+				}
+				if (waitMs == 0) {
+					return false;
+				}
+			} catch (PlatformError e) {
+				if (e.code != i32(EINTR())) {
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool pollReadable(i32 timeoutMs) {
+		i64 deadline = Clock.monotonicNanos() + i64(timeoutMs > 0 ? timeoutMs : 0) * NANOS_PER_MS;
+		return self.waitEvents(i16(POLLIN()), deadline);
+	}
+
+	i64? readNow(MemoryRange<u8> buffer) {
+		i32 raw = self.fd.get();
+		if (raw < 0) {
+			return 0;
+		}
+		if (buffer.isEmpty) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return recv(raw, buffer, 0);
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				if (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+					return null;
+				}
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		if (buffer.isEmpty) {
+			return 0;
+		}
+		while (true) {
+			i64? got = self.readNow(buffer);
+			if (got != null) {
+				return got;
+			}
+			if (!self.waitEvents(i16(POLLIN()), deadlineNs)) {
+				throw PlatformError("USBIPSocket.read", kind = ErrorKind.TimedOut, detail = "timed out waiting for USB/IP data");
+			}
+		}
+		return 0;
+	}
+
+	(i64, bool) writeNow(const MemoryRange<u8> data) {
+		i32 raw = self.fd.get();
+		if (raw < 0) {
+			throw StateError("USBIPSocket is closed");
+		}
+		if (data.isEmpty) {
+			return (0, true);
+		}
+		while (true) {
+			try {
+				i64 wrote = send(raw, data, i32(MSG_NOSIGNAL()));
+				return (wrote, wrote == data.length);
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				if (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+					return (0, false);
+				}
+				throw e;
+			}
+		}
+		return (0, false);
+	}
+
+	void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
+		i64 offset = 0;
+		while (offset < data.length) {
+			var (wrote, _) = self.writeNow(offset == 0 ? data : data.sliceFrom(offset));
+			if (wrote > 0) {
+				offset += wrote;
+				continue;
+			}
+			if (!self.waitEvents(i16(POLLOUT()), deadlineNs)) {
+				throw PlatformError("USBIPSocket.write", kind = ErrorKind.TimedOut, detail = "timed out writing USB/IP data");
+			}
+		}
+	}
+
+	(i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
+		i64 offset = 0;
+		while (offset < data.length) {
+			var (wrote, _) = self.writeNow(offset == 0 ? data : data.sliceFrom(offset));
+			if (wrote > 0) {
+				offset += wrote;
+				continue;
+			}
+			i32 raw = self.fd.get();
+			if (raw < 0) {
+				break;
+			}
+			MemoryRange<pollfd> fds = MemoryRange.allocate<pollfd>(1);
+			fds[0] = pollfd(raw, i16(POLLIN()) | i16(POLLOUT()), 0);
+			i32 ready = 0;
+			try {
+				ready = poll(fds, PlatformUSBIPSocket.remainingMs(deadlineNs));
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				throw e;
+			}
+			if (ready <= 0) {
+				throw PlatformError("USBIPSocket.write", kind = ErrorKind.TimedOut, detail = "timed out writing USB/IP data");
+			}
+			if ((fds[0].revents & i16(POLLIN())) != 0) {
+				break;
+			}
+		}
+		return (offset, offset == data.length);
+	}
+}
+
+/// Linux USB host discovery and `vhci_hcd` sysfs attachment.
+class PlatformUSBHost {
+	@inline @realtime static bool supported() {
+		return true;
+	}
+
+	static string find(u16 vendor, u16 product) {
+		string root = "/sys/bus/usb/devices";
+		if (!File.exists(root)) {
+			return "";
+		}
+		string wantedVendor = hexU16Lower(vendor);
+		string wantedProduct = hexU16Lower(product);
+		Vector<string> names = sysfsEntries(root);
+		names.sort();
+		for name in names {
+			string path = f"{root}/{name}";
+			if (readSysfsText(f"{path}/idVendor") == wantedVendor && readSysfsText(f"{path}/idProduct") == wantedProduct) {
+				return name;
+			}
+		}
+		return "";
+	}
+
+	static PlatformUSBHostConnection? open(string name) {
+		string path = f"/sys/bus/usb/devices/{name}";
+		string bus = readSysfsText(f"{path}/busnum");
+		string dev = readSysfsText(f"{path}/devnum");
+		if (bus.isEmpty || dev.isEmpty) {
+			return null;
+		}
+		string node = f"/dev/bus/usb/{padThreeDigits(bus)}/{padThreeDigits(dev)}";
+		try {
+			return PlatformUSBHostConnection(UsbfsTransport.openNode(node));
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
+	private static Vector<Vector<string>> vhciPorts() {
+		string path = f"{VHCI_CONTROLLER_PATH}/status";
+		if (!File.exists(path)) {
+			throw StateError("vhci_hcd is not loaded (modprobe vhci-hcd)");
+		}
+		Vector<Vector<string>> rows = [];
+		for line in File.readText(path).split("\n") {
+			Vector<string> fields = [];
+			for field in line.split(" ") {
+				if (!field.isEmpty) {
+					fields.push(field);
+				}
+			}
+			if (fields.length >= 7 && (fields[0] == "hs" || fields[0] == "ss")) {
+				rows.push(fields);
+			}
+		}
+		return rows;
+	}
+
+	static i32 attach(i32 socketFd, u32 deviceId, USBSpeed speed) {
+		if (socketFd < 0) {
+			throw InvalidArgumentError("USBIPAttachment.attach requires an open socket");
+		}
+		i32 port = -1;
+		for row in PlatformUSBHost.vhciPorts() {
+			if (port < 0 && row[0] == "hs" && row[2] == "004") {
+				i64? parsed = row[1].parseI64();
+				if (parsed != null) {
+					port = i32(parsed);
+				}
+			}
+		}
+		if (port < 0) {
+			throw StateError("No free vhci_hcd port");
+		}
+		if (!writeSysfsAttribute(f"{VHCI_CONTROLLER_PATH}/attach", f"{port} {socketFd} {deviceId} {u8(speed)}")) {
+			throw StateError("vhci_hcd refused the device (attaching needs root)");
+		}
+		return port;
+	}
+
+	static bool busy(i32 port) {
+		for row in PlatformUSBHost.vhciPorts() {
+			i64? parsed = row[1].parseI64();
+			if (row[0] == "hs" && parsed != null && i32(parsed) == port) {
+				return row[2] != "004";
+			}
+		}
+		return false;
+	}
+
+	static bool detach(i32 port) {
+		return writeSysfsAttribute(f"{VHCI_CONTROLLER_PATH}/detach", f"{port}");
+	}
+
+	static i64 detachDevice(u32 deviceId) {
+		string statusPath = f"{VHCI_CONTROLLER_PATH}/status";
+		if (!File.exists(statusPath)) {
+			return 0;
+		}
+		string wanted = hexU32Lower(deviceId);
+		i64 count = 0;
+		for row in PlatformUSBHost.vhciPorts() {
+			i64? parsed = row[1].parseI64();
+			if (row[2] != "004" && row[4] == wanted && parsed != null && PlatformUSBHost.detach(i32(parsed))) {
+				count += 1;
+			}
+		}
+		return count;
+	}
+}

@@ -90,6 +90,49 @@ class UsbfsTransport implements IUSBTransport {
 		self.request(USBDEVFS_RELEASEINTERFACE(), u32(interfaceNumber));
 	}
 
+	/// Claims `interfaceNumber`, detaching any kernel driver except another program's `"usbfs"` claim.
+	public void disconnectClaimInterface(u8 interfaceNumber) {
+		// struct usbdevfs_disconnect_claim: u32 interface, u32 flags, char driver[256] (264 bytes).
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(264);
+		raw.fill(0);
+		Bytes.writeU32LE(raw, 0, u32(interfaceNumber));
+		Bytes.writeU32LE(raw, 4, u32(USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER()));
+		MemoryRange<u8> driver = "usbfs".toBytes();
+		raw.copyRange(8, driver, 0, driver.length);
+		ioctl(self.node.number(), u32(USBDEVFS_DISCONNECT_CLAIM()), raw);
+	}
+
+	/// Releases `interfaceNumber` and asks the kernel to bind a kernel driver again.
+	public bool unclaimAndRebindInterface(u8 interfaceNumber) {
+		bool released = false;
+		try {
+			self.releaseInterface(interfaceNumber);
+			released = true;
+		} catch (PlatformError ignored) {}
+		try {
+			rebindKernelDriverUsbfs(self.node.number(), i32(interfaceNumber));
+		} catch (PlatformError ignored) {}
+		return released;
+	}
+
+	/// Executes a control transfer on endpoint 0, returning bytes transferred or negative errno on failure.
+	public i64 controlTransfer(u8 requestType, u8 request, u16 value, u16 index, MemoryRange<u8> data, u32 timeoutMs) {
+		try {
+			return controlUsbfs(self.node.number(), requestType, request, value, index, data, timeoutMs);
+		} catch (PlatformError e) {
+			return e.code > 0 ? -i64(e.code) : -5;
+		}
+	}
+
+	/// Executes a bulk or interrupt transfer with an explicit timeout (`0` waits without limit), returning bytes or negative errno.
+	public i64 rawTransfer(u8 endpointAddress, MemoryRange<u8> data, u32 timeoutMs) {
+		try {
+			return transferUsbfs(self.node.number(), endpointAddress, data, timeoutMs);
+		} catch (PlatformError e) {
+			return e.code > 0 ? -i64(e.code) : -5;
+		}
+	}
+
 	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
 		i32 fd = self.node.number();
 		if (maxLength <= 0) {

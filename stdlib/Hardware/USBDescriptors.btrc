@@ -1,0 +1,273 @@
+//! USB 2.0 Chapter 9 setup packets and device/configuration/string descriptor builders for virtual USB devices.
+
+import Library.Core.Bytes.{ByteWriter, Bytes};
+import Library.Hardware.USB;
+
+/// Standard USB 2.0 `bRequest` codes handled by `USBVirtualDevice`.
+public enum USBRequest : u8 {
+	GetStatus = 0,
+	ClearFeature = 1,
+	GetDescriptor = 6,
+	GetConfiguration = 8,
+	SetConfiguration = 9,
+	GetInterface = 10,
+	SetInterface = 11,
+}
+
+/// Scope bits `(bmRequestType >> 5) & 3` of a `USBSetup` packet.
+public enum USBRequestScope : u8 { Standard = 0, Class = 1, Vendor = 2 }
+
+/// Recipient bits `bmRequestType & 0x1F` of a `USBSetup` packet.
+public enum USBRecipient : u8 { Device = 0, Interface = 1, Endpoint = 2 }
+
+/// The 8-byte USB control transfer setup packet (`bmRequestType`, `bRequest`, `wValue`, `wIndex`, `wLength`).
+public struct USBSetup {
+	public const u8 requestType;
+	public const u8 request;
+	public const u16 value;
+	public const u16 index;
+	public const u16 length;
+
+	public USBSetup(u8 requestType, u8 request, u16 value, u16 index, u16 length) {
+		self.requestType = requestType;
+		self.request = request;
+		self.value = value;
+		self.index = index;
+		self.length = length;
+	}
+
+	/// Decodes an 8-byte wire setup packet starting at `offset`.
+	public static USBSetup decode(const MemoryRange<u8> bytes, i64 offset = 0) {
+		if (offset < 0 || offset + 8 > bytes.length) {
+			throw FormatError("USB setup packet requires 8 bytes");
+		}
+		return USBSetup(
+			bytes[offset],
+			bytes[offset + 1],
+			Bytes.readU16LE(bytes, offset + 2),
+			Bytes.readU16LE(bytes, offset + 4),
+			Bytes.readU16LE(bytes, offset + 6),
+		);
+	}
+
+	/// Encodes this setup packet into `out` starting at `offset` (requires 8 bytes).
+	public void encode(MemoryRange<u8> out, i64 offset = 0) {
+		if (offset < 0 || offset + 8 > out.length) {
+			throw InvalidArgumentError("USBSetup.encode requires 8 bytes of space");
+		}
+		out[offset] = self.requestType;
+		out[offset + 1] = self.request;
+		Bytes.writeU16LE(out, offset + 2, self.value);
+		Bytes.writeU16LE(out, offset + 4, self.index);
+		Bytes.writeU16LE(out, offset + 6, self.length);
+	}
+
+	/// Returns this setup packet as an 8-byte range.
+	public MemoryRange<u8> toBytes() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
+		self.encode(out, 0);
+		return out;
+	}
+
+	/// Whether the data stage travels from device to host (bit 7 of `requestType`).
+	@inline @realtime public bool deviceToHost { get => (self.requestType & 0x80) != 0; }
+
+	/// Request scope (`Standard`, `Class`, or `Vendor`), or `null` if reserved (3).
+	@inline @realtime public USBRequestScope? scope { get => USBRequestScope.of((self.requestType >> 5) & 3); }
+
+	/// Request recipient (`Device`, `Interface`, or `Endpoint`), or `null` if reserved.
+	@inline @realtime public USBRecipient? recipient { get => USBRecipient.of(self.requestType & 0x1F); }
+}
+
+/// One endpoint in a virtual USB interface descriptor (7 bytes on the wire).
+public struct USBEndpoint {
+	public const u8 address;
+	public const USBTransferType kind;
+	public const u16 maxPacket;
+	public const u8 interval;
+
+	public USBEndpoint(u8 address, USBTransferType kind, u16 maxPacket, u8 interval) {
+		self.address = address;
+		self.kind = kind;
+		self.maxPacket = maxPacket;
+		self.interval = interval;
+	}
+
+	/// Whether this endpoint sends data from device to host (`(address & 0x80) != 0`).
+	@inline @realtime public bool isIn { get => (self.address & 0x80) != 0; }
+
+	/// Endpoint number (`0..15`) without the direction bit.
+	@inline @realtime public u8 number { get => self.address & 0x0F; }
+
+	/// Walks a rendered configuration descriptor and lists all endpoint descriptors in order.
+	public static Vector<USBEndpoint> listed(const MemoryRange<u8> configuration) {
+		Vector<USBEndpoint> found = [];
+		i64 index = 0;
+		while (index + 1 < configuration.length) {
+			i64 length = i64(configuration[index]);
+			if (length < 2 || index + length > configuration.length) {
+				break;
+			}
+			if (configuration[index + 1] == u8(USBDescriptorType.Endpoint) && length >= 7) {
+				USBTransferType tt = USBTransferType.of(configuration[index + 3] & 3) || USBTransferType.Interrupt;
+				found.push(USBEndpoint(configuration[index + 2], tt, Bytes.readU16LE(configuration, index + 4), configuration[index + 6]));
+			}
+			index += length;
+		}
+		return found;
+	}
+}
+
+/// One interface of a virtual USB configuration, with optional class descriptor (e.g. HID) and endpoints.
+public class USBInterface {
+	public u8 number;
+	public u8 deviceClass;
+	public u8 subclass;
+	public u8 protocol;
+	public Vector<USBEndpoint> endpoints = [];
+	public MemoryRange<u8> classDescriptor = MemoryRange.allocate<u8>(0);
+
+	public USBInterface(u8 number, u8 deviceClass, u8 subclass, u8 protocol) {
+		self.number = number;
+		self.deviceClass = deviceClass;
+		self.subclass = subclass;
+		self.protocol = protocol;
+	}
+
+	/// Appends an endpoint descriptor to this interface.
+	public USBInterface endpoint(USBEndpoint ep) {
+		self.endpoints.push(ep);
+		return self;
+	}
+
+	/// Sets the 9-byte HID 1.11 class descriptor advertising one report descriptor of `reportLength` bytes.
+	public USBInterface hid(i64 reportLength) {
+		ByteWriter out = ByteWriter(9);
+		out.writeU8(9);
+		out.writeU8(u8(USBDescriptorType.HID));
+		out.writeU16LE(0x0111);
+		out.writeU8(0);
+		out.writeU8(1);
+		out.writeU8(u8(USBDescriptorType.HIDReport));
+		out.writeU16LE(u16(reportLength & 0xFFFF));
+		self.classDescriptor = out.toMemoryRange();
+		return self;
+	}
+}
+
+/// Describes a single-configuration virtual USB 2.0 device and renders its device, configuration, and string descriptors.
+public class USBDeviceDescription {
+	public u16 vendor;
+	public u16 product;
+	public u16 version;
+	public u8 deviceClass = 0;
+	public u8 subclass = 0;
+	public u8 protocol = 0;
+	public u8 maxPacket = 64;
+	public USBSpeed speed = USBSpeed.Full;
+	public u16 milliamps = 500;
+	public string manufacturer = "";
+	public string name = "";
+	public string serial = "";
+	public Vector<USBInterface> interfaces = [];
+
+	public USBDeviceDescription(u16 vendor, u16 product, u16 version) {
+		self.vendor = vendor;
+		self.product = product;
+		self.version = version;
+	}
+
+	/// Sets manufacturer (string 1), product (string 2), and serial (string 3) descriptors.
+	public USBDeviceDescription named(string manufacturer, string name, string serial) {
+		self.manufacturer = manufacturer;
+		self.name = name;
+		self.serial = serial;
+		return self;
+	}
+
+	/// Adds an interface to this device's single configuration.
+	public USBDeviceDescription add(USBInterface entry) {
+		self.interfaces.push(entry);
+		return self;
+	}
+
+	/// Renders the 18-byte USB 2.0 device descriptor.
+	public MemoryRange<u8> deviceDescriptor() {
+		ByteWriter out = ByteWriter(18);
+		out.writeU8(18);
+		out.writeU8(u8(USBDescriptorType.Device));
+		out.writeU16LE(0x0200);
+		out.writeU8(self.deviceClass);
+		out.writeU8(self.subclass);
+		out.writeU8(self.protocol);
+		out.writeU8(self.maxPacket);
+		out.writeU16LE(self.vendor);
+		out.writeU16LE(self.product);
+		out.writeU16LE(self.version);
+		out.writeU8(self.manufacturer.isEmpty ? u8(0) : u8(1));
+		out.writeU8(self.name.isEmpty ? u8(0) : u8(2));
+		out.writeU8(self.serial.isEmpty ? u8(0) : u8(3));
+		out.writeU8(1);
+		return out.toMemoryRange();
+	}
+
+	/// Renders the configuration descriptor together with all interface, class, and endpoint descriptors.
+	public MemoryRange<u8> configurationDescriptor() {
+		ByteWriter body = ByteWriter(64);
+		for entry in self.interfaces {
+			body.writeU8(9);
+			body.writeU8(u8(USBDescriptorType.Interface));
+			body.writeU8(entry.number);
+			body.writeU8(0);
+			body.writeU8(u8(entry.endpoints.length));
+			body.writeU8(entry.deviceClass);
+			body.writeU8(entry.subclass);
+			body.writeU8(entry.protocol);
+			body.writeU8(0);
+			body.writeBytes(entry.classDescriptor);
+			for ep in entry.endpoints {
+				body.writeU8(7);
+				body.writeU8(u8(USBDescriptorType.Endpoint));
+				body.writeU8(ep.address);
+				body.writeU8(u8(ep.kind));
+				body.writeU16LE(ep.maxPacket);
+				body.writeU8(ep.interval);
+			}
+		}
+		MemoryRange<u8> bodyBytes = body.toMemoryRange();
+		ByteWriter out = ByteWriter(9 + bodyBytes.length);
+		out.writeU8(9);
+		out.writeU8(u8(USBDescriptorType.Configuration));
+		out.writeU16LE(u16(9 + bodyBytes.length));
+		out.writeU8(u8(self.interfaces.length));
+		out.writeU8(1);
+		out.writeU8(0);
+		out.writeU8(0x80);
+		out.writeU8(u8(self.milliamps / 2));
+		out.writeBytes(bodyBytes);
+		return out.toMemoryRange();
+	}
+
+	/// Renders string descriptor `index` (0 = US English language table, 1 = manufacturer, 2 = product, 3 = serial), or empty.
+	public MemoryRange<u8> stringDescriptor(i64 index) {
+		if (index == 0) {
+			ByteWriter lang = ByteWriter(4);
+			lang.writeU8(4);
+			lang.writeU8(u8(USBDescriptorType.String));
+			lang.writeU16LE(0x0409);
+			return lang.toMemoryRange();
+		}
+		string text = index == 1 ? self.manufacturer : (index == 2 ? self.name : (index == 3 ? self.serial : ""));
+		if (text.isEmpty || text.length > 126) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		ByteWriter out = ByteWriter(2 + 2 * text.length);
+		out.writeU8(u8(2 + 2 * text.length));
+		out.writeU8(u8(USBDescriptorType.String));
+		for (i64 i = 0; i < text.length; i += 1) {
+			out.writeU8(text.byteAt(i) & 0x7F);
+			out.writeU8(0);
+		}
+		return out.toMemoryRange();
+	}
+}

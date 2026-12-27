@@ -1,0 +1,193 @@
+//! USB device controller gadget (`USBGadget`) presenting a `USBVirtualDevice` over Linux configfs and FunctionFS.
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Hardware.Backends.USBGadgetBackend;
+import Library.Hardware.USBDescriptors;
+import Library.Hardware.USBVirtualDevice;
+
+/// Presents a `USBVirtualDevice` on a Linux USB device controller (UDC) via configfs and FunctionFS.
+public class USBGadget {
+	private USBVirtualDevice device;
+	private PlatformUSBGadget port;
+	private bool enabled = false;
+	private bool opened = false;
+
+	USBGadget(USBVirtualDevice device, PlatformUSBGadget port) {
+		self.device = device;
+		self.port = port;
+	}
+
+	~USBGadget() {
+		self.teardown();
+	}
+
+	/// Whether this platform supports publishing USB gadgets.
+	@inline @realtime public static bool supported() {
+		return PlatformUSBGadget.supported();
+	}
+
+	/// Sorted names of currently available USB device controllers (from `/sys/class/udc` on Linux).
+	public static Vector<string> controllers() {
+		return PlatformUSBGadget.controllers();
+	}
+
+	/// Validates a single configfs gadget directory name.
+	public static bool validName(string name) {
+		if (name.isEmpty || name == "." || name.contains("/") || name.contains("..")) {
+			return false;
+		}
+		for (i64 i = 0; i < name.length; i += 1) {
+			u8 code = name.byteAt(i);
+			if (code < 32 || code == 127) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Tears down a gadget named `name` left behind by an earlier process.
+	public static void remove(string name) {
+		if (!USBGadget.validName(name)) {
+			throw InvalidArgumentError(f"Invalid USB gadget name '{name}'");
+		}
+		PlatformUSBGadget.remove(name);
+	}
+
+	/// Builds, mounts, and binds a USB gadget presenting `device` on `controller` (or the first available UDC when empty).
+	public static USBGadget open(USBVirtualDevice device, string name, string controller = "") {
+		if (!USBGadget.validName(name)) {
+			throw InvalidArgumentError(f"Invalid USB gadget name '{name}'");
+		}
+		string chosen = controller;
+		if (chosen.isEmpty) {
+			Vector<string> found = PlatformUSBGadget.controllers();
+			if (found.isEmpty) {
+				throw StateError("This machine has no USB device controller (is the port in device mode?)");
+			}
+			chosen = found[0];
+		}
+		PlatformUSBGadget port = PlatformUSBGadget(name);
+		try {
+			port.build(device.describe());
+			port.bind(chosen);
+		} catch (IError e) {
+			port.close();
+			throw e;
+		}
+		USBGadget gadget = USBGadget(device, port);
+		gadget.opened = true;
+		return gadget;
+	}
+
+	/// Whether the gadget is open and bound.
+	@inline @realtime public bool isOpen { get => self.opened; }
+
+	/// Whether a USB host has currently enabled this gadget's configuration.
+	@inline @realtime public bool connected { get => self.enabled; }
+
+	/// OS file descriptors to watch for readability before calling `step()` (`[ep0, notifier]` on Linux).
+	public Vector<i32> waitHandles() {
+		return self.opened ? self.port.waitHandles() : [];
+	}
+
+	/// Waits up to `timeoutMs` milliseconds for either a control event or an endpoint transfer completion.
+	public bool wait(i32 timeoutMs) {
+		return self.opened && self.port.wait(timeoutMs);
+	}
+
+	private void handleControlRequest(const MemoryRange<u8> setupBytes) {
+		USBSetup setup = USBSetup.decode(setupBytes);
+		ByteWriter data = ByteWriter(setup.deviceToHost ? i64(setup.length) : 0);
+		if (setup.deviceToHost) {
+			i64 length = self.device.control(setup, MemoryRange.allocate<u8>(0), data);
+			if (length < 0) {
+				self.port.stall(true);
+			} else {
+				self.port.reply(data.toMemoryRange(), length);
+			}
+			return;
+		}
+		if (setup.length > 0) {
+			if (self.port.accept(data, i64(setup.length))) {
+				self.device.control(setup, data.toMemoryRange(), ByteWriter(0));
+			}
+			return;
+		}
+		if (self.device.control(setup, MemoryRange.allocate<u8>(0), ByteWriter(0)) < 0) {
+			self.port.stall(false);
+		} else {
+			self.port.accept(data, 0);
+		}
+	}
+
+	private void drainSignals() {
+		MemoryRange<u8> setup = MemoryRange.allocate<u8>(8);
+		while (true) {
+			i32 sig = self.port.signal(setup);
+			if (sig == USB_GADGET_SIGNAL_QUIET) {
+				return;
+			}
+			if (sig == USB_GADGET_SIGNAL_SETUP) {
+				self.handleControlRequest(setup);
+			} else if (sig == USB_GADGET_SIGNAL_ENABLED) {
+				self.enabled = true;
+				self.device.control(USBSetup(0, u8(USBRequest.SetConfiguration), 1, 0, 0), MemoryRange.allocate<u8>(0), ByteWriter(0));
+			} else if (sig == USB_GADGET_SIGNAL_DISABLED || sig == USB_GADGET_SIGNAL_UNBOUND) {
+				self.enabled = false;
+				self.device.reset();
+			}
+		}
+	}
+
+	/// Drives pending control events, delivers received OUT packets, and submits ready IN/OUT endpoint transfers without blocking.
+	public void step() {
+		if (!self.opened) {
+			return;
+		}
+		self.drainSignals();
+		while (true) {
+			ByteWriter arrived = ByteWriter(64);
+			i64 index = self.port.finished(arrived);
+			if (index < 0) {
+				break;
+			}
+			MemoryRange<u8> bytes = arrived.toMemoryRange();
+			if (!bytes.isEmpty) {
+				self.device.consume(self.port.address(index), bytes);
+			}
+		}
+		if (!self.enabled) {
+			return;
+		}
+		i64 count = self.port.pipeCount();
+		for (i64 i = 0; i < count; i += 1) {
+			if (self.port.busy(i)) {
+				continue;
+			}
+			u8 addr = self.port.address(i);
+			if ((addr & 0x80) == 0) {
+				self.port.start(i, MemoryRange.allocate<u8>(0));
+			} else {
+				ByteWriter packet = ByteWriter(64);
+				if (self.device.produce(addr, packet)) {
+					self.port.start(i, packet.toMemoryRange());
+				}
+			}
+		}
+	}
+
+	@noThrow private void teardown() {
+		if (!self.opened) {
+			return;
+		}
+		self.opened = false;
+		self.enabled = false;
+		self.device.reset();
+		self.port.close();
+	}
+
+	/// Unbinds the UDC, stops endpoint workers, unmounts FunctionFS, and removes the configfs gadget.
+	@closes @noThrow public void close() {
+		self.teardown();
+	}
+}

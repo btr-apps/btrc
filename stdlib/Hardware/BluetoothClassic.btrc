@@ -1,0 +1,400 @@
+//! Classic Bluetooth device addresses, pairing policies, HIDP (Bluetooth HID protocol), and BlueZ SDP XML records.
+
+import Library.Core.Bytes.{ASCII, ByteWriter, Hash, Hex};
+import Library.Core.Concurrency.Atomic;
+import Library.Core.Time.Clock;
+import Library.Hardware.HID;
+import Library.Hardware.HIDDevice;
+
+/// Immutable 6-byte Classic Bluetooth device address (`AA:BB:CC:DD:EE:FF`) with kernel wire-order conversion.
+public struct BluetoothAddress implements IFormattable, IHashable {
+	private u64 packed;
+
+	BluetoothAddress(u64 packed) {
+		self.packed = packed & 0x0000FFFFFFFFFFFF;
+	}
+
+	/// Creates a `BluetoothAddress` from 6 bytes in display order (most significant octet first).
+	public static BluetoothAddress fromBytes(const MemoryRange<u8> octets) {
+		if (octets.length != 6) {
+			throw InvalidArgumentError("A Bluetooth address is six bytes");
+		}
+		u64 bits = 0;
+		for (i64 i = 0; i < 6; i += 1) {
+			bits = (bits << 8) | u64(octets[i]);
+		}
+		return BluetoothAddress(bits);
+	}
+
+	/// Parses `"AA:BB:CC:DD:EE:FF"` (either case), or returns `null` if invalid.
+	public static BluetoothAddress? parse(string text) {
+		if (text.length != 17) {
+			return null;
+		}
+		u64 bits = 0;
+		for (i64 i = 0; i < 6; i += 1) {
+			i64 off = i * 3;
+			if (i > 0 && text.byteAt(off - 1) != ':') {
+				return null;
+			}
+			i32 hi = ASCII.hexNibble(text.byteAt(off));
+			i32 lo = ASCII.hexNibble(text.byteAt(off + 1));
+			if (hi < 0 || lo < 0) {
+				return null;
+			}
+			bits = (bits << 8) | u64((hi << 4) | lo);
+		}
+		return BluetoothAddress(bits);
+	}
+
+	/// The wildcard all-zero address (`00:00:00:00:00:00`) standing for any local adapter.
+	@inline @realtime public static BluetoothAddress any() {
+		return BluetoothAddress(0);
+	}
+
+	/// Decodes 6 bytes in kernel `bdaddr_t` wire order (least significant octet first).
+	public static BluetoothAddress fromWire(const MemoryRange<u8> wire, i64 offset = 0) {
+		if (offset < 0 || offset + 6 > wire.length) {
+			throw InvalidArgumentError("Bluetooth wire address requires 6 bytes");
+		}
+		u64 bits = 0;
+		for (i64 i = 5; i >= 0; i -= 1) {
+			bits = (bits << 8) | u64(wire[offset + i]);
+		}
+		return BluetoothAddress(bits);
+	}
+
+	/// Returns the 6 bytes in kernel `bdaddr_t` wire order (reversed from display order).
+	public MemoryRange<u8> toWire() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(6);
+		for (i64 i = 0; i < 6; i += 1) {
+			out[i] = self.byteAt(5 - i);
+		}
+		return out;
+	}
+
+	/// Returns the octet at display index `0..5`.
+	@inline public u8 byteAt(i64 index) {
+		if (index < 0 || index >= 6) {
+			throw IndexError(index, 6);
+		}
+		return u8((self.packed >> u64((5 - index) * 8)) & 0xFF);
+	}
+
+	/// Returns the 6 octets in display order.
+	public MemoryRange<u8> bytes() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(6);
+		for (i64 i = 0; i < 6; i += 1) {
+			out[i] = self.byteAt(i);
+		}
+		return out;
+	}
+
+	/// Whether this is `00:00:00:00:00:00`.
+	@inline @realtime public bool isAny { get => self.packed == 0; }
+
+	/// Formats as uppercase `"AA:BB:CC:DD:EE:FF"`.
+	public string toString() {
+		StringBuilder sb = StringBuilder(17);
+		for (i64 i = 0; i < 6; i += 1) {
+			if (i > 0) {
+				sb.appendByte(':');
+			}
+			u8 b = self.byteAt(i);
+			sb.appendByte(Hex.encodeNibbleUpper(b >> 4));
+			sb.appendByte(Hex.encodeNibbleUpper(b & 0x0F));
+		}
+		return sb.toString();
+	}
+
+	@inline @realtime public bool operator ==(BluetoothAddress other) {
+		return self.packed == other.packed;
+	}
+
+	@inline @realtime public u64 hashCode() {
+		return Hash.mix(self.packed);
+	}
+}
+
+/// Admission policy deciding which Bluetooth peers may pair or open HID channels.
+public interface IBluetoothPairing {
+	@send bool accept(BluetoothAddress peer);
+}
+
+/// Time-limited pairing window using the monotonic clock ("press button to pair for N seconds").
+public class BluetoothPairingWindow implements IBluetoothPairing {
+	private Atomic<i64> deadlineMs = Atomic<i64>(0);
+	private Atomic<bool> opened = Atomic<bool>(false);
+
+	public BluetoothPairingWindow() {}
+
+	/// Opens the pairing window for `seconds` seconds from now.
+	@send public void open(i64 seconds) {
+		i64 dur = seconds > 0 ? seconds : 0;
+		self.deadlineMs.set(Clock.monotonicMillis() + dur * 1000);
+		self.opened.set(true);
+	}
+
+	/// Closes the pairing window immediately.
+	@send public void close() {
+		self.opened.set(false);
+	}
+
+	/// Whether the pairing window is currently open.
+	@send public bool isOpen { get => self.opened.get() && Clock.monotonicMillis() < self.deadlineMs.get(); }
+
+	@send public bool accept(BluetoothAddress _peer) {
+		return self.isOpen;
+	}
+}
+
+/// Classic Bluetooth HID L2CAP PSMs.
+public const u16 BLUETOOTH_HID_CONTROL_PSM = 0x11;
+public const u16 BLUETOOTH_HID_INTERRUPT_PSM = 0x13;
+
+/// HIDP message kinds (high 4 bits of the header byte).
+public enum HIDPMessage : u8 {
+	Handshake = 0x0,
+	Control = 0x1,
+	GetReport = 0x4,
+	SetReport = 0x5,
+	GetProtocol = 0x6,
+	SetProtocol = 0x7,
+	GetIdle = 0x8,
+	SetIdle = 0x9,
+	Data = 0xA,
+}
+
+/// HIDP HANDSHAKE result codes (low 4 bits).
+public enum HIDPResult : u8 {
+	Successful = 0x0,
+	NotReady = 0x1,
+	InvalidReportId = 0x2,
+	UnsupportedRequest = 0x3,
+	InvalidParameter = 0x4,
+}
+
+/// HIDP CONTROL sub-commands (low 4 bits).
+public enum HIDPControl : u8 { Suspend = 0x3, ExitSuspend = 0x4, VirtualCableUnplug = 0x5 }
+
+/// Device-side Bluetooth HIDP protocol state machine wrapping an `IHIDDevice`.
+public class HIDPDevice {
+	private IHIDDevice device;
+	private bool numbered;
+	private bool removed = false;
+	private bool asleep = false;
+	private u8 protocol = 1;
+	private u8 idle = 0;
+
+	public HIDPDevice(IHIDDevice device) {
+		self.device = device;
+		self.numbered = HIDReportDescriptor.numbered(device.reportDescriptor());
+	}
+
+	/// Builds a 1-byte HIDP HANDSHAKE reply.
+	public static MemoryRange<u8> handshake(HIDPResult result) {
+		MemoryRange<u8> reply = MemoryRange.allocate<u8>(1);
+		reply[0] = (u8(HIDPMessage.Handshake) << 4) | (u8(result) & 0x0F);
+		return reply;
+	}
+
+	/// Builds the 1-byte CONTROL VIRTUAL_CABLE_UNPLUG notification (`0x15`).
+	public static MemoryRange<u8> unplug() {
+		MemoryRange<u8> msg = MemoryRange.allocate<u8>(1);
+		msg[0] = (u8(HIDPMessage.Control) << 4) | u8(HIDPControl.VirtualCableUnplug);
+		return msg;
+	}
+
+	/// Whether the host sent `VIRTUAL_CABLE_UNPLUG`.
+	@inline @realtime public bool unplugged { get => self.removed; }
+
+	/// Whether the host placed the device in suspend mode.
+	@inline @realtime public bool suspended { get => self.asleep; }
+
+	private MemoryRange<u8> handleGetReport(const MemoryRange<u8> message) {
+		u8 header = message[0];
+		HIDReportKind? kind = HIDReportKind.of(header & 3);
+		u8 id = 0;
+		i64 next = 1;
+		if (self.numbered) {
+			if (message.length < 2) {
+				return HIDPDevice.handshake(HIDPResult.InvalidParameter);
+			}
+			id = message[1];
+			next = 2;
+		}
+		ByteWriter report = ByteWriter(64);
+		if (kind == null || !self.device.getReport(kind, id, report)) {
+			return HIDPDevice.handshake(HIDPResult.InvalidReportId);
+		}
+		MemoryRange<u8> bytes = report.toMemoryRange();
+		i64 length = bytes.length;
+		if ((header & 8) != 0 && message.length >= next + 2) {
+			i64 limit = i64(bytes.length);
+			i64 reqLimit = i64(message[next]) | (i64(message[next + 1]) << 8);
+			if (reqLimit < limit) {
+				length = reqLimit;
+			}
+		}
+		ByteWriter reply = ByteWriter(1 + length);
+		reply.writeU8((u8(HIDPMessage.Data) << 4) | u8(kind));
+		if (length > 0) {
+			reply.writeBytes(bytes.subrange(0, length));
+		}
+		return reply.toMemoryRange();
+	}
+
+	/// Processes one message from the HIDP control channel (PSM 0x11) and returns the reply bytes (empty if none).
+	public MemoryRange<u8> control(const MemoryRange<u8> message) {
+		if (message.isEmpty) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		u8 header = message[0];
+		u8 kind = header >> 4;
+		u8 param = header & 0x0F;
+		if (kind == u8(HIDPMessage.Control)) {
+			if (param == u8(HIDPControl.VirtualCableUnplug)) {
+				self.removed = true;
+			} else if (param == u8(HIDPControl.Suspend)) {
+				self.asleep = true;
+			} else if (param == u8(HIDPControl.ExitSuspend)) {
+				self.asleep = false;
+			}
+			return MemoryRange.allocate<u8>(0);
+		}
+		if (kind == u8(HIDPMessage.GetReport)) {
+			return self.handleGetReport(message);
+		}
+		if (kind == u8(HIDPMessage.SetReport)) {
+			const MemoryRange<u8> report = message.sliceFrom(1);
+			HIDReportKind? rKind = HIDReportKind.of(param & 3);
+			if (rKind == null || (rKind != HIDReportKind.Output && rKind != HIDReportKind.Feature)) {
+				return HIDPDevice.handshake(HIDPResult.InvalidParameter);
+			}
+			bool accepted = self.device.setReport(rKind, HIDReportDescriptor.idOf(report, self.numbered), report);
+			return HIDPDevice.handshake(accepted ? HIDPResult.Successful : HIDPResult.InvalidReportId);
+		}
+		if (kind == u8(HIDPMessage.GetProtocol) || kind == u8(HIDPMessage.GetIdle)) {
+			MemoryRange<u8> reply = MemoryRange.allocate<u8>(2);
+			reply[0] = u8(HIDPMessage.Data) << 4;
+			reply[1] = kind == u8(HIDPMessage.GetProtocol) ? self.protocol : self.idle;
+			return reply;
+		}
+		if (kind == u8(HIDPMessage.SetProtocol)) {
+			self.protocol = param & 1;
+			return HIDPDevice.handshake(HIDPResult.Successful);
+		}
+		if (kind == u8(HIDPMessage.SetIdle)) {
+			self.idle = message.length > 1 ? message[1] : u8(0);
+			return HIDPDevice.handshake(HIDPResult.Successful);
+		}
+		if (kind == u8(HIDPMessage.Handshake)) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		return HIDPDevice.handshake(HIDPResult.UnsupportedRequest);
+	}
+
+	/// Handles an incoming message from the HIDP interrupt channel (PSM 0x13).
+	public void interrupt(const MemoryRange<u8> message) {
+		if (message.length < 2 || message[0] != ((u8(HIDPMessage.Data) << 4) | u8(HIDReportKind.Output))) {
+			return;
+		}
+		const MemoryRange<u8> report = message.sliceFrom(1);
+		self.device.setReport(HIDReportKind.Output, HIDReportDescriptor.idOf(report, self.numbered), report);
+	}
+
+	/// Appends the next due input report framed with leading `0xA1` byte into `message`, or returns `false`.
+	public bool nextInput(ByteWriter message) {
+		ByteWriter report = ByteWriter(64);
+		if (!self.device.nextInput(report)) {
+			return false;
+		}
+		message.writeU8((u8(HIDPMessage.Data) << 4) | u8(HIDReportKind.Input));
+		message.writeBytes(report.toMemoryRange());
+		return true;
+	}
+}
+
+/// Builds the BlueZ SDP XML service record and `DeviceID` string for a Classic Bluetooth HID peripheral.
+public class BluetoothHIDRecord {
+	public string name;
+	public string description = "";
+	public string provider = "";
+	public u8 subclass = 0x08;
+	public u16 vendor = 0;
+	public u16 product = 0;
+	public u16 version = 0;
+	public MemoryRange<u8> descriptor;
+
+	public BluetoothHIDRecord(string name, const MemoryRange<u8> descriptor) {
+		if (descriptor.isEmpty) {
+			throw InvalidArgumentError("A HID service record needs a report descriptor");
+		}
+		self.name = name;
+		self.descriptor = descriptor.clone();
+	}
+
+	/// Sets the USB-style vendor, product, and release identifiers for BlueZ `DeviceID`.
+	public BluetoothHIDRecord identified(u16 vendor, u16 product, u16 version) {
+		self.vendor = vendor;
+		self.product = product;
+		self.version = version;
+		return self;
+	}
+
+	/// Sets the service description and provider name.
+	public BluetoothHIDRecord described(string description, string provider) {
+		self.description = description;
+		self.provider = provider;
+		return self;
+	}
+
+	private static string hexFixed(u32 value, i64 digits) {
+		StringBuilder sb = StringBuilder(digits);
+		for (i64 i = digits - 1; i >= 0; i -= 1) {
+			sb.appendByte(Hex.encodeNibbleLower(u8((value >> u32(i * 4)) & 0x0F)));
+		}
+		return sb.toString();
+	}
+
+	private static string escapeXML(string text) {
+		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+	}
+
+	/// Returns BlueZ's `DeviceID` format (`usb:VVVV:PPPP:RRRR`).
+	public string deviceID() {
+		string v = BluetoothHIDRecord.hexFixed(u32(self.vendor), 4).toUpperASCII();
+		string p = BluetoothHIDRecord.hexFixed(u32(self.product), 4).toUpperASCII();
+		string r = BluetoothHIDRecord.hexFixed(u32(self.version), 4).toUpperASCII();
+		return f"usb:{v}:{p}:{r}";
+	}
+
+	/// Renders the complete BlueZ SDP XML record for HID profile UUID `00001124-0000-1000-8000-00805f9b34fb`.
+	public string xml() {
+		string reportHex = Hex.encode(self.descriptor);
+		StringBuilder sb = StringBuilder(1400 + reportHex.length);
+		sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<record>\n");
+		sb.append("  <attribute id=\"0x0001\"><sequence><uuid value=\"0x1124\" /></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x0004\"><sequence><sequence><uuid value=\"0x0100\" /><uint16 value=\"0x0011\" /></sequence><sequence><uuid value=\"0x0011\" /></sequence></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x0005\"><sequence><uuid value=\"0x1002\" /></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x0006\"><sequence><uint16 value=\"0x656e\" /><uint16 value=\"0x006a\" /><uint16 value=\"0x0100\" /></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x0009\"><sequence><sequence><uuid value=\"0x1124\" /><uint16 value=\"0x0101\" /></sequence></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x000d\"><sequence><sequence><sequence><uuid value=\"0x0100\" /><uint16 value=\"0x0013\" /></sequence><sequence><uuid value=\"0x0011\" /></sequence></sequence></sequence></attribute>\n");
+		sb.append(f"  <attribute id=\"0x0100\"><text value=\"{BluetoothHIDRecord.escapeXML(self.name)}\" /></attribute>\n");
+		sb.append(f"  <attribute id=\"0x0101\"><text value=\"{BluetoothHIDRecord.escapeXML(self.description)}\" /></attribute>\n");
+		sb.append(f"  <attribute id=\"0x0102\"><text value=\"{BluetoothHIDRecord.escapeXML(self.provider)}\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x0201\"><uint16 value=\"0x0111\" /></attribute>\n");
+		sb.append(f"  <attribute id=\"0x0202\"><uint8 value=\"0x{BluetoothHIDRecord.hexFixed(u32(self.subclass), 2)}\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x0203\"><uint8 value=\"0x00\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x0204\"><boolean value=\"true\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x0205\"><boolean value=\"true\" /></attribute>\n");
+		sb.append(f"  <attribute id=\"0x0206\"><sequence><sequence><uint8 value=\"0x22\" /><text encoding=\"hex\" value=\"{reportHex}\" /></sequence></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x0207\"><sequence><sequence><uint16 value=\"0x0409\" /><uint16 value=\"0x0100\" /></sequence></sequence></attribute>\n");
+		sb.append("  <attribute id=\"0x020b\"><uint16 value=\"0x0100\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x020c\"><uint16 value=\"0x0c80\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x020d\"><boolean value=\"false\" /></attribute>\n");
+		sb.append("  <attribute id=\"0x020e\"><boolean value=\"false\" /></attribute>\n");
+		sb.append("</record>\n");
+		return sb.toString();
+	}
+}

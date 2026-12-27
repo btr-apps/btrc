@@ -5,8 +5,10 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Ed25519;
 import Library.Crypto.Errors;
 import Library.Crypto.KeyPair;
+import Library.Crypto.OpenSSH;
 import Library.Crypto.SHA256;
 import Library.Crypto.SystemRandom;
+import Library.System.File;
 
 /// Immutable 32-byte Ed25519 public verification key.
 public struct Ed25519PublicKey implements IHashable {
@@ -28,6 +30,19 @@ public struct Ed25519PublicKey implements IHashable {
 		return Ed25519PublicKey(Hex.decode(hex));
 	}
 
+	/// Parses an Ed25519 public key from an OpenSSH `authorized_keys` or `known_hosts` line, or returns `null`.
+	public static Ed25519PublicKey? fromOpenSSH(string line) {
+		MemoryRange<u8>? raw = OpenSSH.parsePublicKeyBytes(line);
+		if (raw == null) {
+			return null;
+		}
+		try {
+			return Ed25519PublicKey(raw);
+		} catch (IError ignored) {
+			return null;
+		}
+	}
+
 	/// Returns a defensive copy of the 32 raw public key bytes.
 	public MemoryRange<u8> bytes() {
 		return self.raw.clone();
@@ -38,9 +53,19 @@ public struct Ed25519PublicKey implements IHashable {
 		return Hex.encode(self.raw);
 	}
 
-	/// Returns the SHA-256 hex fingerprint of this public key.
+	/// Formats this public key as an OpenSSH `authorized_keys` line (`ssh-ed25519 <base64>[ <comment>]`).
+	public string toOpenSSH(string comment = "") {
+		return OpenSSH.encodePublicKeyBytes(self.raw, comment);
+	}
+
+	/// Returns the SHA-256 hex fingerprint of the raw 32-byte public key.
 	public string fingerprint() {
 		return SHA256.hashHex(self.raw);
+	}
+
+	/// Returns the `ssh-keygen -l` fingerprint (`SHA256:<unpadded-base64>` of the SSH key blob).
+	public string sshFingerprint() {
+		return OpenSSH.fingerprintBytes(self.raw);
 	}
 
 	/// Verifies a 64-byte Ed25519 `signature` over `message`.
@@ -100,6 +125,58 @@ public class Ed25519SigningKey {
 		}
 	}
 
+	/// Parses an unencrypted OpenSSH private key (`-----BEGIN OPENSSH PRIVATE KEY-----`) for Ed25519, or returns `null`.
+	public static Ed25519SigningKey? fromOpenSSH(string text) {
+		OpenSSHPrivateParts? parts = OpenSSH.parsePrivateKeyParts(text);
+		if (parts == null) {
+			return null;
+		}
+		MemoryRange<u8> seed = parts.seed.clone();
+		try {
+			Ed25519SigningKey key = Ed25519SigningKey.fromSeed(seed);
+			if (key.publicKey().bytes() != parts.publicKey) {
+				return null;
+			}
+			return key;
+		} catch (IError ignored) {
+			return null;
+		} finally {
+			seed.wipe();
+		}
+	}
+
+	/// Loads an unencrypted OpenSSH Ed25519 private key from `path`, or generates and atomically writes one (`0o600`) when `create` is true.
+	public static Ed25519SigningKey loadOpenSSH(string path, bool create = false, string comment = "") {
+		if (File.exists(path)) {
+			Ed25519SigningKey? key = Ed25519SigningKey.fromOpenSSH(File.readText(path));
+			if (key == null) {
+				throw FormatError(f"{path} is not an unencrypted Ed25519 OpenSSH key");
+			}
+			return key;
+		}
+		if (!create) {
+			throw PlatformError("Ed25519SigningKey.loadOpenSSH", path = path, kind = ErrorKind.NotFound, detail = f"No identity key at {path}");
+		}
+		Ed25519SigningKey fresh = Ed25519SigningKey.generate();
+		File.atomicWrite(path, fresh.toOpenSSH(comment).toBytes(), mode = 0o600);
+		return fresh;
+	}
+
+	/// Returns a defensive copy of the 32-byte secret seed; callers should wipe it when finished.
+	public MemoryRange<u8> seed() {
+		return self.secretKey.subrange(0, 32).clone();
+	}
+
+	/// Serializes this signing key as an unencrypted OpenSSH private key file.
+	public string toOpenSSH(string comment = "") {
+		MemoryRange<u8> s = self.seed();
+		try {
+			return OpenSSH.encodePrivateKeyBytes(s, self.pub.bytes(), comment);
+		} finally {
+			s.wipe();
+		}
+	}
+
 	/// Returns the corresponding `Ed25519PublicKey`.
 	@inline @realtime public Ed25519PublicKey publicKey() {
 		return self.pub;
@@ -111,26 +188,226 @@ public class Ed25519SigningKey {
 	}
 }
 
-/// Labeled set of trusted `Ed25519PublicKey` entries for signature verification.
+/// One trusted Ed25519 public key and its human-readable label.
+public struct TrustedKeyEntry {
+	public const Ed25519PublicKey key;
+	public const string label;
+
+	public TrustedKeyEntry(Ed25519PublicKey key, string label) {
+		self.key = key;
+		self.label = label;
+	}
+}
+
+/// One line in a file-backed `TrustedKeys` ring, preserving comments and unrecognized lines verbatim.
+struct TrustedKeyLine {
+	public TrustedKeyEntry? entry;
+	public string rawText;
+
+	TrustedKeyLine(TrustedKeyEntry? entry, string rawText) {
+		self.entry = entry;
+		self.rawText = rawText;
+	}
+}
+
+/// Labeled set of trusted `Ed25519PublicKey` entries for signature verification and OpenSSH key-file persistence.
 public class TrustedKeys {
 	private Map<string, Ed25519PublicKey> entries;
+	private Vector<TrustedKeyLine> lines = [];
+	private string filePath = "";
 
-	/// Creates an empty trusted key set.
+	/// Creates an empty in-memory trusted key set.
 	public TrustedKeys() {
 		self.entries = Map<string, Ed25519PublicKey>();
 	}
 
+	/// Loads trusted Ed25519 keys from an OpenSSH key file at `path`; a missing file starts empty and creates on write (`0o600`).
+	public static TrustedKeys open(string path) {
+		TrustedKeys ring = TrustedKeys();
+		ring.filePath = path;
+		if (path.isEmpty) {
+			return ring;
+		}
+		if (!File.exists(path)) {
+			return ring;
+		}
+		ring.loadOpenSSHText(File.readText(path));
+		return ring;
+	}
+
+	/// Parses an OpenSSH `authorized_keys` / `known_hosts` document into an in-memory `TrustedKeys`.
+	public static TrustedKeys fromOpenSSH(string text) {
+		TrustedKeys ring = TrustedKeys();
+		ring.loadOpenSSHText(text);
+		return ring;
+	}
+
+	private static string sanitizeLabel(string label) {
+		return label.replace("\r\n", " ").replace("\n", " ").replace("\r", " ");
+	}
+
+	private void loadOpenSSHText(string text) {
+		Vector<string> readLines = text.split("\n");
+		i64 count = readLines.length;
+		if (count > 0 && readLines[count - 1].isEmpty) {
+			count -= 1;
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			string line = readLines[i];
+			if (!self.includeLine(line)) {
+				self.lines.push(TrustedKeyLine(null, line));
+			}
+		}
+	}
+
+	private bool includeLine(string line) {
+		Ed25519PublicKey? parsed = Ed25519PublicKey.fromOpenSSH(line);
+		if (parsed == null) {
+			return false;
+		}
+		string label = OpenSSH.extractLineLabel(line);
+		self.putKey(parsed, label);
+		return true;
+	}
+
+	private void putKey(Ed25519PublicKey key, string label) {
+		string clean = TrustedKeys.sanitizeLabel(label);
+		for (i64 i = 0; i < self.lines.length; i += 1) {
+			TrustedKeyEntry? existing = self.lines[i].entry;
+			if (existing != null && existing.key == key) {
+				if (existing.label != clean && self.entries[existing.label] == key) {
+					self.entries.remove(existing.label);
+				}
+				self.lines[i] = TrustedKeyLine(TrustedKeyEntry(key, clean), "");
+				if (!clean.isEmpty) {
+					self.entries[clean] = key;
+				}
+				return;
+			}
+		}
+		self.lines.push(TrustedKeyLine(TrustedKeyEntry(key, clean), ""));
+		if (!clean.isEmpty) {
+			self.entries[clean] = key;
+		}
+	}
+
+	private void saveIfBacked() {
+		if (self.filePath.isEmpty) {
+			return;
+		}
+		File.atomicWrite(self.filePath, self.toOpenSSH().toBytes(), mode = 0o600);
+	}
+
+	/// Serializes this key ring as OpenSSH `authorized_keys` lines, preserving unrecognized lines verbatim.
+	public string toOpenSSH() {
+		Vector<string> out = [];
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry == null) {
+				out.push(line.rawText);
+			} else {
+				out.push(entry.key.toOpenSSH(TrustedKeys.sanitizeLabel(entry.label)));
+			}
+		}
+		return out.isEmpty ? "" : f"{string.join(out, "\n")}\n";
+	}
+
 	/// Number of trusted keys currently registered.
-	@inline @realtime @range(min = 0) public i64 length { get => self.entries.length; }
+	@inline @realtime @range(min = 0) public i64 length {
+		get {
+			i64 count = 0;
+			for line in self.lines {
+				if (line.entry != null) {
+					count += 1;
+				}
+			}
+			return count < 0 ? 0 : count;
+		}
+	}
+
+	/// Returns all trusted entries in insertion/file order.
+	public Vector<TrustedKeyEntry> list() {
+		Vector<TrustedKeyEntry> out = [];
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry != null) {
+				out.push(entry);
+			}
+		}
+		return out;
+	}
 
 	/// Adds or replaces the trusted key associated with `label`.
 	public void add(string label, Ed25519PublicKey key) {
-		self.entries[label] = key;
+		string clean = TrustedKeys.sanitizeLabel(label);
+		for (i64 i = 0; i < self.lines.length; i += 1) {
+			TrustedKeyEntry? existing = self.lines[i].entry;
+			if (existing != null && existing.label == clean && !clean.isEmpty) {
+				self.lines[i] = TrustedKeyLine(TrustedKeyEntry(key, clean), "");
+				self.entries[clean] = key;
+				self.saveIfBacked();
+				return;
+			}
+		}
+		self.putKey(key, clean);
+		self.saveIfBacked();
+	}
+
+	/// Trusts `key` under `label` (or relabels it if already present) and persists when file-backed.
+	public void trust(Ed25519PublicKey key, string label) {
+		self.putKey(key, label);
+		self.saveIfBacked();
+	}
+
+	/// Trusts the key in an OpenSSH `authorized_keys` or `known_hosts` line and persists when file-backed.
+	public bool addLine(string line) {
+		if (!self.includeLine(line)) {
+			return false;
+		}
+		self.saveIfBacked();
+		return true;
 	}
 
 	/// Removes the trusted key registered under `label`, returning whether it existed.
 	public bool remove(string label) {
-		return self.entries.remove(label) != null;
+		Ed25519PublicKey? removed = self.entries.remove(label);
+		bool found = removed != null;
+		Vector<TrustedKeyLine> kept = [];
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry != null && entry.label == label) {
+				found = true;
+			} else {
+				kept.push(line);
+			}
+		}
+		self.lines = kept;
+		if (found) {
+			self.saveIfBacked();
+		}
+		return found;
+	}
+
+	/// Stops trusting `key` regardless of label, persisting when file-backed.
+	public bool removeKey(Ed25519PublicKey key) {
+		bool found = false;
+		Vector<TrustedKeyLine> kept = [];
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry != null && entry.key == key) {
+				found = true;
+				if (!entry.label.isEmpty && self.entries[entry.label] == key) {
+					self.entries.remove(entry.label);
+				}
+			} else {
+				kept.push(line);
+			}
+		}
+		self.lines = kept;
+		if (found) {
+			self.saveIfBacked();
+		}
+		return found;
 	}
 
 	/// Looks up a trusted key by `label`, or returns `null`.
@@ -138,10 +415,22 @@ public class TrustedKeys {
 		return self.entries[label];
 	}
 
+	/// Returns the label associated with `key`, or `null` when not trusted.
+	public string? labelOf(Ed25519PublicKey key) {
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry != null && entry.key == key) {
+				return entry.label;
+			}
+		}
+		return null;
+	}
+
 	/// Whether `key` matches any trusted key in this set.
 	public bool has(Ed25519PublicKey key) {
-		for label, v in self.entries {
-			if (v == key) {
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry != null && entry.key == key) {
 				return true;
 			}
 		}
@@ -150,9 +439,10 @@ public class TrustedKeys {
 
 	/// Verifies `signature` over `message` against every trusted key, returning the matching label or `null`.
 	public string? verifyAny(const MemoryRange<u8> message, const MemoryRange<u8> signature) {
-		for k, v in self.entries {
-			if (v.verify(message, signature)) {
-				return k;
+		for line in self.lines {
+			TrustedKeyEntry? entry = line.entry;
+			if (entry != null && entry.key.verify(message, signature)) {
+				return entry.label;
 			}
 		}
 		return null;

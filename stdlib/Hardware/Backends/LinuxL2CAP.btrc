@@ -1,0 +1,298 @@
+//! Linux Classic Bluetooth L2CAP backend using `AF_BLUETOOTH` / `BTPROTO_L2CAP` `SOCK_SEQPACKET` sockets.
+
+import Library.Core.Bytes.Bytes;
+import Library.Hardware.Backends.RawLinuxSocketHw;
+import Library.Hardware.BluetoothClassic;
+
+/// Linux kernel Bluetooth L2CAP ABI constants (`net/bluetooth/bluetooth.h` & `l2cap.h`).
+const i32 BTPROTO_L2CAP = 0;
+const i32 SOL_BLUETOOTH = 274;
+const i32 BT_SECURITY = 4;
+const u32 SOCKADDR_L2_BYTES = 14;
+
+/// Result of a single non-blocking receive or send attempt on an L2CAP port.
+enum L2CAPPortStatus : i32 { Done = 0, Waiting = 1, Closed = 2, Failed = 3 }
+
+struct L2CAPReceived {
+	public const L2CAPPortStatus status;
+	public const i64 length;
+
+	L2CAPReceived(L2CAPPortStatus status, i64 length) {
+		self.status = status;
+		self.length = length;
+	}
+}
+
+struct L2CAPArrival {
+	public PlatformL2CAPPort? port;
+	public BluetoothAddress peer;
+	public bool failed;
+
+	L2CAPArrival(PlatformL2CAPPort? port, BluetoothAddress peer, bool failed) {
+		self.port = port;
+		self.peer = peer;
+		self.failed = failed;
+	}
+
+	static L2CAPArrival waiting() {
+		return L2CAPArrival(null, BluetoothAddress.any(), false);
+	}
+
+	static L2CAPArrival broken() {
+		return L2CAPArrival(null, BluetoothAddress.any(), true);
+	}
+}
+
+sockaddr encodeL2CAPSockAddr(BluetoothAddress addr, u16 psm) {
+	sockaddr raw = sockaddr();
+	raw.sa_family = u16(AF_BLUETOOTH());
+	Bytes.writeU16LE(raw.sa_data, 0, psm);
+	raw.sa_data.copyRange(2, addr.toWire(), 0, 6);
+	return raw;
+}
+
+/// One Linux `AF_BLUETOOTH` / `SOCK_SEQPACKET` L2CAP socket.
+class PlatformL2CAPPort {
+	private i32 fd;
+
+	PlatformL2CAPPort(i32 fd) {
+		self.fd = fd;
+	}
+
+	~PlatformL2CAPPort() {
+		self.close();
+	}
+
+	@inline @realtime i32 handle() {
+		return self.fd;
+	}
+
+	/// Starts a non-blocking connect. Returns `0` if connected immediately, `-1` if `EINPROGRESS`, or positive errno.
+	i32 connect(BluetoothAddress peer, u16 psm) {
+		if (self.fd < 0) {
+			return i32(EBADF());
+		}
+		try {
+			connect(self.fd, encodeL2CAPSockAddr(peer, psm), SOCKADDR_L2_BYTES);
+			return 0;
+		} catch (PlatformError e) {
+			if (e.code == i32(EINPROGRESS()) || e.code == i32(EINTR())) {
+				return -1;
+			}
+			return e.code > 0 ? e.code : i32(ECONNREFUSED());
+		}
+	}
+
+	bool listen() {
+		if (self.fd < 0) {
+			return false;
+		}
+		try {
+			listen(self.fd, 4);
+			return true;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	L2CAPArrival accept() {
+		if (self.fd < 0) {
+			return L2CAPArrival.broken();
+		}
+		i32 accepted = -1;
+		try {
+			accepted = accept4(self.fd, i32(SOCK_NONBLOCK() | SOCK_CLOEXEC()));
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+				return L2CAPArrival.waiting();
+			}
+			return L2CAPArrival.broken();
+		}
+		sockaddr remote = sockaddr();
+		try {
+			getpeername(accepted, remote, u32(sockaddr.byteSize()));
+		} catch (PlatformError ignored) {
+			close(accepted);
+			return L2CAPArrival.broken();
+		}
+		return L2CAPArrival(PlatformL2CAPPort(accepted), BluetoothAddress.fromWire(remote.sa_data, 2), false);
+	}
+
+	L2CAPReceived receive(MemoryRange<u8> buffer) {
+		if (self.fd < 0) {
+			return L2CAPReceived(L2CAPPortStatus.Failed, 0);
+		}
+		while (true) {
+			try {
+				i64 got = recv(self.fd, buffer, 0);
+				if (got > 0) {
+					return L2CAPReceived(L2CAPPortStatus.Done, got);
+				}
+				return L2CAPReceived(L2CAPPortStatus.Closed, 0);
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				if (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+					return L2CAPReceived(L2CAPPortStatus.Waiting, 0);
+				}
+				return L2CAPReceived(L2CAPPortStatus.Failed, 0);
+			}
+		}
+		return L2CAPReceived(L2CAPPortStatus.Failed, 0);
+	}
+
+	L2CAPPortStatus send(const MemoryRange<u8> packet) {
+		if (self.fd < 0) {
+			return L2CAPPortStatus.Failed;
+		}
+		while (true) {
+			try {
+				i64 sent = send(self.fd, packet, i32(MSG_NOSIGNAL()));
+				return sent > 0 ? L2CAPPortStatus.Done : L2CAPPortStatus.Failed;
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				if (e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+					return L2CAPPortStatus.Waiting;
+				}
+				return L2CAPPortStatus.Failed;
+			}
+		}
+		return L2CAPPortStatus.Failed;
+	}
+
+	bool wait(bool writing, i32 timeoutMs) {
+		if (self.fd < 0) {
+			return true;
+		}
+		MemoryRange<pollfd> fds = MemoryRange.allocate<pollfd>(1);
+		i16 mask = writing ? i16(POLLOUT()) : i16(POLLIN());
+		while (true) {
+			fds[0] = pollfd(self.fd, mask, 0);
+			try {
+				return poll(fds, timeoutMs) > 0;
+			} catch (PlatformError e) {
+				if (e.code != i32(EINTR())) {
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
+	i32 failure() {
+		if (self.fd < 0) {
+			return i32(EBADF());
+		}
+		MemoryRange<i32> errBuf = MemoryRange.allocate<i32>(1);
+		try {
+			getsockopt(self.fd, i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
+			return errBuf[0];
+		} catch (PlatformError e) {
+			return e.code > 0 ? e.code : i32(EBADF());
+		}
+	}
+
+	bool secure(u8 level) {
+		if (self.fd < 0) {
+			return false;
+		}
+		MemoryRange<u8> sec = MemoryRange.allocate<u8>(2);
+		sec[0] = level;
+		sec[1] = 0;
+		try {
+			setsockopt(self.fd, SOL_BLUETOOTH, BT_SECURITY, sec);
+			return true;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	bool prioritize(i32 priority) {
+		if (self.fd < 0) {
+			return false;
+		}
+		MemoryRange<i32> prio = MemoryRange.allocate<i32>(1);
+		prio[0] = priority;
+		try {
+			setsockopt(self.fd, i32(SOL_SOCKET()), i32(SO_PRIORITY()), prio.asBytes());
+			return true;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	i64 unsent() {
+		if (self.fd < 0) {
+			return 0;
+		}
+		MemoryRange<i32> bufSize = MemoryRange.allocate<i32>(1);
+		try {
+			getsockopt(self.fd, i32(SOL_SOCKET()), i32(SO_SNDBUF()), bufSize.asBytes());
+			var (_, space) = tiocOutQ(self.fd, u32(TIOCOUTQ()));
+			return bufSize[0] > space ? i64(bufSize[0] - space) : 0;
+		} catch (PlatformError ignored) {
+			return 0;
+		}
+	}
+
+	@noThrow void close() {
+		i32 raw = self.fd;
+		self.fd = -1;
+		if (raw >= 0) {
+			close(raw);
+		}
+	}
+}
+
+struct L2CAPBindResult {
+	public PlatformL2CAPPort? port;
+	public i32 errorCode;
+
+	L2CAPBindResult(PlatformL2CAPPort? port, i32 errorCode) {
+		self.port = port;
+		self.errorCode = errorCode;
+	}
+}
+
+class PlatformL2CAP {
+	static bool supported() {
+		try {
+			i32 fd = socket(i32(AF_BLUETOOTH()), i32(SOCK_SEQPACKET() | SOCK_NONBLOCK() | SOCK_CLOEXEC()), BTPROTO_L2CAP);
+			close(fd);
+			return true;
+		} catch (PlatformError ignored) {
+			return false;
+		}
+	}
+
+	static L2CAPBindResult bind(BluetoothAddress local, u16 psm) {
+		i32 fd = -1;
+		try {
+			fd = socket(i32(AF_BLUETOOTH()), i32(SOCK_SEQPACKET() | SOCK_NONBLOCK() | SOCK_CLOEXEC()), BTPROTO_L2CAP);
+		} catch (PlatformError e) {
+			return L2CAPBindResult(null, e.code > 0 ? e.code : i32(EOPNOTSUPP()));
+		}
+		try {
+			bind(fd, encodeL2CAPSockAddr(local, psm), SOCKADDR_L2_BYTES);
+			return L2CAPBindResult(PlatformL2CAPPort(fd), 0);
+		} catch (PlatformError e) {
+			close(fd);
+			return L2CAPBindResult(null, e.code > 0 ? e.code : i32(EOPNOTSUPP()));
+		}
+	}
+
+	static i32 timedOutCode() {
+		return i32(ETIMEDOUT());
+	}
+
+	static i32 unsupportedCode() {
+		return i32(EOPNOTSUPP());
+	}
+
+	static string describeError(i32 code) {
+		return PlatformError("L2CAP", code).message();
+	}
+}
