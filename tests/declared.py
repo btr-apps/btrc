@@ -121,6 +121,7 @@ class RawUnit:
     macros: frozenset[str] = frozenset()
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
     classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols
+    is_objective_c: bool = False  # whether a header was read as Objective-C too
     parts: tuple[bytes, ...] = ()  # what the binder gets of it: the text of the headers, or the lines of another reader
 
 
@@ -166,7 +167,7 @@ def written(kinds: list[dict]) -> tuple[bytes, ...]:
 def read(said: dict, kinds: list[bytes], seen: list = ()) -> RawUnit:
     """The answer of the binder about headers. The last of the texts that were read are the ones that it's about."""
     unit = RawUnit(*map(Rows, kinds[:5]), macros=frozenset(said["macros"]), objc_types={*said.get("objc_types", ())},
-                   extends=said.get("extends", {}), classes={*said.get("classes", ())})
+                   extends=said.get("extends", {}), classes={*said.get("classes", ())}, is_objective_c="extends" in said)
     unit.parts = tuple(each.text for each in seen[-len(said["included"]):])
     unit.c_included_paths = {path for _, path in said["included"][0]}
     return unit

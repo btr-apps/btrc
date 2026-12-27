@@ -240,7 +240,7 @@ class ThisSystem(unittest.TestCase):
             self.assertEqual({owner for owner, members in found.items() if members},
                              {each.owner for each in unit.functions.values() if each.owner}, header)
         unit = read_c_headers(apple, [("AudioToolbox/AudioToolbox.h", True), ("CoreMIDI/CoreMIDI.h", True)])
-        self.assertFalse(unit.not_in_c(unit.functions["AudioQueueStart"].header_path))
+        self.assertIn(unit.functions["AudioQueueStart"].header_path, unit.c_included_paths)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("SDKROOT"), "reads the headers of macOS")
     def test_the_macros_after_a_header_are_the_ones_the_compiler_has(self):

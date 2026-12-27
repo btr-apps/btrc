@@ -69,7 +69,7 @@ class InsideClasses(Bindings):
             self.assertEqual([each.name for each in unit.tags["PageSize"].fields], ["wide", "high"])
             self.assertLessEqual({"page_count", "page_twice", "after"}, {*unit.functions})
             for name in ("first", "second", "third", "fourth"):
-                self.assertIsNotNone(unit.message(f"-Page.{name}"), name)
+                self.assertFalse(unit.functions[f"Page.{name}"].is_static, name)
 
 
 class AgainstClang(unittest.TestCase):

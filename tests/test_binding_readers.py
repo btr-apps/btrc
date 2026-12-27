@@ -962,7 +962,7 @@ class BindingReaderTests(unittest.TestCase):
         u_nsa = read_c_headers(self.mac, [("Foundation/NSArray.h", True)], type_ranges=tr_full)
         self.assertIn("public u64 NSArray_count(", bound(self.convs["apple"], u_nsa, ["NSArray.count"], [("Foundation/NSArray.h", True)]))
         u_proto = read_c_headers(self.mac, [("objc/Protocol.h", True)], type_ranges=tr_full)
-        self.assertEqual(u_proto.objc_headers, set())
+        self.assertFalse(u_proto.is_objective_c)
 
 
 if __name__ == "__main__":

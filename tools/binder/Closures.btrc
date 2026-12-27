@@ -435,10 +435,10 @@ class Closures {
 		string name = said["name"].text;
 		bool isDelegate = kind == "delegate";
 		Vector<Row> all = self.rules.of("delegate");
+		var (effects, given) = self.promisesOf(kind, said);
 		refuse(isDelegate && all.isEmpty, () => f"delegate '{name}': the convention has no classes for delegates");
 		Row rule = isDelegate ? all[0] : Row();
 		string family = isDelegate ? rule["family"] : "com";
-		var (effects, given) = self.promisesOf(kind, said);
 		string holder = f"_Hold_{name}";
 		string factory = f"_mk_{name}";
 		string parent = said["super"].textOr(language.callback(family + "Root"));

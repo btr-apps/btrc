@@ -162,8 +162,6 @@ def read_files(conv: Convention, surf: Surface, files: list[tuple[str, bool, str
             real = {path: Path(path).resolve() for pair in included for path in pair if path}
             each.included = [(real.get(by), os.path.normpath(path)) for by, path in included]
             each.files = [*dict.fromkeys(real[path] for _, path in included)]
-        if "refused" in said:
-            raise BindingError(said["refused"])
         return said, parts
 
     left, others, text = list(files), [], source(files)

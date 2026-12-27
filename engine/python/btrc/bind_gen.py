@@ -180,7 +180,6 @@ def read_c(job: dict, conv: conventions.Convention, surf: conventions.Surface, s
             **asked)
         for source in sources if job.get("inside") else ():
             stays_inside(source, job["inside"])
-        return made
     except BindingError as err:
         said = str(err)
         if isinstance(err, conventions.MissingHeader) and said.startswith(bind_headers.MANIFEST):
@@ -190,6 +189,9 @@ def read_c(job: dict, conv: conventions.Convention, surf: conventions.Surface, s
     finally:
         for source in sources:
             note_files(source, [Path(each).resolve() for each in own], [name for name, *_ in job["files"]], seen)
+    if why := made[0].get("refused"):
+        raise BindingError(why)
+    return made
 
 
 def stays_inside(source: bind_headers.Source, root: str) -> None:

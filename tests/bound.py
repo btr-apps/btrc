@@ -25,9 +25,12 @@ def made(conv: conventions.Convention, unit: RawUnit, symbols: list[str], header
     for name, is_sdk in headers:
         bind_headers.check_lit(name, "header", "<>" if is_sdk else "")
     parts = unit.parts or written([unit.functions, unit.types, unit.tags, unit.consts])
-    head, text = bind_headers.ask(conv, "binder", bind_headers.request(
+    head, *text = bind_headers.ask(conv, "binder", bind_headers.request(
         conv, surface, header="", divided=False, stands=True, wanted=symbols, binding=binding), *parts)
-    return {**json.loads(head), "source": text.decode()}
+    said = json.loads(head)
+    if "refused" in said:
+        raise conventions.BindingError(said["refused"])
+    return {**said, "source": text[0].decode()}
 
 
 def bound(*given, **more) -> str:

@@ -138,7 +138,6 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("getpwuid", rc.unit.functions)
         self.assertIn("after_foo", rc.unit.functions)
         self.assertIn("real_c11", rc.unit.functions)
-        self.assertNotIn(("<memory>", False), rc.unit.objc_headers)
         s_c = bound(self.convs["c"], rc.unit, ["measure", "measure_u32", "takes_unsized", "default", "after_foo", "c11_ok",
                                                       "kOptStr", "kUnannStr", "kNullText", "col_str", "col_buf",
                                                       "foo", "raw_foo"], [("m.h", False)])
