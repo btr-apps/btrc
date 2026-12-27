@@ -77,7 +77,7 @@ string endsOf(UISession session) {
 		least = Math.min(least, end.room);
 		most = Math.max(most, end.room);
 	}
-	return rows + (most - least < 2.0 ? "one edge" : f"from {least} to {most}");
+	return rows + (most - least <= 2.0 ? "one edge" : f"from {least} to {most}");
 }
 
 /// The labels that a screen reader calls headings.

@@ -435,25 +435,22 @@ class NodePeer {
 		}
 	}
 
-	/// The row of a form is the edge of a picker, and of a button that has the row for itself, as in `AdwComboRow` and `AdwButtonRow`.
-	/// A slider's line reaches from edge to edge there.
+	/// The row of a form is the edge of its controls, as in `AdwComboRow` and `AdwButtonRow`: of a picker, of a field beside its label, and
+	/// of a button that has the row for itself. A slider's line reaches from edge to edge there.
 	void syncRow(ViewTree tree, Handle<View> node, u64 dirtyMask) {
-		if (self.kind == ControlKind.Slider) {
-			// Each new node says whether it's enabled.
-			if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
-				Handle<View> around = tree.parentOf(node);
-				self.setRole(!around.isNone && tree.kindOf(around) == ControlKind.Row ? "btrc-at-edges" : "");
-			}
-			return;
-		}
 		bool isPicker = self.kind == ControlKind.Picker;
-		if (isPicker ? (dirtyMask & PROP_BIT_OPTIONS) == 0 : self.kind != ControlKind.Button || (dirtyMask & PROP_BIT_TITLE) == 0) {
+		bool isButton = self.kind == ControlKind.Button;
+		bool isSlider = self.kind == ControlKind.Slider;
+		// Each new node says whether it's enabled. A picker gets its parts with its options.
+		u64 told = isPicker ? PROP_BIT_OPTIONS : isButton ? PROP_BIT_TITLE : PROP_BIT_ENABLED;
+		if ((dirtyMask & told) == 0 || !isPicker && !isButton && !isSlider && self.kind != ControlKind.TextField) {
 			return;
 		}
 		Handle<View> row = tree.parentOf(node);
-		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row && (isPicker || tree.titleOf(row).isEmpty);
-		self.setRole(isInRow ? "flat" : "");
-		if (isInRow && isPicker) {
+		bool isInRow = !row.isNone && tree.kindOf(row) == ControlKind.Row;
+		bool isFlat = isInRow && (isPicker || tree.titleOf(row).isEmpty == isButton);
+		self.setRole(isSlider ? (isInRow ? "btrc-at-edges" : "") : isFlat ? "flat" : "");
+		if (isFlat && isPicker) {
 			putChoiceAtEnd(self.widget);
 		}
 	}
