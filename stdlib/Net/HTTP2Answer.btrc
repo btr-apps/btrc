@@ -1,0 +1,226 @@
+//! HTTP2Answer: what has come of an answer over HTTP/2, between the thread of the connection and the one that reads it.
+
+import Library.Core.Bytes.ByteQueue;
+import Library.Core.Concurrency.{Atomic, Mutex, Slot};
+import Library.Core.Time.Clock;
+import Library.Net.HTTP;
+import Library.Net.HTTP2Frames;
+import Library.Net.SocketDeadline;
+
+/// What is in the lock of an `HTTP2Answer`.
+class HTTP2AnswerState {
+	/// The answer without its body, until somebody takes it.
+	const Slot<HTTPResponse> head = Slot<HTTPResponse>();
+	/// The bytes of the body that wait. A server never sends more of them than the window allows. The connection and the reader have a queue
+	/// each as well, and exchange it for this one. So bytes are copied under the lock only if the reader doesn't keep up.
+	const Slot<ByteQueue> bytes = Slot<ByteQueue>();
+	/// The request, once the connection doesn't need it any more.
+	const Slot<HTTPRequest> request = Slot<HTTPRequest>();
+	/// The next bytes of the request's body, if that is read while it's sent, and whether they are the last. The queue goes from hand to hand
+	/// like the one of the answer.
+	const Slot<ByteQueue> outgoing = Slot<ByteQueue>();
+	bool isLast = false;
+	/// Whether the server has refused the request, so that it wants no more of its body.
+	bool isRefused = false;
+	/// Whether nothing more comes: this is all, or there was a problem, or the server hasn't dealt with the request.
+	bool isOver = false;
+	/// What went wrong, or null. `kind` is null if the server has broken a rule.
+	string? problem = null;
+	ErrorKind? kind = null;
+
+	HTTP2AnswerState() {
+		self.bytes.put(HTTP2AnswerState.newQueue());
+		self.outgoing.put(HTTP2AnswerState.newQueue());
+	}
+
+	/// Whether bytes of the answer wait.
+	bool hasBytes() {
+		ByteQueue? bytes = self.bytes.peek();
+		return bytes != null && !bytes.isEmpty;
+	}
+
+	/// The same for the request's body.
+	bool hasOutgoing() {
+		ByteQueue? outgoing = self.outgoing.peek();
+		return outgoing != null && !outgoing.isEmpty;
+	}
+
+	@exclusive static ByteQueue newQueue() {
+		return ByteQueue(0, limit = H2_CLIENT_WINDOW);
+	}
+}
+
+/// The connection puts in what comes, and one thread takes it out.
+class HTTP2Answer {
+	private const Mutex<HTTP2AnswerState> state = Mutex<HTTP2AnswerState>(HTTP2AnswerState());
+	private const CondVar changed = CondVar();
+	/// How many bytes of the body the reader has taken since the connection last asked.
+	private const Atomic<i64> taken = Atomic<i64>(0);
+	private const Atomic<bool> givenUp = Atomic<bool>(false);
+
+	HTTP2Answer() {}
+
+	/// Puts in the answer without its body. Whoever waits hears of it with the next `putBytes` or `end`.
+	@send void putHead(@exclusive HTTPResponse head) {
+		bool isRefusal = head.statusCode >= HTTP_STATUS_MULTIPLE;
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		state.value.isRefused = isRefusal;
+		state.value.head.put(head);
+	}
+
+	/// Puts in the bytes that have come since the last time, and lets whoever waits know. The result is an empty queue for the next ones.
+	@exclusive @send ByteQueue putBytes(@exclusive ByteQueue coming) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		ByteQueue? empty = null;
+		if (!state.value.hasBytes()) {
+			empty = state.value.bytes.take();
+			state.value.bytes.put(coming);
+		} else {
+			state.value.bytes.peek()?.push(coming.waiting());
+		}
+		state.unlock();
+		self.changed.wakeAll();
+		return empty || HTTP2AnswerState.newQueue();
+	}
+
+	/// Notes that nothing more comes, for the reason `problem` or because this is all.
+	@send void end(string? problem = null, ErrorKind? kind = null) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		state.value.problem = problem;
+		state.value.kind = kind;
+		state.value.isOver = true;
+		state.unlock();
+		self.changed.wakeAll();
+	}
+
+	/// Hands on the next bytes of the request's body, once the connection has taken those before. The result is an empty queue for the ones
+	/// after them, or null if the server wants no more.
+	@exclusive @blocking(threadWait) @send ByteQueue? giveOutgoing(@exclusive ByteQueue full, string url) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		while (state.value.hasOutgoing() && !state.value.isRefused && !state.value.isOver) {
+			self.waitUntil(state, url, null);
+		}
+		if (state.value.isRefused || state.value.isOver) {
+			return null;
+		}
+		ByteQueue? empty = state.value.outgoing.take();
+		state.value.outgoing.put(full);
+		return empty;
+	}
+
+	/// Notes that no more bytes of the request's body come.
+	@send void endOutgoing() {
+		self.state.lock().value.isLast = true;
+	}
+
+	/// The bytes of the request's body that wait, for an `empty` queue.
+	@exclusive @send ByteQueue takeOutgoing(@exclusive ByteQueue empty) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		ByteQueue? full = state.value.outgoing.take();
+		state.value.outgoing.put(empty);
+		state.unlock();
+		self.changed.wakeAll();
+		return full || HTTP2AnswerState.newQueue();
+	}
+
+	/// Whether none of these bytes wait and no more come.
+	@send bool isOutgoingOver() {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		return state.value.isLast && !state.value.hasOutgoing();
+	}
+
+	/// Gives the request back.
+	@send void returnRequest(@exclusive HTTPRequest request) {
+		self.state.lock().value.request.put(request);
+	}
+
+	/// How many bytes have been taken since the last time.
+	@send i64 countTaken() {
+		i64 count = self.taken.get();
+		self.taken.sub(count);
+		return count;
+	}
+
+	/// Whether nobody waits for it any more.
+	@noThrow @realtime @send bool isGivenUp { get => self.givenUp.get(); }
+
+	@noThrow @send void giveUp() {
+		self.givenUp.set(true);
+	}
+
+	/// Throws what went wrong, if anything did.
+	@send private static void check(MutexGuard<HTTP2AnswerState> state, string url) {
+		string? problem = state.value.problem;
+		ErrorKind? kind = state.value.kind;
+		if (problem == null) {
+			return;
+		}
+		if (kind == null) {
+			throw FormatError(problem);
+		}
+		throw PlatformError("HTTPClient", path = url, kind = kind, detail = problem);
+	}
+
+	/// Waits until something has changed, and throws once `deadlineNs` has passed.
+	@blocking(threadWait) @send private void waitUntil(MutexGuard<HTTP2AnswerState> state, string url, i64? deadlineNs) {
+		if (deadlineNs == null) {
+			self.changed.wait(state);
+			return;
+		}
+		i64 left = deadlineNs - Clock.monotonicNanos();
+		if (left <= 0) {
+			throw SocketDeadline.timeOut("HTTPClient", url);
+		}
+		self.changed.wait(state, left);
+	}
+
+	/// Waits for the answer without its body. Null says that the server hasn't dealt with the request.
+	@exclusive @blocking(threadWait) @send HTTPResponse? awaitHead(string url, i64? deadlineNs) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		while (true) {
+			HTTPResponse? head = state.value.head.take();
+			if (head != null) {
+				return head;
+			}
+			if (state.value.isOver) {
+				HTTP2Answer.check(state, url);
+				return null;
+			}
+			self.waitUntil(state, url, deadlineNs);
+		}
+		return null;
+	}
+
+	/// Waits for more of the body, and returns the queue in which it waits, or null at the end. An `empty` one takes its place.
+	@exclusive @blocking(threadWait) @send ByteQueue? awaitBytes(@exclusive ByteQueue empty, string url, i64? deadlineNs) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		while (!state.value.hasBytes()) {
+			if (state.value.isOver) {
+				HTTP2Answer.check(state, url);
+				return null;
+			}
+			self.waitUntil(state, url, deadlineNs);
+		}
+		ByteQueue? full = state.value.bytes.take();
+		state.value.bytes.put(empty);
+		return full;
+	}
+
+	/// Notes that `count` bytes of the body were read, so that others may come.
+	@send void noteRead(i64 count) {
+		self.taken.add(count);
+	}
+
+	/// Waits until the connection doesn't need the request any more, and returns it.
+	@exclusive @blocking(threadWait) @send HTTPRequest awaitRequest(string url, i64? deadlineNs) {
+		MutexGuard<HTTP2AnswerState> state = self.state.lock();
+		while (true) {
+			HTTPRequest? request = state.value.request.take();
+			if (request != null) {
+				return request;
+			}
+			self.waitUntil(state, url, deadlineNs);
+		}
+		throw StateError("unreachable");
+	}
+}

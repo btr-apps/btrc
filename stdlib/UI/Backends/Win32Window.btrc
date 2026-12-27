@@ -67,9 +67,10 @@ public class Win32Window {
 	/// Whether the person or the app has closed the window, and only `close` is left to do.
 	bool isLeft { get; private set; } = false;
 
-	/// Has the loop close the window once it's done with what it does now.
+	/// Has the loop close the window once it's done with what it does now. Nobody sees it any more.
 	void leave() {
 		self.isLeft = true;
+		ShowWindow(self.handle(), SW_HIDE);
 		PostMessageW(self.handle(), WM_NULL, 0, 0);
 	}
 
@@ -110,10 +111,9 @@ public class Win32Window {
 				return 1;
 			case WM_CLOSE:
 				// The program's loop closes it, since that waits for the commands that still work.
-				self.isLeft = self.mayClose();
-				if (self.isLeft) {
-					// The loop only comes to it after an open dialog of another window, and nobody should see it until then.
-					ShowWindow(self.handle(), SW_HIDE);
+				if (self.mayClose()) {
+					// It only comes to it after an open dialog of another window.
+					self.leave();
 				}
 				return 0;
 			case WM_QUERYENDSESSION:

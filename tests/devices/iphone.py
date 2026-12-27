@@ -70,13 +70,6 @@ __attribute__((constructor)) static void enter(void) {
 """
 
 
-# What an app may do is in its signature on a device. The simulator reads it from this section of the program, and without a name there
-# the app has no Keychain.
-RIGHTS = """<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>application-identifier</key><string>btrc.tests</string></dict></plist>
-"""
-
-
 def environment(**more: str) -> dict[str, str]:
     """Nix's development shell names an SDK of its own, which has no simulator."""
     return {name: value for name, value in os.environ.items() if name not in ("SDKROOT", "DEVELOPER_DIR")} | more
@@ -138,12 +131,7 @@ class Simulator(Device):
         return "" if self.found() else f"the simulator has no {self.known}, and a run never makes one: xcrun simctl create {self.known} '{self.model}'"
 
     def compiler(self) -> tuple[list[str], Path | None]:
-        rights = self.home / f"rights-{hashlib.sha256(RIGHTS.encode()).hexdigest()[:12]}.plist"
-        if not rights.exists():
-            (new := rights.with_suffix(f".{os.getpid()}")).write_text(RIGHTS)
-            new.replace(rights)
-        section = f"-Wl,-sectcreate,__TEXT,__entitlements,{rights}"
-        return [*clang(), "--start-no-unused-arguments", section, "--end-no-unused-arguments"], Path(clang()[2])
+        return clang(), Path(clang()[2])
 
     def running(self) -> bool:
         return self.found().get("state") == "Booted"

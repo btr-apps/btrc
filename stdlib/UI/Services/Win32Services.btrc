@@ -243,7 +243,7 @@ class Win32Services implements IUIServices {
 				GetCursorPos(at);
 				// Without both, the menu would stay open after a click beside it (Microsoft Learn, "TrackPopupMenu").
 				SetForegroundWindow(bell);
-				program.menus.open(menu, bell, at[0].x, at[0].y, Win32Palette(program.choices.theme, program.choices), scaleOf(bell));
+				program.menus.open(menu, bell, RECT(at[0].x, at[0].y, at[0].x, at[0].y), Win32Palette(program.choices.theme, program.choices), scaleOf(bell));
 				PostMessageW(bell, WM_NULL, 0, 0);
 				return;
 			}

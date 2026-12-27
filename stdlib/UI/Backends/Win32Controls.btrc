@@ -4,12 +4,12 @@ import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.Interop.Windows.WideString;
-import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Text};
+import Library.UI.Backends.{Win32Areas, Win32Constants, Win32ControlLook, Win32Drawing, Win32Fields, Win32Look, Win32Palette, Win32Peers, Win32Program, Win32Reader, Win32Text, Win32TextAreas};
 import Library.UI.ControlCatalog;
-import Library.UI.Inspection;
+import Library.UI.Input.TextPurpose;
 import Library.UI.Win32.{RawCommonControls, RawWin32};
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
+import Library.UI.Tree.{FieldParts, NodeMenu, ViewTree};
 import Library.UI.View.View;
 
 /// Windows knows a control by the slot of its node and this.
@@ -31,6 +31,7 @@ class Win32Controls {
 	private const Win32Program program;
 	private const Win32TextMeasurer texts;
 	const Win32ControlLook look;
+	const Win32TextAreas areas;
 	private const Win32ControlCanvas canvas;
 	private const ControlFonts fonts;
 	private const Vector<ColoredBrush> brushes = [];
@@ -41,13 +42,17 @@ class Win32Controls {
 	bool isTelling { get; private set; } = false;
 	/// Windows tells once that the pointer has left a window, if it was asked.
 	private u64 asked = 0;
+	/// Whether a field was for something else than any text.
+	private bool hasPurposes = false;
 	private const PAINTSTRUCT painting = PAINTSTRUCT();
+	private const TRACKMOUSEEVENT leaving = TRACKMOUSEEVENT();
 
-	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors) {
+	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors, AreaLines lines) {
 		self.program = program;
 		self.texts = texts;
 		self.colors = colors;
 		self.look = Win32ControlLook(texts, program.fonts, colors);
+		self.areas = Win32TextAreas(texts, program.fonts, colors, lines);
 		self.canvas = Win32ControlCanvas(program.drawing);
 		self.fonts = ControlFonts();
 	}
@@ -73,6 +78,11 @@ class Win32Controls {
 				setWindowNumber(list, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
 			}
 		}
+		if (controlIsTyped(kind)) {
+			// Otherwise a person can type and paste no more than 30,000 letters.
+			SendMessageW(made, EM_SETLIMITTEXT, 0, 0);
+			SendMessageW(made, EM_SETEXTENDEDSTYLE, ES_EX_CONVERT_EOL_ON_PASTE, i64(ES_EX_CONVERT_EOL_ON_PASTE));
+		}
 		self.dress(made, kind);
 		return made;
 	}
@@ -85,11 +95,14 @@ class Win32Controls {
 	}
 
 	void setFont(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, f64 scale) {
-		if (isWin32Field(kind) || kind == ControlKind.Picker) {
-			SendMessageW(control, WM_SETFONT, self.fonts.of(self.program.fonts.of(tree.fontOf(node)), scale).rawAddress(), 1);
+		if (!controlIsTyped(kind) && kind != ControlKind.Picker) {
+			return;
 		}
-		if (isWin32Field(kind)) {
-			SendMessageW(control, EM_SETMARGINS, 3, 0);
+		i64 margins = SendMessageW(control, EM_GETMARGINS, 0, 0);
+		SendMessageW(control, WM_SETFONT, self.fonts.of(self.program.fonts.of(tree.fontOf(node)), scale).rawAddress(), 1);
+		if (controlIsTyped(kind)) {
+			// A field takes other ones with each font.
+			SendMessageW(control, EM_SETMARGINS, EC_BOTHMARGINS, margins);
 		}
 	}
 
@@ -110,9 +123,8 @@ class Win32Controls {
 		if ((changed & PROP_BIT_FONT) != 0 || SendMessageW(control, WM_GETFONT, 0, 0) == 0) {
 			self.setFont(tree, node, kind, control, scale);
 		}
-		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL)) != 0) {
-			string spoken = spokenNameOf(kind, tree.ariaLabelOf(node), tree.titleOf(node));
-			MemoryRange<u16> name = utf8ToWideNullTerminated((spoken.isEmpty ? tree.titleOf(node) : spoken).replace("\0", ""));
+		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL | PROP_BIT_PLACEHOLDER)) != 0) {
+			MemoryRange<u16> name = utf8ToWideNullTerminated(readerNameOf(tree, node).replace("\0", ""));
 			if (kind == ControlKind.Button || kind == ControlKind.Switch) {
 				// Nobody sees the text of a control that is drawn here, but a screen reader says it.
 				SetWindowTextW(control, name);
@@ -126,8 +138,8 @@ class Win32Controls {
 				if ((changed & PROP_BIT_CHECKED) != 0) {
 					SendMessageW(control, BM_SETCHECK, tree.isChecked(node) ? 1 : 0, 0);
 				}
-			case ControlKind.TextField, ControlKind.SearchField:
-				self.tellField(tree, node, control, changed);
+			case ControlKind.TextField, ControlKind.SearchField, ControlKind.PasswordField, ControlKind.TextArea:
+				self.tellField(tree, node, kind, control, changed);
 			case ControlKind.Slider:
 				if ((changed & (PROP_BIT_VALUE | PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0) {
 					f64 low = tree.minValueOf(node);
@@ -144,15 +156,23 @@ class Win32Controls {
 		}
 	}
 
-	private void tellField(ViewTree tree, Handle<View> node, HWND control, u64 changed) {
+	private void tellField(ViewTree tree, Handle<View> node, ControlKind kind, HWND control, u64 changed) {
 		if ((changed & PROP_BIT_TEXT) != 0) {
-			string text = tree.textOf(node);
-			// What a person has typed is there already, and setting it again would move the cursor.
-			if (windowText(control) != text) {
-				SetWindowTextW(control, utf8ToWideNullTerminated(text.replace("\0", "")));
+			if (kind == ControlKind.PasswordField) {
+				showSecretIn(tree, node, control);
+			} else {
+				showText(control, tree.textOf(node));
 			}
 		}
-		if ((changed & PROP_BIT_PLACEHOLDER) != 0) {
+		TextPurpose purpose = purposeOf(tree, node);
+		if (self.program.hasInputScope && (changed & PROP_BIT_PURPOSE) != 0 && (purpose != TextPurpose.Plain || self.hasPurposes)) {
+			self.hasPurposes = true;
+			setPurposeOf(control, purpose);
+		}
+		if ((changed & PROP_BIT_TEXT_ALIGN) != 0) {
+			setEdge(control, ownAlignOf(tree, node));
+		}
+		if ((changed & PROP_BIT_PLACEHOLDER) != 0 && kind != ControlKind.TextArea) {
 			self.program.send(control, EM_SETCUEBANNER, 1, tree.placeholderOf(node));
 		}
 	}
@@ -176,20 +196,27 @@ class Win32Controls {
 
 	/// Where the text of a field is in the field, which is drawn around it.
 	Rect fieldRect(ControlKind kind, TextFont font, Rect rect) {
+		if (kind == ControlKind.TextArea) {
+			return Rect(rect.x + FIELD_INSET, rect.y + AREA_DOWN, Math.max(0.0, rect.width - FIELD_INSET - AREA_EDGE), Math.max(0.0, rect.height - 2.0 * AREA_DOWN));
+		}
 		f64 before = kind == ControlKind.SearchField ? SEARCH_ROOM : FIELD_INSET;
-		f64 high = Math.min(rect.height, Math.ceil(self.program.fonts.of(font).lineHeight) + 1.0);
-		return Rect(rect.x + before, rect.y + Math.floor((rect.height - high) * 0.5), Math.max(0.0, rect.width - before - FIELD_INSET), high);
+		var (high, top) = self.program.fonts.of(font).placeInField(rect.height);
+		return Rect(rect.x + before, rect.y + top, Math.max(0.0, rect.width - before - FIELD_INSET), high);
 	}
 
 	/// Fits the parts of a control that has another size now.
-	void fit(HWND control, ControlKind kind, PixelPlace place, i64 count) {
-		if (kind == ControlKind.Picker) {
+	void fit(ViewTree tree, Handle<View> node, Win32Peer peer, HWND control) {
+		PixelPlace place = peer.place;
+		i64 count = peer.kind == ControlKind.SegmentedControl ? choicesIn(tree, node).length || 0 : 0;
+		if (peer.kind == ControlKind.TextArea) {
+			self.areas.fit(tree, node, peer, control);
+		} else if (peer.kind == ControlKind.Picker) {
 			// Windows gives the height of the text in the closed list, and adds its edges.
 			SendMessageW(control, CB_SETITEMHEIGHT, CLOSED_LIST, i64(place.height));
 			i32 made = GetWindowRect(control).bottom - GetWindowRect(control).top;
 			SendMessageW(control, CB_SETITEMHEIGHT, CLOSED_LIST, i64(Math.max(1, 2 * place.height - made)));
 			SendMessageW(control, CB_SETITEMHEIGHT, 0, i64(place.height));
-		} else if (kind == ControlKind.SegmentedControl && count > 0) {
+		} else if (count > 0) {
 			// Windows leaves two pixels free on both sides, and would show arrows if a tab had no room.
 			SendMessageW(control, TCM_SETITEMSIZE, 0, Math.max(1, i64(place.width) / count - 2) | i64(place.height) << 16);
 		}
@@ -210,10 +237,39 @@ class Win32Controls {
 			return;
 		}
 		self.asked = window.rawAddress();
-		TRACKMOUSEEVENT wanted = TRACKMOUSEEVENT();
-		wanted.dwFlags = TME_LEAVE;
-		wanted.hwndTrack = window;
-		TrackMouseEvent(wanted);
+		self.leaving.dwFlags = TME_LEAVE;
+		self.leaving.hwndTrack = window;
+		TrackMouseEvent(self.leaving);
+	}
+
+	/// The pointer has left `window`, for which Windows has to be asked again.
+	void takeLeave(HWND window) {
+		if (self.asked == window.rawAddress()) {
+			self.asked = 0;
+		}
+	}
+
+	/// Lets Windows' timer move the endless progress bar of `peer` once each `period` nanoseconds, or stops it.
+	void setMoving(Win32Peer peer, bool isMoving, i64 period) {
+		HWND? control = peer.control;
+		if (control != null && peer.isMoving != isMoving) {
+			peer.isMoving = isMoving;
+			SendMessageW(control, PBM_SETMARQUEE, isMoving ? 1 : 0, Math.max(1, period / 1000000));
+		}
+	}
+
+	/// Draws the next step of an endless progress bar into its own window, so that nothing else in the window is drawn for it. `ground` is the color
+	/// behind it.
+	void paintEndless(Win32Look look, HWND control, PixelPlace place, Color ground, f64 scale) {
+		HDC context = GetDC(control);
+		try {
+			self.drawIn(context.rawAddress(), place.width, place.height, scale, (painter, area) => {
+				painter.clear(ground);
+				look.drawEndless(painter, area, false, 1.0);
+			});
+		} finally {
+			ReleaseDC(control, context);
+		}
 	}
 
 	private void paintWith(HWND window, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
@@ -306,6 +362,15 @@ class Win32Controls {
 			self.brushes.clear();
 			self.fonts.clear();
 		} catch (IError ignored) {}
+	}
+}
+
+/// Puts the text of a field at one side of it, or in its middle.
+void setEdge(HWND field, TextAlign align) {
+	i64 style = GetWindowLongPtrW(field, GWL_STYLE);
+	i64 wanted = style & ~i64(ES_CENTER | ES_RIGHT) | i64(align == TextAlign.End ? ES_RIGHT : (align == TextAlign.Center ? ES_CENTER : 0));
+	if (wanted != style) {
+		SetWindowLongPtrW(field, GWL_STYLE, wanted);
 	}
 }
 

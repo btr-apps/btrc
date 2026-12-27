@@ -1,0 +1,57 @@
+//! Win32Fonts: the fonts that the app brings, which Windows hears of from the program.
+
+import Library.Interop.Windows.WideString;
+import Library.UI.Backends.{Win32Constants, Win32Text};
+import Library.UI.Services.AppFonts;
+import Library.UI.Win32.{RawDirectWrite, RawWin32};
+
+const GUID IID_IDWriteFactory5 = GUID(0x958db99a, 0xbe2a, 0x4f09, [0xaf, 0x7d, 0x65, 0x18, 0x98, 0x03, 0xd1, 0xd3]);
+
+/// The fonts that the app brings. Their files are read the first time that somebody asks for a family which Windows hasn't got.
+class BroughtFonts {
+	private const Vector<string> paths;
+	private bool areRead = false;
+	/// Null until then, and when the app brings none.
+	private FontCollection? fonts = null;
+
+	BroughtFonts() {
+		self.paths = appFontPaths();
+	}
+
+	/// All of them, when one is of `family`.
+	FontCollection? having(string family) {
+		if (!self.areRead) {
+			self.areRead = true;
+			self.fonts = collectionOf(self.paths);
+		}
+		FontCollection? fonts = self.fonts;
+		return fonts != null && hasFamily(fonts, family) ? fonts : null;
+	}
+}
+
+/// The fonts in the files at `paths`, for this program alone, or null without any. Windows can do that since the version of 2017. In an older one
+/// the texts have the system's font.
+FontCollection? collectionOf(Vector<string> paths) {
+	if (paths.isEmpty) {
+		return null;
+	}
+	try {
+		IDWriteFactory5 factory = createFactory5(DWRITE_FACTORY_TYPE_SHARED, IID_IDWriteFactory5);
+		IDWriteFontSetBuilder1 all = IDWriteFactory5_CreateFontSetBuilder(factory);
+		for path in paths {
+			addFile(factory, all, path);
+		}
+		return IDWriteFactory5_CreateFontCollectionFromFontSet(factory, IDWriteFontSetBuilder1_CreateFontSet(all));
+	} catch (IError tooOld) {
+		return null;
+	}
+}
+
+/// One that Windows can't read is as if it weren't there.
+void addFile(IDWriteFactory5 factory, IDWriteFontSetBuilder1 all, string path) {
+	try {
+		IDWriteFontSetBuilder1_AddFontFile(all, IDWriteFactory5_CreateFontFileReference(factory, utf8ToWideNullTerminated(path)));
+		// What stands in a field is drawn by GDI, which knows only what it's told itself.
+		AddFontResourceExW(utf8ToWideNullTerminated(path), FR_PRIVATE);
+	} catch (IError unreadable) {}
+}

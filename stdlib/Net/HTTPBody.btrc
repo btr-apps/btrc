@@ -1,0 +1,128 @@
+//! IHTTPBody: the body of a message that is read while it's sent, so that it never has to fit into memory.
+
+import Library.Net.HTTP;
+import Library.Net.MIMEType;
+import Library.System.{File, Path};
+
+/// What an `HTTPClient` sends in place of bytes that are all there: a file, as `HTTPFileBody`, or whatever a program writes into the memory
+/// that it's given.
+///
+/// ```btrc
+/// import Library.Net.{HTTP, HTTPBody, HTTPClient, HTTPResponseStream, HTTPRoutes, HTTPServer, HTTPUpload, SocketAddr};
+///
+/// /// Counts down, a line for each number.
+/// class Countdown implements IHTTPBody {
+/// 	private i64 next = 3;
+///
+/// 	public i64? length { get => null; }
+///
+/// 	public i64 read(MemoryRange<u8> into) {
+/// 		if (self.next == 0) {
+/// 			return 0;
+/// 		}
+/// 		MemoryRange<u8> line = f"{self.next}\n".toBytes();
+/// 		into.copyFrom(line);
+/// 		self.next -= 1;
+/// 		return line.length;
+/// 	}
+///
+/// 	public bool startAgain() {
+/// 		self.next = 3;
+/// 		return true;
+/// 	}
+/// }
+///
+/// void main() {
+/// 	HTTPRoutes routes = HTTPRoutes();
+/// 	routes.post("/lines", (request) => HTTPResponse.withText(200, f"{request.body.length} bytes"));
+/// 	HTTPServer server = HTTPServer.start(SocketAddr.parse("127.0.0.1:0"), routes);
+/// 	HTTPClient client = HTTPClient();
+/// 	HTTPResponseStream answer = client.open(HTTPMethod.Post, f"http://{server.address}/lines", from = Countdown());
+/// 	Console.print(string.fromBytes(answer.readAll(100))); // => 6 bytes
+/// 	answer.close();
+/// 	client.stop();
+/// 	server.stop();
+/// }
+/// ```
+public interface IHTTPBody {
+	/// How many bytes there are in all, or null if nobody knows before the end.
+	i64? length { get; }
+
+	/// Writes the next bytes to the start of `into`, at least one of them, and returns how many. 0 is the end.
+	i64 read(MemoryRange<u8> into);
+
+	/// Goes back to the first byte, for a server that has sent the request on to another address or hasn't looked at it. Returns false if
+	/// that isn't possible.
+	bool startAgain();
+}
+
+/// A file, or a part of one, as the body of a message.
+public class HTTPFileBody implements IHTTPBody {
+	@closes private const File file;
+	private const i64 start;
+	private const i64 size;
+	/// How many bytes are still to come.
+	i64 left;
+
+	HTTPFileBody(@closes File file, i64 start, i64 size) {
+		self.file = file;
+		self.start = start;
+		self.size = size;
+		self.left = size;
+	}
+
+	~HTTPFileBody() {
+		self.file.close();
+	}
+
+	/// All of the file at `path`, which is open until the body goes away.
+	public static HTTPFileBody open(string path) {
+		File file = File.openRead(path);
+		i64 size = 0;
+		try {
+			FileInfo info = file.fileInfo();
+			if (!info.isFile) {
+				throw PlatformError("open", path = path, kind = ErrorKind.Other, detail = "not a file");
+			}
+			size = info.size;
+		} catch (IError e) {
+			file.close();
+			throw e;
+		}
+		return HTTPFileBody(file, 0, size);
+	}
+
+	public i64? length { get => self.size; }
+
+	public i64 read(MemoryRange<u8> into) {
+		i64 most = Math.min(self.left, into.length);
+		if (most == 0) {
+			return 0;
+		}
+		i64 count = self.file.readAt(self.start + self.size - self.left, into.sliceTo(most));
+		if (count <= 0) {
+			throw StateError("the file has become shorter while it was sent");
+		}
+		self.left -= count;
+		return count;
+	}
+
+	public bool startAgain() {
+		self.left = self.size;
+		return true;
+	}
+
+	/// The media type that goes with the end of the name of the file at `path`.
+	static string typeOf(string path) {
+		return MIMEType.fromExtension(Path.extension(path));
+	}
+
+	/// The answer of a server with all of the file at `path`.
+	static HTTPResponse answer(string path, string? type) {
+		HTTPFileBody body = HTTPFileBody.open(path);
+		HTTPResponse response = HTTPResponse(HTTP_STATUS_OK);
+		response.headers.add("Content-Type", type || HTTPFileBody.typeOf(path));
+		response.file = body;
+		return response;
+	}
+}
