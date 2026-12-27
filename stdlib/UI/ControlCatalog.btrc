@@ -80,6 +80,8 @@ public const u64 PROP_BIT_OPENS_MENU = u64(1) << 35;
 public const u64 PROP_BIT_ROUND = u64(1) << 37;
 /// Whether a person can select the text of a label, which `isSelectable` says.
 public const u64 PROP_BIT_SELECTABLE = u64(1) << 38;
+/// Whether a button is a link, whose address `addressOf` gives.
+public const u64 PROP_BIT_LINK = u64(1) << 39;
 /// Every property of a node, also one that this list gets later: all that a backend shows of a view that it makes once more.
 public const u64 ALL_PROPS = ~u64(0);
 

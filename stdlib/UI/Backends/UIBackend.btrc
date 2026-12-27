@@ -130,6 +130,10 @@
 //!   its first picture. `sizeOfControl` says how large it is. Elsewhere it's a short line. A progress bar for which `isEndless(tree, node)` is true
 //!   moves in the system's own way, which also says to a screen reader that it's busy, and stops when it has a share again. The system
 //!   moves it, so no frame of the window is for that, and one with less motion does what the system does.
+//! - Links: a button for which `addressOf(tree, node)` isn't empty is a link. The backend shows it as its system shows one, without a frame, in the
+//!   system's color for links, and with that role for a screen reader. `PROP_BIT_LINK` says so before its first picture. A press goes to
+//!   `dispatchClick` as with every button, and the library opens the address through `ILinkOpener` of the system's services. In a browser it's an
+//!   `<a>` with that `href`, so that the browser's own menu and keys for links work, and then it opens the address itself.
 //! - Texts to copy: a label for which `isSelectable(tree, node)` is true lets a person select its text and copy it, with the system's own selection,
 //!   its keys and its menu. `PROP_BIT_SELECTABLE` says so before its first picture. The system has the presses on it, and `takesPressAt` is false there.
 //!   No field of the app has the focus while a person selects, so call `host.setFocus(Handle())` when that begins, and give the keys to the app

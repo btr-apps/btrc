@@ -68,9 +68,11 @@ public class UIInspectNode {
 	public const bool opensMenu;
 	/// Whether a progress bar shows that nobody knows how long it takes.
 	public const bool isEndless;
+	/// What a link opens, or empty for all other views.
+	public const string address;
 	private const Size? measured;
 
-	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isEndless = false) {
+	public UIInspectNode(Handle<View> handle, Handle<View> parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checked, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, Color? foreground = null, Color? background = null, i64 zIndex = 0, string ariaLabel = "", string placeholder = "", string choice = "", Size? textSize = null, string valueText = "", bool opensMenu = false, bool isEndless = false, string address = "") {
 		self.handle = handle;
 		self.parentHandle = parentHandle;
 		self.tag = tag;
@@ -95,6 +97,7 @@ public class UIInspectNode {
 		self.valueText = valueText;
 		self.opensMenu = opensMenu;
 		self.isEndless = isEndless;
+		self.address = address;
 		self.measured = textSize;
 	}
 
@@ -162,6 +165,9 @@ public class UIInspectNode {
 		}
 		if (self.isEndless) {
 			obj["isEndless"] = JSONValue.Bool(true);
+		}
+		if (!self.address.isEmpty) {
+			obj["address"] = JSONValue.Text(self.address);
 		}
 		return JSONValue.Object(obj);
 	}

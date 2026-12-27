@@ -225,6 +225,8 @@ class NodeStorage {
 	Map<i64, ImageFit> imageFits = Map<i64, ImageFit>();
 	/// The texts of the password fields. They're in no other list, so whoever asks for a text can't show one by mistake.
 	Map<i64, SecretText> secrets = Map<i64, SecretText>();
+	/// What the links open.
+	Map<i64, string> addresses = Map<i64, string>();
 	/// The shapes of the canvases that an app draws.
 	Map<i64, Canvas> drawings = Map<i64, Canvas>();
 	Vector<Vector<string>?> optionLists;
@@ -518,6 +520,7 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.secrets.remove(s);
+		self.addresses.remove(s);
 		self.optionLists[s] = null;
 	}
 
@@ -667,6 +670,7 @@ class NodeStorage {
 		self.imageFits.remove(s);
 		self.drawings.remove(s);
 		self.secrets.remove(s);
+		self.addresses.remove(s);
 		self.optionLists[s] = null;
 	}
 }

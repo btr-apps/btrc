@@ -16,6 +16,7 @@ import Library.UI.MaterialCatalog;
 import Library.UI.Motion.Motions;
 import Library.UI.FrameBuffer;
 import Library.UI.Theme;
+import Library.UI.Services.Links;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.FieldParts;
@@ -219,6 +220,8 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture {
 			Color fill = customBg || matBase;
 			Color matBdr = mat != MaterialKind.None ? materialBorder(self.themeMode, mat) : borderColor;
 			painter.box(Rect(x, y, w, h), rad, fill, matBdr, Math.max(1.0, borderW), op);
+		} else if (kind == ControlKind.Button && !addressOf(tree, handle).isEmpty) {
+			painter.text(tree.titleOf(handle), x + inset, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 2.0 * inset, customFg || acc, op);
 		} else if (kind == ControlKind.Button) {
 			Color btnBg = customBg || (tree.isDestructive(handle) ? self.colorOf(Ink.Danger) : acc);
 			Color btnInk = customFg || accInk;
