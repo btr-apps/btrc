@@ -332,7 +332,7 @@ symbols = [
 	"NSDefaultRunLoopMode", "NSDate.distantFuture", "NSApplication.effectiveAppearance",
 	"NSNotificationCenter.removeObserver:name:object:", "NSViewBoundsDidChangeNotification", "NSView.setPostsBoundsChangedNotifications:",
 	# The view of a window whose controls btrc draws.
-	"CAMetalLayer.new", "CALayer.setContentsGravity:", "kCAGravityTopLeft", "NSValue.getValue:size:", "NSView.setAutoresizingMask:",
+	"CAMetalLayer.new", "CAMetalLayer.setDelegate:", "CALayer.setContentsGravity:", "kCAGravityTopLeft", "NSValue.getValue:size:", "NSView.setAutoresizingMask:",
 	"NSView.convertRect:toView:", "NSView.inLiveResize", "NSWindow.convertRectToScreen:", "NSWindow.convertPointFromScreen:", "NSCursor.IBeamCursor", "NSCursor.arrowCursor", "NSCursor.set",
 	"NSView.inputContext", "NSTextInputContext.handleEvent:", "NSTextInputContext.discardMarkedText", "NSTextInputContext.invalidateCharacterCoordinates",
 	"NSTextInputClient.selectedRange", "NSAttributedString.isKindOfClass:", "NSAttributedString.string", "NSAttributedString.copy",
@@ -411,6 +411,7 @@ NSAccessibilityPostNotification = { parameters = { element = "handle:NSView" } }
 "NSWindow.displayLinkWithTarget:selector:" = { parameters = { target = "handle:UIRefreshTarget" } }
 CTLineGetTypographicBounds = { parameters = { ascent = "out", descent = "out", leading = "out" } }
 "CALayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UICanvasPainter" } }
+"CAMetalLayer.setDelegate:" = { parameters = { delegate = "nullable_handle:UIDrawnLayer" } }
 "CALayer.setContents:" = { parameters = { contents = "nullable_handle:CGImage" } }
 # All three put a value into a dictionary. Each has one type of value here.
 "NSMutableDictionary.setObject:forKey:" = { parameters = { anObject = "handle:NSFont", aKey = "handle:NSString" } }
@@ -674,6 +675,20 @@ handle-c-type = "id"
 methods = [
 	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
 		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+# The layer of a window whose controls btrc draws, for AppKitDrawnView. After `setNeedsDisplay` Core Animation calls it on the main thread when it
+# commits what the window has changed, after all handlers. Drawing can wait for the GPU, and a frame takes the values of other threads.
+[[native.bindings.delegates]]
+name = "UIDrawnLayer"
+objc-name = "BtrcUiDrawnLayer"
+thread = "caller"
+super = "NSObject"
+protocols = ["CALayerDelegate"]
+methods = [
+	{ name = "onDisplay", selector = "displayLayer:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "layer", c-type = "uintptr_t", type = "u64" },
 	] },
 ]
 

@@ -8,7 +8,7 @@ import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image};
 import Library.UI.{ControlCatalog, FrameBuffer, Inspection, Person, Theme, ThemeCatalog};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
-import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnScreen, DrawnScroll, DrawnTexts, DrawnThumbs, DrawnTyping};
+import Library.UI.Drawn.{ControlState, DrawnControls, DrawnField, DrawnKeys, DrawnMenu, DrawnObjects, DrawnScreen, DrawnScreens, DrawnScroll, DrawnTexts, DrawnThumbs, DrawnTyping};
 import Library.UI.Input.{HeldKeys, Keymap, Pointer, TextSpan};
 import Library.UI.Layout.{FormLook, TextMeasurer, ViewLook};
 import Library.UI.Painter.SoftwarePainter;
@@ -50,8 +50,12 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 	/// The backend of the system that this window is in, or null in a test. It knows the colors that a person has chosen for more contrast.
 	private const IUIBackend? system;
 	private const SoftwarePainter painter = SoftwarePainter();
-	/// What it is shown in, or null in a test.
-	private DrawnScreen? screen = null;
+	/// Its view in a window of the system, and what draws it there. Both are null in a test. The screen belongs to the `DrawnScreens` of the app.
+	private IUIDrawnView? view = null;
+	@weak private DrawnScreen? screen = null;
+	@weak private DrawnScreens? screens = null;
+	/// Whether the window has the keys of the system.
+	private bool isActive = false;
 	/// Whether the window waits for its letters before a person sees it.
 	private bool isHidden = false;
 	/// When the last frame was seen, and whether something moved in it.
@@ -200,16 +204,28 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.system?.attachSession(session);
 	}
 
-	/// Shows itself in `window` from now on, drawn by `device`.
-	void useWindow(IUIDrawnWindow window, GPUDevice device) {
-		self.controls.objects.useDevice(device, isCopying = false);
-		self.screen = DrawnScreen.open(window.openDrawnView(self), device, self.controls.rows, self.controls.objects, self.pixelsWide, self.pixelsHigh);
+	/// Shows itself in `window` from now on, drawn by one of `screens`.
+	void useWindow(IUIDrawnWindow window, DrawnScreens screens) {
+		IUIDrawnView view = window.openDrawnView(self);
+		self.view = view;
+		try {
+			DrawnScreen screen = screens.open(view, self.controls.rows, self.pixelsWide, self.pixelsHigh);
+			self.controls.objects.use(screen.objects);
+			self.screen = screen;
+			self.screens = screens;
+		} catch (IError error) {
+			view.close();
+			self.view = null;
+			throw error;
+		}
 	}
 
-	/// Has `device` draw the lit objects of the theme for `captureFrame`, such as `GPUDevice.createSoftware()`. Without it a picture has their
-	/// outlines.
-	public void copyObjects(GPUDevice device) {
-		self.controls.objects.useDevice(device, isCopying = true);
+	/// Has `device`, such as `GPUDevice.createSoftware()`, draw the lit objects of the theme for `captureFrame`, as long as the caller keeps the
+	/// result. Without it a picture has their outlines.
+	public CopiedObjects copyObjects(GPUDevice device) {
+		CopiedObjects copied = CopiedObjects(device, self.controls.rows.pictures);
+		self.controls.objects.copyFrom(copied);
+		return copied;
 	}
 
 	public UISession? openSession {
@@ -235,7 +251,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		}
 		if (self.isHidden) {
 			// The display has no signal for a window that nobody sees.
-			self.screen?.wakeIn(HIDDEN_FRAME);
+			self.view?.wakeIn(HIDDEN_FRAME);
 		} else {
 			self.system?.askForFrame();
 		}
@@ -251,21 +267,40 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.system?.closeWindow();
 	}
 
-	public void setActive(bool _isActive) {
+	public void setActive(bool isActive) {
+		self.isActive = isActive;
 		self.guardTyping();
 		self.askForFrame();
 	}
 
 	/// Has the system keep the keys for this window while a person types a password into it.
 	void guardTyping() {
-		self.screen?.guardTyping(self.typing.isSecret && self.openSession.isActive == true);
+		self.view?.guardTyping(self.typing.isSecret && self.isActive);
 	}
 
-	/// Makes the frame that `wakeIn` was for.
+	/// Has the frame made that `wakeIn` was for.
 	public void wake() {
 		if (self.isHidden) {
-			self.openSession?.showFrame(Clock.monotonicNanos());
+			self.view?.askToShow();
 		} else {
+			self.askForFrame();
+		}
+	}
+
+	/// Draws the window without a signal of the display: while nobody sees it yet, and when it has another size. While a person pulls at its edge the
+	/// next signal would come after the new edge is seen.
+	public void showNow() {
+		if (self.isHidden) {
+			self.openSession?.showFrame(Clock.monotonicNanos());
+			return;
+		}
+		DrawnScreen? screen = self.screen;
+		if (screen == null || !self.isResized) {
+			return;
+		}
+		self.isResized = false;
+		self.advance(0.0);
+		if (!screen.draw(self.pixelsWide, self.pixelsHigh, isResized = true)) {
 			self.askForFrame();
 		}
 	}
@@ -273,8 +308,9 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 	/// Moves what moves to where it is at `seenAt`, and has the GPU draw it. While nothing moves, the next frame comes with the next beat.
 	public bool showFrame(i64 seenAt) {
 		DrawnScreen? screen = self.screen;
+		IUIDrawnView? view = self.view;
 		UISession? session = self.openSession;
-		if (screen == null || session == null) {
+		if (screen == null || view == null || session == null) {
 			return false;
 		}
 		// After a rest it's one period of the display, and not the whole rest.
@@ -282,6 +318,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.seenAt = seenAt;
 		self.isMoving = self.advance(seconds);
 		self.controls.rows.background = self.colorOf(Ink.Canvas).values;
+		self.isResized = false;
 		bool isDrawn = screen.draw(self.pixelsWide, self.pixelsHigh, isResized = false);
 		self.controls.prepareObjects();
 		if (self.isHidden && isDrawn && self.isReady) {
@@ -289,11 +326,11 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			self.system?.showWindow();
 		}
 		Handle<View> focused = session.host.focusedHandle;
-		screen.tellReader(focused != self.focusBefore);
+		view.tellReader(focused != self.focusBefore);
 		self.focusBefore = focused;
 		f64? beat = self.nextBeat;
 		if (!self.isMoving && beat != null) {
-			screen.wakeIn(beat);
+			view.wakeIn(beat);
 		}
 		return self.isMoving || !isDrawn;
 	}
@@ -312,7 +349,12 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			self.root = Handle();
 			if (self.openSession == null) {
 				// The window closes. Its view goes before it does.
-				self.screen?.close();
+				self.view?.close();
+				self.view = null;
+				DrawnScreen? screen = self.screen;
+				if (screen != null) {
+					self.screens?.end(screen);
+				}
 				self.screen = null;
 			}
 		}
@@ -350,15 +392,9 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		self.controls.shift(handle, Point(x, y));
 	}
 
-	/// While a person pulls at the edge of the window, each new size is drawn at once: the display's next signal comes after the new edge is seen.
 	public void endBatchArrange() {
-		DrawnScreen? screen = self.screen;
-		if (screen != null && self.isResized && !self.isHidden) {
-			self.isResized = false;
-			self.advance(0.0);
-			if (!screen.draw(self.pixelsWide, self.pixelsHigh, isResized = true)) {
-				self.askForFrame();
-			}
+		if (self.isResized && !self.isHidden) {
+			self.view?.askToShow();
 		}
 	}
 
@@ -667,7 +703,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 			return true;
 		}
 		Handle<View> under = session.host.hitTest(at.x, at.y);
-		self.screen?.usePointer(!under.isNone && controlIsTyped(session.tree.kindOf(under)) && session.tree.isEnabled(under));
+		self.view?.usePointer(!under.isNone && controlIsTyped(session.tree.kindOf(under)) && session.tree.isEnabled(under));
 		return session.giveToViews(self.hasPress ? UISyntheticEvent.PointerMove(pointer) : UISyntheticEvent.Hover(pointer));
 	}
 
@@ -820,7 +856,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 
 	/// Has the input method of the system forget what it composes, because the person has gone on.
 	void forgetComposing() {
-		self.screen?.forgetComposing();
+		self.view?.forgetComposing();
 	}
 
 	/// Whether a menu is open, which has the keys then.

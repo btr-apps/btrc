@@ -1,40 +1,70 @@
-//! DrawnProgram: how a theme that draws its controls gets into the windows of an app, and what these windows share.
+//! DrawnScreens: how a theme that draws its controls gets into the windows of an app, and what these windows share.
 
-import Library.Core.Concurrency.{MainQueue, MainReceivers};
+import Library.Core.Concurrency.MainQueue;
 import Library.GPU.{Device, NativeDevice};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
-import Library.UI.Drawn.DrawnBackend;
+import Library.UI.Drawn.{DrawnBackend, DrawnScreen};
+import Library.UI.Painter.DrawList;
 import Library.UI.Themes.{DrawnTheme, TextSetter};
 
-/// The GPU and the fonts of all windows. The program keeps them.
-class DrawnProgram implements IKeptByProgram {
-	const GPUDevice device = openNativeDevice();
+/// The GPU, the fonts and the screens of all windows. The app's `UIDrawers` have it, and a window knows its screen only with `@weak`: a window can
+/// close in a handler, which may not wait for the GPU.
+class DrawnScreens implements IUIDrawer {
+	private const GPUDevice device = openNativeDevice();
 	const TextSetter letters = TextSetter();
+	private const Vector<DrawnScreen> all = [];
+	/// Hears of screens whose window has closed, once no handler runs.
+	private MainQueue<i64>? ended = null;
 
-	DrawnProgram() {}
-}
+	DrawnScreens() {}
 
-DrawnProgram drawnProgram() {
-	IKeptByProgram? found = MainThread.kept((thing) => (thing as DrawnProgram?) != null);
-	DrawnProgram? known = found != null ? found as DrawnProgram? : null;
-	if (known != null) {
-		return known;
+	/// The screens of an app, which has made them for its first window.
+	static DrawnScreens of(UIDrawers drawers) {
+		IUIDrawer? found = drawers.find((each) => (each as DrawnScreens?) != null);
+		DrawnScreens? known = found != null ? found as DrawnScreens? : null;
+		if (known != null) {
+			return known;
+		}
+		DrawnScreens made = DrawnScreens();
+		made.ended = MainQueue<i64>((_count) => {
+			@weak(made)?.closeEnded();
+		});
+		drawers.add(made);
+		return made;
 	}
-	DrawnProgram made = DrawnProgram();
-	MainThread.keep(made);
-	return made;
+
+	/// Shows `list` in `view`, which is `width` by `height` pixels large, until `end`.
+	DrawnScreen open(IUIDrawnView view, DrawList list, i32 width, i32 height) {
+		DrawnScreen screen = DrawnScreen.open(view, self.device, list, width, height);
+		self.all.push(screen);
+		return screen;
+	}
+
+	/// Lets go of `screen` soon.
+	void end(DrawnScreen screen) {
+		screen.isEnded = true;
+		self.ended.sender?.send(1);
+	}
+
+	private void closeEnded() {
+		for (i64 i = self.all.length - 1; i >= 0; i -= 1) {
+			if (self.all[i].isEnded) {
+				self.all.removeAt(i);
+			}
+		}
+	}
 }
 
 /// `opened` with the controls of `theme` in place of the system's.
-public OpenedWindow drawnWindowIn(OpenedWindow opened, DrawnTheme theme) {
+public OpenedWindow drawnWindowIn(OpenedWindow opened, DrawnTheme theme, UIDrawers drawers) {
 	IUIDrawnWindow? window = opened.drawn;
 	if (window == null) {
 		throw StateError("this system can't show a theme that draws its own controls yet: leave the theme out here, or give UI.run a Theme, which keeps the system's controls");
 	}
-	DrawnProgram program = drawnProgram();
+	DrawnScreens screens = DrawnScreens.of(drawers);
 	// The fonts are read while the window is made.
-	program.letters.prepare(theme, opened.theme);
-	DrawnBackend backend = DrawnBackend(theme, opened.size.width, opened.size.height, opened.scale, opened.theme, opened.backend.person, program.letters, opened.backend);
-	backend.useWindow(window, program.device);
+	screens.letters.prepare(theme, opened.theme);
+	DrawnBackend backend = DrawnBackend(theme, opened.size.width, opened.size.height, opened.scale, opened.theme, opened.backend.person, screens.letters, opened.backend);
+	backend.useWindow(window, screens);
 	return OpenedWindow(backend, opened.size, opened.refreshHz, opened.scale, opened.theme, backend);
 }

@@ -2,7 +2,7 @@
 
 import Library.GPU.{Backend, CommandEncoder, Device, PipelineDesc};
 import Library.UI.Backends.DrawnWindow;
-import Library.UI.Drawn.ObjectSigns;
+import Library.UI.Drawn.DrawnObjects;
 import Library.UI.Painter.{DrawList, GPUPainter, PaintTarget};
 
 /// What the GPU calls the surface of a system.
@@ -23,17 +23,21 @@ GPUWindowKind gpuKindOf(DrawnSurfaceKind kind) {
 
 /// One window on the GPU. After the first frame, a frame makes no object.
 class DrawnScreen {
+	/// The GPU draws on what belongs to it, so it stays as long as this.
 	private const IUIDrawnView view;
 	private const GPUDevice device;
 	private const IGPUSwapchain chain;
 	private const GPUPainter painter;
-	private const ObjectSigns objects;
+	/// The small lit things in the window.
+	const DrawnObjects objects;
+	/// Whether the window has closed.
+	bool isEnded = false;
 	/// Records one frame. It's made for the first one and kept.
 	private Function<void(GPUCommandEncoder, SwapchainFrame)>? record = null;
 	/// Whether the last frame had all changes of the list.
 	private bool isWhole = false;
 
-	@noThrow private DrawnScreen(@closes IUIDrawnView view, GPUDevice device, @closes IGPUSwapchain chain, @closes GPUPainter painter, ObjectSigns objects) {
+	private DrawnScreen(IUIDrawnView view, GPUDevice device, @closes IGPUSwapchain chain, @closes GPUPainter painter, DrawnObjects objects) {
 		self.view = view;
 		self.device = device;
 		self.chain = chain;
@@ -41,17 +45,16 @@ class DrawnScreen {
 		self.objects = objects;
 	}
 
-	/// Shows `list` with its `objects` in `view`, which is `width` by `height` pixels large.
-	static DrawnScreen open(@closes IUIDrawnView view, GPUDevice device, DrawList list, ObjectSigns objects, i32 width, i32 height) {
-		IGPUSwapchain? chain = null;
+	/// Shows `list` in `view`, which is `width` by `height` pixels large.
+	static DrawnScreen open(IUIDrawnView view, GPUDevice device, DrawList list, i32 width, i32 height) {
+		DrawnSurface surface = view.surface;
+		DrawnObjects objects = DrawnObjects(device, list.pictures);
+		IGPUSwapchain chain = device.createSwapchain(SwapchainDesc(width, height, framebufferOnly = true, label = "window"), GPUWindow(gpuKindOf(surface.kind), surface.address, surface.display));
 		GPUPainter? painter = null;
 		try {
-			DrawnSurface surface = view.surface;
-			chain = device.createSwapchain(SwapchainDesc(width, height, framebufferOnly = true, label = "window"), GPUWindow(gpuKindOf(surface.kind), surface.address, surface.display));
 			painter = GPUPainter(device, list);
 		} catch (IError error) {
-			chain?.close();
-			view.close();
+			chain.close();
 			throw error;
 		}
 		return DrawnScreen(view, device, chain, painter, objects);
@@ -67,7 +70,7 @@ class DrawnScreen {
 		Function<void(GPUCommandEncoder, SwapchainFrame)> record = self.record || (encoder, frame) => {
 			DrawnScreen? screen = @weak(self);
 			if (screen != null) {
-				screen.objects.draw(encoder, screen.painter);
+				screen.objects.draw(encoder, screen.painter.pictures);
 				screen.isWhole = screen.painter.draw(encoder, PaintTarget.ofFrame(frame));
 			}
 		};
@@ -76,34 +79,8 @@ class DrawnScreen {
 		return self.device.queue.drawFrame(self.chain, record) != null && self.isWhole;
 	}
 
-	/// What the content asks of its view, as `IUIDrawnView` says it.
-	@noThrow void wakeIn(f64 seconds) {
-		self.view.wakeIn(seconds);
-	}
-
-	@noThrow void forgetComposing() {
-		self.view.forgetComposing();
-	}
-
-	@noThrow void usePointer(bool isOverText) {
-		self.view.usePointer(isOverText);
-	}
-
-	@noThrow void guardTyping(bool isSecret) {
-		self.view.guardTyping(isSecret);
-	}
-
-	@noThrow void tellReader(bool hasOtherFocus) {
-		self.view.tellReader(hasOtherFocus);
-	}
-
 	~DrawnScreen() {
-		self.close();
-	}
-
-	@closes @noThrow void close() {
 		self.chain.close();
 		self.painter.close();
-		self.view.close();
 	}
 }
