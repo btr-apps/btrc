@@ -8,6 +8,19 @@ import Library.Audio.Devices.AudioStream;
 import Library.Core.Time.Clock;
 import Library.Testing.{Expect, Test};
 
+/// A Mac has a device exactly if it has a default one, for the output or for the input.
+@test void theDevicesOfAMacComeFromCoreAudio() {
+	Test.needs(TestNeed.MacOS);
+	AudioDeviceHost host = AudioDeviceHost.system();
+	Expect.equal(host.backend.name, "CoreAudio");
+	AudioDevice? output = host.defaultOutput();
+	Expect.equal(host.devices().length > 0, output != null || host.defaultInput() != null);
+	if (output != null) {
+		Expect.greaterThan(output.outputs.sampleRate, 0.0);
+		Expect.greaterThan(output.outputs.bufferFrames, 0);
+	}
+}
+
 @test void theDefaultOutputCallsBackInStepWithTheClock() {
 	Test.needs(TestNeed.MacOS);
 	AudioDeviceHost host = AudioDeviceHost.system();
@@ -44,7 +57,7 @@ import Library.Testing.{Expect, Test};
 }
 
 /// How many blocks were too late without any work, how many more with it, and how many blocks had too much work.
-Vector<i64> lateBlocks(AudioDeviceHost host) {
+string lateBlocks(AudioDeviceHost host) {
 	f64 speed = workSpeed();
 	Counts counts = Counts();
 	AudioStream stream = host.open(AudioStreamConfig(output = AudioEndpoint(), bufferFrames = 256), Silence(counts));
@@ -62,7 +75,7 @@ Vector<i64> lateBlocks(AudioDeviceHost host) {
 		}
 		Clock.sleepMillis(300);
 		stream.stop();
-		return [without, stream.xrunCount - without, counts.late];
+		return f"{without} without work, {stream.xrunCount - without} of {counts.late} with it";
 	} finally {
 		stream.close();
 	}
@@ -75,11 +88,11 @@ Vector<i64> lateBlocks(AudioDeviceHost host) {
 	if (host.defaultOutput() == null) {
 		return;
 	}
-	Vector<i64> wanted = [0, 4, 4];
-	Vector<i64> found = [];
+	string wanted = "0 without work, 4 of 4 with it";
+	string found = "";
 	// A busy machine can be late by itself once, not three times in a row.
 	for (i64 i = 0; i < 3 && found != wanted; i += 1) {
 		found = lateBlocks(host);
 	}
-	Expect.equalItems(found, wanted);
+	Expect.equal(found, wanted);
 }

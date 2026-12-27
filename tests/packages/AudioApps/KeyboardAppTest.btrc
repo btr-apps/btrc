@@ -68,10 +68,10 @@ View keyboardView(Commands commands, AudioEngine audio, MIDIEngine midi, AudioPl
 			frames(session, devices, "880 Hz", () => Math.abs(pitchOf(devices, "virtual") - 880) <= 8);
 			Expect.isNull(system.track); // The song hasn't played yet.
 			session.commands.press("song");
-			frames(session, devices, "the song in the system", () => system.track?.isPlaying == true);
-			Expect.equal(system.track?.title, "Song");
+			frames(session, devices, "the song in the system", () => system.track.isPlaying == true);
+			Expect.equal(system.track.title, "Song");
 			system.press(PlayingWish.Pause);
-			frames(session, devices, "the pause", () => !song.isPlaying && system.track?.isPlaying == false);
+			frames(session, devices, "the pause", () => !song.isPlaying && system.track.isPlaying == false);
 		});
 	});
 }

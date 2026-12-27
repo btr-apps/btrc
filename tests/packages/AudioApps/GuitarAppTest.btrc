@@ -109,7 +109,7 @@ View guitarView(Commands commands, AudioEngine audio, string folder) {
 			Expect.isTrue(at >= 0 && said.endsWith(" ms"), said);
 			string delay = said.slice(at + "Virtual virtual to Virtual virtual, ".length, said.length - " ms".length);
 			Expect.equal(delay.indexOf("."), delay.length - 2, said);
-			Expect.greaterThan(delay.parseF64(), 0.0, said);
+			Expect.greaterThan(Expect.notNull(delay.parseF64(), said), 0.0, said);
 			// The first block comes after silence for all the time in which the app could not record.
 			i64 begin = devices.played("virtual", 0).length;
 			frames(session, devices, "the first block", () => devices.played("virtual", 0).length > begin);

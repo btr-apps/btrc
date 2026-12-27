@@ -6,8 +6,8 @@ class Quiet implements IAudioCallback {
 	@dsp public void process(AudioBlock block) {}
 }
 
-void aStreamThatNobodyClosesIsRefused() { // 1: error E0141: 'leaked' must be closed before leaving this scope
+void aStreamThatNobodyClosesIsRefused() {
 	AudioDeviceHost host = AudioDeviceHost.withBackend(VirtualAudioBackend.simple(48000.0, 128));
 	AudioStream leaked = host.open(AudioStreamConfig(AudioEndpoint()), Quiet());
-	leaked.start();
+	leaked.start(); // 2: error E0141: 'leaked' may not be closed if an error occurs
 }

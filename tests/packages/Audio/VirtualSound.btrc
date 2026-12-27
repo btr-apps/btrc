@@ -55,7 +55,7 @@ f32 largestStep(Vector<f32> samples) {
 void inFolder(Function<void(string)> body) {
 	TestDir folder = TestDir.create();
 	try {
-		body(folder.path());
+		body(folder.root);
 	} finally {
 		folder.close();
 	}
