@@ -1,0 +1,80 @@
+//! Where the fields of a struct are in memory, and structs in memory that a program takes itself.
+
+import Library.Core.Concurrency.{MPSCRing, SPSCRing};
+import Library.Testing.{Expect, Test};
+
+@align(64) struct CacheLine {
+	public u64 a;
+	public u64 b;
+}
+
+struct Sample {
+	public i32 left;
+	public i32 right;
+}
+
+@test void structsAreInMemoryAndInRings() {
+	Test.prints(["64,4|33,44|128,100,200|true,10,true,40"]);
+	i64 al = @alignOf<CacheLine>();
+	i64 alS = @alignOf<Sample>();
+
+	// @align(64) works in Vector and MemoryRange.
+	Vector<CacheLine> v = Vector<CacheLine>();
+	v.push(CacheLine(11, 22));
+	v.push(CacheLine(33, 44));
+
+	MemoryRange<CacheLine> mr = MemoryRange.allocate<CacheLine>(2);
+	mr[0] = CacheLine(100, 200);
+	mr[1] = CacheLine(300, 400);
+	MemoryRange<u8> raw = mr.asBytes();
+	MemoryRange<u64> asU64 = raw.reinterpret<u64>();
+
+	// Lock-free SPSCRing & MPSCRing carry POD structs directly.
+	SPSCRing<Sample> spsc = SPSCRing<Sample>(8);
+	bool ok1 = spsc.takeWriter().tryPush(Sample(10, 20));
+	Sample? pop1 = spsc.takeReader().tryPop();
+	MPSCRing<Sample> mpsc = MPSCRing<Sample>(8);
+	bool ok2 = mpsc.tryPush(Sample(30, 40));
+	Sample? pop2 = mpsc.takeReader().tryPop();
+
+	Console.print(f"{al},{alS}|{v[1].a},{v[1].b}|{raw.length},{asU64[0]},{asU64[1]}|{ok1},{pop1.left || 0},{ok2},{pop2.right || 0}");
+}
+
+struct Inner {
+	public f32 a = 1.0;
+	public f32 b = 2.0;
+}
+
+/// As the shaders have it: a vector of three is aligned to 16 bytes and leaves the last 4 to the next field.
+struct Particle {
+	public f32x3 pos;
+	public f32 mass = 1.0;
+	public Inner extra;
+}
+
+@align(64) struct AlignedCell {
+	public u32 tag;
+	public f32 val;
+}
+
+/// The number is read from the memory of two structs, so it shows what the program does and not only what the compiler says.
+@test void theFieldsOfAStructAreWhereAShaderExpectsThem() {
+	MemoryRange<Particle> particles = MemoryRange.allocate<Particle>(2);
+	particles[0] = Particle(f32x3(1.0, 2.0, 3.0), 4.0, Inner(5.0, 6.0));
+	particles[1] = Particle(f32x3(7.0, 8.0, 9.0), 10.0, Inner(11.0, 12.0));
+	MemoryRange<f32> numbers = particles.asBytes().reinterpret<f32>();
+	Expect.equal(numbers.length, 16);
+	Expect.equal(f"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[4]} {numbers[5]} {numbers[6]}", "1 2 3 4 5 6");
+	Expect.equal(f"{numbers[8]} {numbers[9]} {numbers[10]} {numbers[12]} {numbers[13]} {numbers[14]}", "7 8 9 10 11 12");
+	Expect.equal(@sizeOf<Inner>(), 8);
+	Expect.equal(@sizeOf<Particle>(), 32);
+	Expect.equal(@alignOf<Particle>(), 16);
+	MemoryRange<AlignedCell> cells = MemoryRange.allocate<AlignedCell>(2);
+	cells[0] = AlignedCell(1, 2.0);
+	cells[1] = AlignedCell(3, 4.0);
+	MemoryRange<u32> words = cells.asBytes().reinterpret<u32>();
+	Expect.equal(words.length, 32);
+	Expect.equal(f"{words[0]} {words[16]}", "1 3");
+	Expect.equal(@sizeOf<AlignedCell>(), 64);
+	Expect.equal(@alignOf<AlignedCell>(), 64);
+}

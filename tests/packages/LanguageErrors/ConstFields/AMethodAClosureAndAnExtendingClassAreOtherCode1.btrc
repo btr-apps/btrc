@@ -1,0 +1,243 @@
+//! Only the constructors of its own type set a `public const` field, and what a program has tested about one holds as long as its object.
+
+class Track {
+	public const string name;
+	public const i64 plays = 3;
+	public i64 heard = 0;
+
+	public Track(string name, i64 plays = 3) {
+		self.name = name;
+		if (plays != 3) {
+			self.plays = plays;
+		}
+	}
+}
+
+struct Size {
+	public const i64 width;
+	public const i64 height = 2;
+}
+
+struct Spot {
+	public i64 x = 0;
+
+	@mut public void move() {
+		self.x += 1;
+	}
+}
+
+class Holder {
+	public const Spot spot = Spot();
+	public const Vector<i64> list = [1, 2];
+	public const i64[3] cells = [1, 2, 3];
+
+	public Holder() {}
+}
+
+class Box<T> {
+	public const T value;
+
+	public Box(T value) {
+		self.value = value;
+	}
+}
+
+class Song {
+	public const i64 plays = 1;
+
+	public Song() {}
+
+	void set() {
+		self.plays = 2; // 7: error E0108: 'plays' is const: only the constructors of 'Song' can set it
+	}
+}
+
+void aMethodAClosureAndAnExtendingClassAreOtherCode1() {}
+
+struct Part {
+	@range(min = 0) public const i64 at;
+}
+
+void aStructKeepsTheRangeOfAConstFieldWhateverMakesIt1() {
+	i64 below = -1;
+	Part part = Part(below); // 19: error E0142: argument isn't proven >= 0
+}
+
+void aStructKeepsTheRangeOfAConstFieldWhateverMakesIt4() {
+	MemoryRange<u8> bytes = MemoryRange.allocate(64);
+	Console.print(bytes.reinterpret<Part>()[0].at); // 34: error E0103: expected a bitwise, found Part
+}
+
+class Row {
+	public i64 x = 1;
+	public const Row? next;
+	public Row? open = null;
+	private Row? hidden = null;
+	public Row(Row? next) {
+		self.next = next;
+	}
+	public Row? shown() {
+		return self.hidden;
+	}
+	public void hide() {
+		self.hidden = null;
+	}
+	public i64 inside() {
+		if (self.hidden != null) {
+			self.hide();
+			return 1;
+		}
+		return 0;
+	}
+}
+
+struct Place {
+	public const Row? row;
+	public i64 n = 0;
+	public Place(Row? row) {
+		self.row = row;
+	}
+}
+
+Row make() {
+	return Row(null);
+}
+
+void aTestForNullTellsNothingAboutAnotherValue1() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.open != null) {
+		Console.print(row.open.x); // 25: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue2() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.shown() != null) {
+		Console.print(row.shown().x); // 28: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue3() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.next == null) {
+		Console.print(row.next.x); // 25: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue4() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.next != null) {
+		Console.print(row.next.next.x); // 30: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue5() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.next != null) {
+		Console.print(other.next.x); // 27: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue6() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.next != null) {
+		row = other;
+		Console.print(row.next.x); // 25: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue7() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (row.next != null) {
+		while (row.x < 3) {
+			Console.print(row.next.x); // 26: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+			row = other;
+		}
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue8() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	Function<void()> swap = () => {
+		row = other;
+	};
+	if (row.next != null) {
+		swap();
+		Console.print(row.next.x); // 25: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue9() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (make().next != null) {
+		Console.print(make().next.x); // 28: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void aTestForNullTellsNothingAboutAnotherValue10() {
+	Row row = make();
+	Row other = make();
+	Place place = Place(row);
+	if (place.row != null) {
+		place = Place(null);
+		Console.print(place.row.x); // 26: error E0119: this may have no value: put it in a variable, and check that with `!= null` first
+	}
+}
+
+void otherCodeCannotSetOneOrAPartOfOne1() {
+	Track track = Track("a");
+	track.plays = 4; // 7: error E0108: 'plays' is const: only the constructors of 'Track' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne2() {
+	Track track = Track("a");
+	track.plays += 4; // 7: error E0108: 'plays' is const: only the constructors of 'Track' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne3() {
+	Track track = Track("a");
+	track.plays++; // 7: error E0108: 'plays' is const: only the constructors of 'Track' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne4() {
+	Size size = Size(4);
+	size.width = 5; // 6: error E0108: 'width' is const: only the constructors of 'Size' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne5() {
+	Holder holder = Holder();
+	holder.spot.x = 4; // 8: error E0108: 'spot' is const: only the constructors of 'Holder' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne6() {
+	Holder holder = Holder();
+	holder.spot.move(); // 8: error E0108: 'spot' is const: only the constructors of 'Holder' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne7() {
+	Holder holder = Holder();
+	holder.cells[0] = 4; // 8: error E0108: 'cells' is const: only the constructors of 'Holder' can set it
+}
+
+void otherCodeCannotSetOneOrAPartOfOne8() {
+	Box<i64> box = Box<i64>(5);
+	box.value = 6; // 5: error E0108: 'value' is const: only the constructors of 'Box' can set it
+}

@@ -1,0 +1,12 @@
+//! Type arguments that a call writes out.
+
+T first<T>(T a, T b) {
+	return a;
+}
+
+/// The types that a call writes out are the ones it has: a wider argument doesn't change them.
+void aCallCanWriteOutItsTypeArguments() {
+	i32 small = 3;
+	i64 n = 4;
+	Console.print(first<i32>(small, n)); // 34: error E0103: expected i32, found i64
+}
