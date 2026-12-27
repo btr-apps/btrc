@@ -209,7 +209,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		IUIDrawnView view = window.openDrawnView(self);
 		self.view = view;
 		try {
-			DrawnScreen screen = screens.open(view, self.controls.rows, self.pixelsWide, self.pixelsHigh);
+			DrawnScreen screen = screens.open(self, view, self.controls.rows, self.pixelsWide, self.pixelsHigh);
 			self.controls.objects.use(screen.objects);
 			self.screen = screen;
 			self.screens = screens;
@@ -313,6 +313,7 @@ public class DrawnBackend implements IUIBackend, IUIDrawnControls, IUIDrawnConte
 		if (screen == null || view == null || session == null) {
 			return false;
 		}
+		self.screens?.letEndedGo();
 		// After a rest it's one period of the display, and not the whole rest.
 		f64 seconds = self.isMoving ? Math.max(0.0, f64(seenAt - self.seenAt) / NANOS_IN_A_SECOND) : 1.0 / session.displayRefreshHz;
 		self.seenAt = seenAt;

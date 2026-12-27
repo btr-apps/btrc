@@ -2,7 +2,7 @@
 
 import Library.GPU.{Backend, CommandEncoder, Device, PipelineDesc};
 import Library.UI.Backends.DrawnWindow;
-import Library.UI.Drawn.DrawnObjects;
+import Library.UI.Drawn.{DrawnBackend, DrawnObjects};
 import Library.UI.Painter.{DrawList, GPUPainter, PaintTarget};
 
 /// What the GPU calls the surface of a system.
@@ -30,7 +30,8 @@ class DrawnScreen {
 	private const GPUPainter painter;
 	/// The small lit things in the window.
 	const DrawnObjects objects;
-	/// Whether the window has closed.
+	/// The window, and whether it has closed.
+	@weak DrawnBackend? window = null;
 	bool isEnded = false;
 	/// Records one frame. It's made for the first one and kept.
 	private Function<void(GPUCommandEncoder, SwapchainFrame)>? record = null;

@@ -1,6 +1,5 @@
 //! DrawnScreens: how a theme that draws its controls gets into the windows of an app, and what these windows share.
 
-import Library.Core.Concurrency.MainQueue;
 import Library.GPU.{Device, NativeDevice};
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Drawn.{DrawnBackend, DrawnScreen};
@@ -13,8 +12,8 @@ class DrawnScreens implements IUIDrawer {
 	private const GPUDevice device = openNativeDevice();
 	const TextSetter letters = TextSetter();
 	private const Vector<DrawnScreen> all = [];
-	/// Hears of screens whose window has closed, once no handler runs.
-	private MainQueue<i64>? ended = null;
+	/// Whether there are screens whose window has closed.
+	private bool hasEnded = false;
 
 	DrawnScreens() {}
 
@@ -26,27 +25,37 @@ class DrawnScreens implements IUIDrawer {
 			return known;
 		}
 		DrawnScreens made = DrawnScreens();
-		made.ended = MainQueue<i64>((_count) => {
-			@weak(made)?.closeEnded();
-		});
 		drawers.add(made);
 		return made;
 	}
 
-	/// Shows `list` in `view`, which is `width` by `height` pixels large, until `end`.
-	DrawnScreen open(IUIDrawnView view, DrawList list, i32 width, i32 height) {
+	/// Shows the list of `window` in `view`, which is `width` by `height` pixels large, until `end`.
+	DrawnScreen open(DrawnBackend window, IUIDrawnView view, DrawList list, i32 width, i32 height) {
+		self.letEndedGo();
 		DrawnScreen screen = DrawnScreen.open(view, self.device, list, width, height);
+		screen.window = window;
 		self.all.push(screen);
 		return screen;
 	}
 
-	/// Lets go of `screen` soon.
+	/// Hears that the window of `screen` has closed. What it has on the GPU goes in the next frame of another window, or when one opens.
 	void end(DrawnScreen screen) {
 		screen.isEnded = true;
-		self.ended.sender?.send(1);
+		self.hasEnded = true;
+		for each in self.all {
+			if (!each.isEnded) {
+				each.window?.askForFrame();
+				return;
+			}
+		}
 	}
 
-	private void closeEnded() {
+	/// Lets go of the screens whose windows have closed. No handler calls it.
+	void letEndedGo() {
+		if (!self.hasEnded) {
+			return;
+		}
+		self.hasEnded = false;
 		for (i64 i = self.all.length - 1; i >= 0; i -= 1) {
 			if (self.all[i].isEnded) {
 				self.all.removeAt(i);
