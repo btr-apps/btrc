@@ -11,15 +11,20 @@ now. No time is compared, so checkouts and branches can share the folder, which 
 
 What a test needs is in units: a file, the whole of `engine/` or `spec/`, a package of `stdlib/` or `tools/`. Of the world outside it is
 the system's version, the variables that btrc and compilers look at, each program and library that it starts or loads, and what it found
-with a pattern, such as the headers in the Nix store. A Python program that it starts isn't watched. What that can reach counts instead:
-the engine, the language, the tools that the engine runs, and each library package that the packages in its arguments name, with all that
-those use. If it has no package there, all of `stdlib/` counts.
+with a pattern, such as the headers in the Nix store. A file or a program that wasn't there when it asked counts too.
+
+No program that a test starts is watched. For one in Python, what it can reach counts: the engine, the language, the tools that the engine
+runs, and each library package that the packages in its arguments name, with all that those use, or all of `stdlib/` if it has no package
+there. For a tool of btrc it is that tool with what it uses. A program that a test has built counts by the build, which is watched, and by
+the files of the repository that its arguments and its source name. Of any other program it is the program itself, and all of the repository
+for one that searches there, such as git or grep. So nobody sees what such a program finds by itself outside of the repository, a file that
+it makes up the name of, or a server that it asks.
 
 A test that skips itself while it runs always runs, since nothing else shows whether it still has to. So does one with a line
 `RUNS_ALWAYS = "why"` in its class or file. `READS = ["docs"]` there names what this can't see: what a program reads that isn't named in
-its arguments or its source. Nobody sees a question whether a file exists if the answer was no.
+its arguments or its source.
 
-A class that took more than LONG seconds is divided, so that its tests run side by side.
+A class that took more than LONG seconds is divided, so that its tests run side by side. One with a common start is after ALIKE.
 BTRC_FORGET=1 lists every test. The run that decides about a release uses it.
 """
 
@@ -28,6 +33,7 @@ from __future__ import annotations
 import ast
 import collections
 import contextlib
+import functools
 import glob
 import hashlib
 import json
@@ -40,13 +46,12 @@ import tempfile
 import time
 import tomllib
 import unittest
-from functools import cache
 from pathlib import Path
 
 ROOT = Path(os.environ.get("BTRC_KEPT_ROOT") or Path(__file__).resolve().parents[1])
 KEPT = Path(os.environ.get("BTRC_KEPT_CLASSES") or "~/.cache/btrc/kept-classes").expanduser()
 RECORDS = 8  # of the same tests, for as many branches
-LONG = 60
+LONG, ALIKE = 60, 600  # seconds. Tests with a common start often share a store too, and alone each fills its own.
 IGNORED = {"build", "__pycache__", ".git", ".suite", ".ruff_cache"}
 # The packages of tools/ that the engine itself runs. Those behind a command of btrc-build are in `TOOLS` of its cli.py.
 RUN_BY_ENGINE = ("binder", "declarations", "declaration-readers", "formatter", "packages", "shader-writer", "tool-requests")
@@ -70,6 +75,36 @@ class Watch:
     def __init__(self, log: Path):
         self.log, self.root, self.seen, self.busy = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND), str(ROOT) + os.sep, set(), False
         sys.addaudithook(self.hook)
+        for name in ("stat", "lstat", "access"):  # these raise no event
+            self.wrap(name, getattr(os, name))
+
+    def wrap(self, name: str, asked) -> None:
+        """Notes the paths for which a function of `os` says that nothing is there."""
+        @functools.wraps(asked)
+        def wrapped(path, *arguments, **options):
+            try:
+                found = asked(path, *arguments, **options)
+            except OSError:
+                self.absent(path, options)
+                raise
+            if found is False:
+                self.absent(path, options)
+            return found
+
+        for each in (os.supports_dir_fd, os.supports_effective_ids, os.supports_fd, os.supports_follow_symlinks):
+            if asked in each:
+                each.add(wrapped)
+        setattr(os, name, wrapped)
+
+    def absent(self, path, options: dict) -> None:
+        if self.busy or options.get("dir_fd") is not None or not isinstance(path, (str, bytes, os.PathLike)):
+            return
+        self.busy = True
+        path = os.path.abspath(os.fsdecode(path))
+        if (path.startswith(self.root) or not hidden(path)) and not os.path.lexists(path):
+            if not IGNORED & {*path.removeprefix(self.root).split("/")}:
+                self.note("absent", path)
+        self.busy = False
 
     def note(self, *what) -> None:
         if what not in self.seen:
@@ -101,9 +136,13 @@ class Watch:
 
     def listed(self, path=".", *_) -> None:
         if isinstance(path, (str, bytes, os.PathLike)):
-            path = os.path.abspath(os.fsdecode(path or "."))
-            if (path + os.sep).startswith(self.root) and not from_tools(sys._getframe(2)):
-                self.note("names", os.path.relpath(path, ROOT))
+            path, frame = os.path.abspath(os.fsdecode(path or ".")), sys._getframe(2)
+            if (path + os.sep).startswith(self.root):
+                # Which modules a process has is known, so a look for them is none.
+                if not from_tools(frame) and not called_by(frame, "importlib._bootstrap_external>"):
+                    self.note("names", os.path.relpath(path, ROOT))
+            elif not (path + os.sep).startswith("/nix/store/") and not hidden(path):
+                self.note("outside", path)
 
     def globbed(self, pattern, *_) -> None:
         if os.path.isabs(pattern := os.fsdecode(pattern)) and not pattern.startswith((self.root, tempfile.gettempdir())):
@@ -161,7 +200,7 @@ def named(text: str, cwd: str) -> list[str]:
 
 # Units of the repository
 
-@cache
+@functools.cache
 def packages(folder: str) -> dict[str, tuple[str, dict]]:
     """The packages below a folder of the repository, by name: where each is, and its manifest."""
     found = {}
@@ -194,7 +233,7 @@ def tool(name: str) -> set[str]:
     return {f"tools/{name}", "stdlib/Core"} | reached(tomllib.loads((folder / "btrc.toml").read_text()), folder, set())
 
 
-@cache
+@functools.cache
 def roots() -> list[str]:
     """The folders that are units of their own, the longest first."""
     return sorted({"engine", "spec", *(place for folder in ("stdlib", "tools") for place, _ in packages(folder).values())}, key=len, reverse=True)
@@ -303,10 +342,8 @@ def units(log: Path, test: str) -> set[str]:
         match kind:
             case "names":
                 listed.add(what[0])
-            case "outside":
-                found.add(f"outside:{what[0]}")
-            case "pattern":
-                found.add(f"pattern:{what[0]}")
+            case "outside" | "pattern" | "absent":
+                found.add(f"{kind}:{what[0]}")
             case "program":
                 found |= of_program(*what, file)
     for module in [*sys.modules.values()]:
@@ -352,13 +389,13 @@ def files(folder: Path) -> list[Path]:
     return found
 
 
-@cache
+@functools.cache
 def inside(name: str) -> list[str]:
     """The files of a unit."""
     return [name] if name in state() else [each for each in state() if name == "." or each.startswith(name + "/")]
 
 
-@cache
+@functools.cache
 def digest(name: str) -> str:
     """A hash of what a unit has in it, or nothing if it isn't there."""
     kind, _, what = name.partition(":")
@@ -369,6 +406,8 @@ def digest(name: str) -> str:
     if what and kind == "program":
         path = os.path.realpath(what)
         return of(path) if path.startswith("/nix/store/") else of_file(Path(path))
+    if what and kind == "absent":
+        return "it is there" if os.path.lexists(what) else ""
     if what and kind == "outside":
         return of(sorted(os.listdir(what))) if os.path.isdir(what) else of_file(Path(what))
     return of([(each, state()[each][-1]) for each in inside(name)]) if inside(name) else ""
@@ -385,7 +424,7 @@ def of_file(path: Path) -> str:
         return ""
 
 
-@cache
+@functools.cache
 def system() -> str:
     """What the computer is, as far as a test can find out: its system and the variables that btrc or a compiler looks at. On a Mac the
     programs in /usr/bin only start those of the developer tools."""
@@ -397,7 +436,7 @@ def system() -> str:
 
 # Records
 
-@cache
+@functools.cache
 def records(name: str) -> list[dict]:
     """What is known of the tests of a class, the newest first."""
     found = sorted((KEPT / name).glob("*.json"), key=lambda each: each.stat().st_mtime, reverse=True)
@@ -407,10 +446,11 @@ def records(name: str) -> list[dict]:
 def keep(name: str, needs: set[str], tests: list[str], skipped: dict[str, str]) -> str:
     """Writes the record of tests that have passed, or returns why it didn't."""
     for each in sorted(needs):
-        if not each.startswith(("pattern:", "names:", "program:", "outside:")):
+        if not each.startswith(("pattern:", "names:", "program:", "outside:", "absent:")):
             if other := next((file for file in inside(each) if stamps(ROOT / file) != state()[file][:-1]), ""):
                 return f"{other} has changed since the tests began"
-    text = json.dumps({"system": system(), "tests": sorted(tests), "skipped": skipped, "needs": {each: digest(each) for each in sorted(needs)}}, indent=1)
+    record = {"system": system(), "tests": sorted(tests), "skipped": skipped, "needs": {each: digest(each) for each in sorted(needs)}}
+    text = json.dumps(record, indent=1)
     folder = KEPT / name
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as file:
@@ -547,7 +587,7 @@ def show(times: str, only: list[str]) -> None:
         for each in [each for each, test in left.items() if len(left) < len(single) and decorated(test) is not None]:
             print(f"skipped {decorated(left.pop(each))!r}", file=sys.stderr)  # it would only say again why it doesn't run here
         whole = max(took.get(name, 0), sum(took.get(each, 0) for each in single))
-        if len(left) == len(single) and (len(single) == 1 or whole < (LONG * 4 if shared_start(tests[0]) else LONG)):
+        if len(left) == len(single) and (len(single) == 1 or whole < (ALIKE if shared_start(tests[0]) else LONG)):
             lines.append((whole or 1e9, name, len(single)))
         elif left:
             lines += [(took.get(each, whole / len(single) or 1e9), each, 1) for each in left]

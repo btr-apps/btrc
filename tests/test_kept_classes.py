@@ -34,6 +34,8 @@ TESTS = {"test_words": "import helper\n\n\nclass Words(unittest.TestCase):\n    
                        "            self.skipTest('no Metal here')\n",
          "test_always": "RUNS_ALWAYS = 'it asks the clock'\n\n\nclass Always(unittest.TestCase):\n    def test_one(self):\n        pass\n",
          "test_reads": "READS = ['docs']\n\n\nclass Reads(unittest.TestCase):\n    def test_one(self):\n        pass\n",
+         "test_asks": "import helper\nfrom pathlib import Path\n\n\nclass Asks(unittest.TestCase):\n    def test_one(self):\n"
+                      "        self.assertFalse(Path(helper.__file__).with_name('phone').exists())\n",
          "test_fails": "class Fails(unittest.TestCase):\n    def test_one(self):\n        self.fail('always')\n"}
 BUILDS = ["test_runs.Runs", "test_uses.Uses"]
 EACH_TIME = ["test_always.Always", "test_fails.Fails", "test_skips.Skips.test_there"]
@@ -94,7 +96,7 @@ class KeptClasses(unittest.TestCase):
         self.assertEqual(self.listed(), EACH_TIME)
 
     def test_a_helper_of_a_helper(self):
-        self.assertEqual(self.changed("tests/second.py"), ["test_words.Words"])
+        self.assertEqual(self.changed("tests/second.py"), ["test_asks.Asks", "test_words.Words"])
 
     def test_the_file_of_the_tests(self):
         self.assertEqual(self.changed("tests/test_words.py"), ["test_words.Words"])
@@ -126,6 +128,11 @@ class KeptClasses(unittest.TestCase):
         (self.root / "stdlib/A/More.btrc").unlink()
         os.utime(self.root / "stdlib/A/A.btrc")
         self.assertEqual(self.listed(), EACH_TIME)
+
+    def test_a_file_that_was_not_there(self):
+        self.write("tests/phone", "")
+        self.addCleanup((self.root / "tests/phone").unlink)
+        self.assertEqual([each for each in self.listed() if each not in EACH_TIME], ["test_asks.Asks"])
 
     def test_another_compiler_or_a_wish(self):
         everything = sorted(f"{name}.{re.search(r'class (\w+)', text)[1]}" for name, text in TESTS.items())
