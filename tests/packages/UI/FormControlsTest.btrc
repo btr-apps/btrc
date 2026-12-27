@@ -177,10 +177,11 @@ import Library.UI.View.{Form, UI, View};
 		], gap = 6.0)).mount(session.host);
 		session.sync();
 
-		// DateField: display, arrow day stepping, Shift+Up month stepping (Jan 31 -> Feb 28), typed ISO parse.
+		// DateField: display, epoch-day valueOf, arrow day stepping, Shift+Up month stepping (Jan 31 -> Feb 28), typed ISO parse.
 		Handle<View> dayH = session.tree.findByTag("day_field");
 		Expect.equal(session.tree.kindOf(dayH), ControlKind.DateField);
 		Expect.equal(session.tree.textOf(dayH), "2026-01-31");
+		Expect.near(session.tree.valueOf(dayH), f64(DateTime.daysFromCivil(2026, 1, 31)));
 		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.Focus(dayH)));
 		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Shift+Up")));
 		session.sync();
@@ -195,15 +196,18 @@ import Library.UI.View.{Form, UI, View};
 		session.sync();
 		Expect.equal(day.value.month, 12);
 		Expect.equal(day.value.day, 26);
+		Expect.near(session.tree.valueOf(dayH), f64(DateTime.daysFromCivil(2026, 12, 26)));
 
-		// ColorField: hex display + hex parsing + dispatchColor.
+		// ColorField: hex display + RGBA valueOf + hex parsing + dispatchColor.
 		Handle<View> colH = session.tree.findByTag("color_field");
 		Expect.equal(session.tree.kindOf(colH), ControlKind.ColorField);
 		Expect.equal(session.tree.textOf(colH), "#FF8000");
+		Expect.near(session.tree.valueOf(colH), f64(Color(255, 128, 0, 255).rgba));
 		Expect.isTrue(dispatchColor(session.host, colH, Color(16, 32, 48, 255)));
 		session.sync();
 		Expect.equal(clipColor.value, Color(16, 32, 48, 255));
 		Expect.equal(session.tree.textOf(colH), "#102030");
+		Expect.near(session.tree.valueOf(colH), f64(Color(16, 32, 48, 255).rgba));
 		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.TextInput(colH, "#0F8")));
 		Expect.isTrue(session.dispatchEvent(UISyntheticEvent.KeyPress("Return")));
 		session.sync();

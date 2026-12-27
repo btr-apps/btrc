@@ -17,6 +17,8 @@ import Library.UI.Tree.{ControlHost, FormParts, ViewTree};
 import Library.UI.View.{UI, View};
 
 const f64 RANGE_KEY_STEP = 0.05;
+const f64 DATE_DAY_LIMIT = 1000000000.0;
+const f64 COLOR_RGBA_MAX = 4294967295.0;
 
 /// Default step increment for a numeric field when the caller passes 0.
 f64 defaultNumberStep(ParameterRange range, Unit unit) {
@@ -283,6 +285,7 @@ View numberView(IValue<f64> value, f64 min, f64 max, f64 step, Unit unit) {
 View dateView(IValue<DateTime> value, DateStyle style) {
 	Field<DateTime>? fieldObj = value as Field<DateTime>?;
 	View view = View(ControlKind.DateField).with((host, node) => {
+		host.tree.setRange(node, -DATE_DAY_LIMIT, DATE_DAY_LIMIT);
 		host.handlersFor(node).valueText = () => formatFieldDate(value.peek(), style, @weak(host).look.person.locale || "");
 		host.handlersFor(node).step = (_node, delta) => {
 			UI.edit<DateTime>(value, addDays(value.peek(), delta), DragPhase.End);
@@ -350,6 +353,7 @@ View dateView(IValue<DateTime> value, DateStyle style) {
 View colorView(IValue<Color> value) {
 	Field<Color>? fieldObj = value as Field<Color>?;
 	View view = View(ControlKind.ColorField).with((host, node) => {
+		host.tree.setRange(node, 0.0, COLOR_RGBA_MAX);
 		host.handlersFor(node).valueText = () => formatHexColor(value.peek());
 		host.handlersFor(node).color = (_node, chosen) => {
 			UI.edit<Color>(value, chosen, DragPhase.End);
