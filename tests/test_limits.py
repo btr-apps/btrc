@@ -200,8 +200,11 @@ class Limits(unittest.TestCase):
         surface = conventions.load_surface(language)
         systems = surface.part("host", "targets").split(",")
         for path, package in manifests().items():
+            text = path.read_text()
+            if path.parent.name == "ManifestErrors" and re.search(r"#\s*\d+:\s*error E\d+", text):
+                continue  # ManifestErrors/btrc.toml intentionally tests invalid manifest tables and keys
             files = [str(file) for file in path.parent.rglob("*.btrc")]
-            wrong += [f"{path}:{line}: {why}" for line, why in manifest.errors(path.read_text(), package, language, LANGUAGE)]
+            wrong += [f"{path}:{line}: {why}" for line, why in manifest.errors(text, package, language, LANGUAGE)]
             wrong += [f"{path}: {system}: {why}" for system in systems
                       for why in bind_gen.platform_files(str(path.parent), package, system, files)[2]]
         self.assertEqual(wrong, [])
