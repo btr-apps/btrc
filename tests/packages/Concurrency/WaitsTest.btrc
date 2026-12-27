@@ -31,6 +31,7 @@ import Library.Testing.Test;
 }
 
 @test void aThreadThatWaitsUsesNoProcessor() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["true"]);
 	
             Mutex<bool> isReady = Mutex<bool>(false);
@@ -144,6 +145,7 @@ Console.print(total.lock().value);
 
 /// Whoever wakes the thread holds the mutex until the limit has passed.
 @test void theTimeThatIsLeftIsWhatIsLeftOnceTheMutexIsLockedAgain() {
+	Test.needs(TestNeed.Threads);
 	Test.prints(["0"]);
 	
             Mutex<bool> isReady = Mutex<bool>(false);
