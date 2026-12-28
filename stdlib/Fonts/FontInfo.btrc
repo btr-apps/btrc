@@ -1,0 +1,226 @@
+//! FontInfo: reads the family name, weight and style of each face in a TrueType, OpenType or collection font file.
+
+import Library.Fonts.FontPart;
+
+const u32 SFNT_TRUETYPE = 0x00010000;
+const u32 SFNT_APPLE = 0x74727565;
+const u32 SFNT_OPENTYPE = 0x4F54544F;
+const u32 SFNT_COLLECTION = 0x74746366;
+const i64 MOST_FACES = 64;
+const i64 MOST_TABLES = 64;
+const i64 MOST_NAMES = 4096;
+const i64 MOST_AXES = 32;
+const i64 MOST_BYTES = 67108864;
+const i64 ENGLISH_US = 0x0409;
+
+/// Metadata of one font face read from a TrueType, OpenType, or collection file.
+public struct FontFaceInfo {
+	/// The family name that systems and browsers know this font by.
+	public const string family;
+	/// The lightest and heaviest CSS weights this face covers (`400`..`400` for regular, `100`..`900` for a variable font).
+	public const i64 minWeight;
+	public const i64 maxWeight;
+	/// Whether this face is italic or oblique.
+	public const bool isItalic;
+}
+
+/// Reads metadata for each face in `bytes` (`.ttf`, `.otf`, `.ttc`, or `.otc`). Returns an empty list if `bytes` is not a valid SFNT file.
+public Vector<FontFaceInfo> readFontFaces(const MemoryRange<u8> bytes) {
+	Vector<FontFaceInfo> faces = [];
+	if (bytes.length < 12 || bytes.length > MOST_BYTES) {
+		return faces;
+	}
+	try {
+		FontPart file = FontPart(bytes);
+		u32 kind = u32(file.u32At(0));
+		if (kind == SFNT_COLLECTION) {
+			i64 count = file.u32At(8);
+			if (count < 1 || count > MOST_FACES) {
+				return faces;
+			}
+			file.require(12, count, 4);
+			for (i64 i = 0; i < count; i += 1) {
+				FontFaceInfo? face = readFaceAt(file, file.u32At(12 + i * 4));
+				if (face != null) {
+					faces.push(face);
+				}
+			}
+			return faces;
+		}
+		FontFaceInfo? one = readFaceAt(file, 0);
+		if (one != null) {
+			faces.push(one);
+		}
+	} catch (FormatError ignored) {}
+	return faces;
+}
+
+/// The family name of the first face in `bytes`, or null if `bytes` is not a valid SFNT font or has no family name.
+public string? fontFamilyName(const MemoryRange<u8> bytes) {
+	Vector<FontFaceInfo> faces = readFontFaces(bytes);
+	return faces.isEmpty ? null : faces[0].family;
+}
+
+FontFaceInfo? readFaceAt(FontPart file, i64 offset) {
+	if (offset < 0 || offset > file.length - 12) {
+		return null;
+	}
+	u32 kind = u32(file.u32At(offset));
+	if (kind != SFNT_TRUETYPE && kind != SFNT_APPLE && kind != SFNT_OPENTYPE) {
+		return null;
+	}
+	i64 count = file.u16At(offset + 4);
+	if (count < 1 || count > MOST_TABLES) {
+		return null;
+	}
+	file.require(offset + 12, count, 16);
+	FontPart? nameTable = null;
+	FontPart? os2Table = null;
+	FontPart? headTable = null;
+	FontPart? fvarTable = null;
+	for (i64 i = 0; i < count; i += 1) {
+		i64 at = offset + 12 + i * 16;
+		i64 start = file.u32At(at + 8);
+		i64 length = file.u32At(at + 12);
+		if (start < 0 || length < 0 || start > file.length || length > file.length - start) {
+			continue;
+		}
+		string tag = string.fromBytes(file.bytes.subrange(at, 4));
+		if (tag == "name") {
+			nameTable = FontPart(file.bytes.subrange(start, length));
+		} else if (tag == "OS/2") {
+			os2Table = FontPart(file.bytes.subrange(start, length));
+		} else if (tag == "head") {
+			headTable = FontPart(file.bytes.subrange(start, length));
+		} else if (tag == "fvar") {
+			fvarTable = FontPart(file.bytes.subrange(start, length));
+		}
+	}
+	string? family = nameTable == null ? null : readFamilyName(nameTable);
+	if (family == null || family.isEmpty) {
+		return null;
+	}
+	i64 minWeight = 400;
+	i64 maxWeight = 400;
+	bool isItalic = false;
+	if (os2Table != null && os2Table.length >= 64) {
+		i64 weight = os2Table.u16At(4);
+		if (weight >= 1 && weight <= 1000) {
+			minWeight = weight;
+			maxWeight = weight;
+		}
+		i64 selection = os2Table.u16At(62);
+		isItalic = (selection & 0x0201) != 0;
+	} else if (headTable != null && headTable.length >= 46) {
+		i64 style = headTable.u16At(44);
+		if ((style & 1) != 0) {
+			minWeight = 700;
+			maxWeight = 700;
+		}
+		isItalic = (style & 2) != 0;
+	}
+	if (fvarTable != null && fvarTable.length >= 16) {
+		i64 first = fvarTable.u16At(4);
+		i64 axes = fvarTable.u16At(8);
+		i64 size = fvarTable.u16At(10);
+		if (axes > 0 && axes <= MOST_AXES && size >= 20 && first + axes * size <= fvarTable.length) {
+			for (i64 i = 0; i < axes; i += 1) {
+				i64 at = first + i * size;
+				if (string.fromBytes(fvarTable.bytes.subrange(at, 4)) == "wght") {
+					i64 low = i64(Math.round(f64(fvarTable.i32At(at + 4)) / 65536.0));
+					i64 high = i64(Math.round(f64(fvarTable.i32At(at + 12)) / 65536.0));
+					if (low >= 1 && high <= 1000 && low <= high) {
+						minWeight = low;
+						maxWeight = high;
+					}
+				}
+			}
+		}
+	}
+	return FontFaceInfo(family, minWeight, maxWeight, isItalic);
+}
+
+/// Reads the best family name from an SFNT `name` table, preferring typographic family (ID 16) over legacy family (ID 1).
+string? readFamilyName(FontPart table) {
+	if (table.length < 6) {
+		return null;
+	}
+	i64 count = table.u16At(2);
+	i64 storage = table.u16At(4);
+	if (count < 1 || count > MOST_NAMES || storage > table.length) {
+		return null;
+	}
+	table.require(6, count, 12);
+	string? best = null;
+	i64 bestRank = -1;
+	for (i64 i = 0; i < count; i += 1) {
+		i64 at = 6 + i * 12;
+		i64 platform = table.u16At(at);
+		i64 encoding = table.u16At(at + 2);
+		i64 language = table.u16At(at + 4);
+		i64 nameId = table.u16At(at + 6);
+		if (nameId != 1 && nameId != 16) {
+			continue;
+		}
+		i64 rank = nameRank(nameId, platform, encoding, language);
+		if (rank <= bestRank) {
+			continue;
+		}
+		i64 length = table.u16At(at + 8);
+		i64 offset = storage + table.u16At(at + 10);
+		if (length < 1 || offset < storage || offset > table.length || length > table.length - offset) {
+			continue;
+		}
+		string decoded = platform == 1 ? decodeMacRoman(table.bytes.subrange(offset, length)) : decodeUTF16BE(table.bytes.subrange(offset, length));
+		string trimmed = decoded.trim();
+		if (!trimmed.isEmpty) {
+			best = trimmed;
+			bestRank = rank;
+		}
+	}
+	return best;
+}
+
+/// Preference score for one SFNT `name` record, or -1 if its encoding is unsupported.
+i64 nameRank(i64 nameId, i64 platform, i64 encoding, i64 language) {
+	i64 base = nameId == 16 ? 10 : 0;
+	if (platform == 3 && (encoding == 1 || encoding == 10)) {
+		return base + (language == ENGLISH_US ? 5 : 3);
+	}
+	if (platform == 0) {
+		return base + (language == 0 ? 4 : 2);
+	}
+	if (platform == 1 && encoding == 0) {
+		return base + (language == 0 ? 2 : 1);
+	}
+	return -1;
+}
+
+string decodeUTF16BE(const MemoryRange<u8> bytes) {
+	StringBuilder out = StringBuilder(bytes.length);
+	for (i64 i = 0; i + 1 < bytes.length; i += 2) {
+		i32 unit = (i32(bytes[i]) << 8) | i32(bytes[i + 1]);
+		if (unit >= 0xD800 && unit <= 0xDBFF && i + 3 < bytes.length) {
+			i32 low = (i32(bytes[i + 2]) << 8) | i32(bytes[i + 3]);
+			if (low >= 0xDC00 && low <= 0xDFFF) {
+				out.appendChar(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+				i += 2;
+				continue;
+			}
+		}
+		if (unit != 0) {
+			out.appendChar(unit);
+		}
+	}
+	return out.toString();
+}
+
+string decodeMacRoman(const MemoryRange<u8> bytes) {
+	StringBuilder out = StringBuilder(bytes.length);
+	for byte in bytes {
+		if (byte >= 0x20 && byte < 0x7F) {
+			out.appendByte(byte);
+		}
+	}
+	return out.toString();
+}

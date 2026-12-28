@@ -7,6 +7,7 @@ From the repository root:
 import configparser
 import io
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -414,10 +415,11 @@ SINGER = """\
 import Library.System.App;
 
 void main() {
+	string missing = "help/none.txt";
 	try {
 		Console.print(f"Own.otf is {App.file("Own.otf").readBytes().length} bytes long");
 		Console.print(App.file("help/more/first.txt").readText());
-		App.file("help/none.txt").readBytes();
+		App.file(missing).readBytes();
 	} catch (PlatformError error) {
 		Console.print(error.message());
 	}
@@ -434,10 +436,11 @@ import Figtree.Figtree;
 import Library.System.App;
 
 void main() {
+	string missing = "Unused/none.ttf";
 	Console.print(figtree());
 	Console.print(App.file("Own.otf").readText());
 	try {
-		App.file("Unused/none.ttf").readBytes();
+		App.file(missing).readBytes();
 	} catch (PlatformError error) {
 		Console.print(error.message());
 	}
@@ -522,10 +525,267 @@ class AppleAppTests(unittest.TestCase):
             (package / "help/more/first.txt").write_text("how to hum")
             self.assertIn("\nhow to hum\n", printed(built))
             (package / "btrc.toml").write_text((package / "btrc.toml").read_text().replace('files = ["Own.otf", "help/"]', 'files = ["help/more/"]'))
+            # Literal `App.file("Own.otf")` is now rejected at build time once removed from `[app] files`.
+            missing_literal = build(package, room / "store", jobs=2)
+            self.assertTrue(any("E0144" in d and "Own.otf" in d for d in missing_literal.diagnostics), missing_literal.diagnostics)
+            # Dynamic lookup still compiles and reports the updated available list at runtime.
+            (package / "Main.btrc").write_text(SINGER.replace('App.file("Own.otf")', 'App.file(own)').replace('string missing = "help/none.txt";', 'string own = "Own.otf"; string missing = "help/none.txt";'))
             self.assertIn("App.file 'Own.otf': the app brings no such file. It has help/more/first.txt\n", printed(build(package, room / "store", jobs=2).executable))
+            (package / "Main.btrc").write_text(SINGER)
+            (package / "btrc.toml").write_text((package / "btrc.toml").read_text().replace('files = ["help/more/"]', 'files = ["Own.otf", "help/"]'))
             (package / "songs.png").write_bytes(square(1023))
             self.assertNotEqual(cli.main([*bundle, str(room / "small")]), 0)
             self.assertFalse([*(room / "small").glob("*.app")])
+
+
+def android_library(classes: tuple[str, ...] = (
+    "btrc/Songs\nandroid/app/Activity\nsystem\n",
+    "btrc/Playing\nandroid/app/Service\nsystem\n",
+)) -> bytes:
+    """Minimal synthetic ELF64 x86_64 shared library with Android NDK note and `btrc_java` class metadata."""
+    note = struct.pack("<III", 8, 4, 1) + b"Android\0" + struct.pack("<I", 29)
+    dynstr = b"\0libc.so\0"
+    dynamic = struct.pack("<QQ", 0, 0)
+    java = b"\0".join(each.encode() for each in classes) + b"\0"
+    names = [b"", b".shstrtab", b".note.android.ident", b".dynstr", b".dynamic", b"btrc_java"]
+    shstrtab, offsets = bytearray(), []
+    for name in names:
+        offsets.append(len(shstrtab))
+        shstrtab += name + b"\0"
+    payloads = [b"", bytes(shstrtab), note, dynstr, dynamic, java]
+    body, shdrs = bytearray(64), bytearray()
+    for name_off, data in zip(offsets, payloads):
+        at = len(body)
+        body += data
+        shdrs += struct.pack("<IIQQQQIIQQ", name_off, 1 if data else 0, 0, 0, at if data else 0, len(data), 0, 0, 1, 0)
+    shoff = len(body)
+    ehdr = struct.pack("<4sBBBBB7xHHIQQQIHHHHHH", b"\x7fELF", 2, 1, 1, 0, 0, 3, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(names), 1)
+    body[:64] = ehdr
+    return bytes(body + shdrs)
+
+
+def web_wasm_with_page(html: str) -> bytes:
+    """Minimal WebAssembly binary carrying `html` in a `btrc.page` custom section."""
+    def leb(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+    sec_name = b"btrc.page"
+    payload = leb(len(sec_name)) + sec_name + html.encode()
+    return b"\0asm\1\0\0\0" + bytes([0]) + leb(len(payload)) + payload
+
+
+FONT_THEME_AND_BUNDLE = """\
+import AppleApp.AppSignature;
+import BtrcDev.Bundle;
+import Library.Core.Concurrency.MainQueue;
+import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Reactive.Background;
+import Library.Fonts.FontInfo;
+import Library.System.{App, File, Path};
+import Library.UI.Theme;
+import Library.UI.Tree.Session;
+import Library.UI.View.{UI, View};
+
+void main(Vector<string> args) {
+	string mode = args[1];
+	if (mode == "fontinfo") {
+		Vector<FontFaceInfo> faces = readFontFaces(App.file("Inter.ttf").readBytes());
+		Console.print(f"{faces.length} {faces[0].family} {faces[0].minWeight}..{faces[0].maxWeight} {faces[0].isItalic}");
+		Vector<FontFaceInfo> bad = readFontFaces("not a font".toBytes());
+		Console.print(f"bad {bad.length} {fontFamilyName("not a font".toBytes()) || "none"}");
+		UISession session = UISession.headless(300, 200, 60.0);
+		try {
+			View label = UI.label("hello");
+			UI.window("FontFile", 300.0, 200.0).body(label).mount(session.host);
+			session.useTheme(Theme().fontFile("Inter.ttf"));
+			session.sync();
+			Console.print(f"before {session.tree.fontOf(label.handle).family || "system"}");
+			for (i64 step = 0; step < 50 && session.tree.fontOf(label.handle).family == null; step += 1) {
+				MainThread.waitForValues(100000000);
+				session.frame(0.016, () => {});
+			}
+			Console.print(f"after {session.tree.fontOf(label.handle).family || "system"}");
+		} finally {
+			session.close();
+		}
+	} else if (mode == "bundle") {
+		string target = args[2];
+		string pkg = args[3];
+		string exe = args[4];
+		string out = args[5];
+		JSONNode built = JSON.view(JSONValue.Object({
+			"target": JSONValue.Text(target),
+			"executable": JSONValue.Text(exe),
+			"outputs": JSONValue.Array([]),
+		}));
+		writeBundle(built, pkg, "release", out, Signer("", ""), androidKey = Path.join(pkg, "debug.key"), isDebuggable = false);
+	}
+}
+"""
+
+
+class AppFileValidationTests(unittest.TestCase):
+    """Compile/check-time validation of `[app] files`, literal `App.file`/`Theme.fontFile`, and `run`/`test` access."""
+
+    def test_check_and_build_validate_declared_files_and_literals_with_exact_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            store = room / "store"
+            pkg = room / "Songs"
+            (pkg / "help").mkdir(parents=True)
+            (pkg / "Own.otf").write_text("font")
+            (pkg / "help/first.txt").write_text("hello")
+            manifest = '[package]\nname = "Songs"\nstdlib = ["Library.Core", "Library.System", "Library.UI"]\n\n[app]\nname = "Songs"\nfiles = ["Own.otf", "help/"]\n'
+            (pkg / "btrc.toml").write_text(manifest)
+            (pkg / "Main.btrc").write_text(
+                'import Library.System.App;\nimport Library.UI.Theme;\n\nvoid main() {\n'
+                '\tConsole.print(App.file("Own.otf").readText());\n'
+                '\tConsole.print(App.file("help/first.txt").readText());\n'
+                '\tTheme t = Theme().fontFile("Own.otf");\n'
+                '\tConsole.print(t.fontFileName || "");\n}\n'
+            )
+            self.assertEqual(build(pkg, store, jobs=2, check_only=True).diagnostics, [])
+            built = build(pkg, store, jobs=2)
+            self.assertEqual(built.diagnostics, [])
+            self.assertEqual(printed(built.executable), "font\nhello\nOwn.otf\n")
+
+            # Missing literal in App.file fails check and build at the call line.
+            (pkg / "Main.btrc").write_text('import Library.System.App;\n\nvoid main() {\n\tConsole.print(App.file("help/missing.txt").readText());\n}\n')
+            diags = build(pkg, store, jobs=2, check_only=True).diagnostics
+            self.assertTrue(any("Main.btrc:4:" in d and "E0144" in d and "help/missing.txt" in d for d in diags), diags)
+
+            # Wrong letter case in App.file literal is rejected with exact-case hint even on case-insensitive APFS.
+            (pkg / "Main.btrc").write_text('import Library.System.App;\n\nvoid main() {\n\tConsole.print(App.file("own.otf").readText());\n}\n')
+            diags = build(pkg, store, jobs=2, check_only=True).diagnostics
+            self.assertTrue(any("Main.btrc:4:" in d and "E0144" in d and "Own.otf" in d for d in diags), diags)
+
+            # Missing and wrong-case Theme.fontFile literals fail check too.
+            (pkg / "Main.btrc").write_text('import Library.UI.Theme;\n\nvoid main() {\n\tTheme a = Theme().fontFile("missing.ttf");\n\tTheme b = Theme().fontFile("own.otf");\n\tConsole.print(f"{a.fontFileName}{b.fontFileName}");\n}\n')
+            diags = build(pkg, store, jobs=2, check_only=True).diagnostics
+            self.assertTrue(any("Main.btrc:4:" in d and "E0144" in d and "missing.ttf" in d for d in diags), diags)
+            self.assertTrue(any("Main.btrc:5:" in d and "E0144" in d and "Own.otf" in d for d in diags), diags)
+
+            # Deleting a file inside a declared folder invalidates incremental builds.
+            (pkg / "Main.btrc").write_text('import Library.System.App;\n\nvoid main() {\n\tConsole.print(App.file("help/first.txt").readText());\n}\n')
+            self.assertEqual(build(pkg, store, jobs=2).diagnostics, [])
+            (pkg / "help/first.txt").unlink()
+            diags = build(pkg, store, jobs=2).diagnostics
+            self.assertTrue(any("E0144" in d and "help/first.txt" in d for d in diags), diags)
+            (pkg / "help/first.txt").write_text("hello")
+
+            # Missing entry, wrong-case entry, and file-as-folder in `[app] files` fail check on btrc.toml.
+            for bad_files, expected in (('["nope.txt"]', "nope.txt"), ('["own.otf"]', "Own.otf"), ('["Own.otf/"]', "folder")):
+                with self.subTest(bad_files=bad_files):
+                    (pkg / "btrc.toml").write_text(manifest.replace('["Own.otf", "help/"]', bad_files))
+                    diags = build(pkg, store, jobs=2, check_only=True).diagnostics
+                    self.assertTrue(any("btrc.toml:" in d and "E0144" in d and expected in d for d in diags), diags)
+
+    def test_run_and_test_find_declared_app_files_without_blocking(self):
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            store = room / "store"
+            app = room / "Notes"
+            (app / "help").mkdir(parents=True)
+            (app / "help/tip.txt").write_text("press save")
+            (app / "btrc.toml").write_text('[package]\nname = "Notes"\nstdlib = ["Library.Core", "Library.System"]\n\n[app]\nname = "Notes"\nfiles = ["help/"]\n')
+            (app / "Tips.btrc").write_text(
+                'import Library.Core.Concurrency.MainQueue;\nimport Library.Core.Reactive.Background;\nimport Library.System.App;\n\n'
+                'public string loadTip() {\n'
+                '\tstring got = "";\n'
+                '\tRun loading = App.file("help/tip.txt").load((bytes) => { got = string.fromBytes(bytes); });\n'
+                '\twhile (!loading.isDone) { MainThread.waitForValues(1000000000); }\n'
+                '\treturn got;\n}\n'
+            )
+            (app / "Main.btrc").write_text('import Notes.Tips;\n\nvoid main() {\n\tConsole.print(loadTip());\n}\n')
+            tests_pkg = app / "tests"
+            tests_pkg.mkdir()
+            (tests_pkg / "btrc.toml").write_text('[package]\nname = "NotesTests"\nstdlib = ["Library.Core", "Library.Testing"]\n\n[dependencies]\nNotes = { path = ".." }\n')
+            (tests_pkg / "Main.btrc").write_text('import Library.Testing.TestProgram;\n\ni32 main(Vector<string> args) {\n\treturn TestProgram.run(@tests(), args);\n}\n')
+            (tests_pkg / "TipsTest.btrc").write_text('import Library.Testing.Expect;\nimport Notes.Tips;\n\nclass TipsTest {\n\t@test void readsTip() {\n\t\tExpect.equal(loadTip(), "press save");\n\t}\n}\n')
+            ran = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "run", str(app), "--store", str(store)],
+                                 env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")}, capture_output=True, text=True, timeout=180)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "press save\n", ""))
+            tested = subprocess.run([sys.executable, "-B", "-m", "btrc.cli", "test", str(tests_pkg), "--store", str(store)],
+                                    env={**os.environ, "PYTHONPATH": str(ROOT / "engine/python")}, capture_output=True, text=True, timeout=180)
+            self.assertEqual(tested.returncode, 0, tested.stdout + tested.stderr)
+
+
+class BundledFontsAndAndroidTests(unittest.TestCase):
+    """SFNT FontInfo, non-blocking Theme.fontFile, Web `@font-face` emission, and Android APK bundling in `Bundle`."""
+
+    def test_font_info_theme_font_file_web_font_face_and_android_apk_bundle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            room = Path(folder)
+            store = room / "store"
+            inter = ROOT / "stdlib/Fonts/Inter/Inter.ttf"
+            harness = room / "Harness"
+            harness.mkdir()
+            shutil.copy(inter, harness / "Inter.ttf")
+            (harness / "btrc.toml").write_text(f"""[package]
+name = "Harness"
+stdlib = ["Library.Core", "Library.Fonts", "Library.System", "Library.UI"]
+
+[app]
+name = "Harness"
+files = ["Inter.ttf"]
+
+[dependencies]
+AppleApp = {{ path = "{ROOT / 'tools/apple-app'}" }}
+BtrcDev = {{ path = "{ROOT / 'tools/btrc-dev'}" }}
+""")
+            (harness / "Main.btrc").write_text(FONT_THEME_AND_BUNDLE)
+            built = build(harness, store, jobs=2)
+            self.assertEqual(built.diagnostics, [])
+
+            # 1. FontInfo + non-blocking Theme.fontFile resolution in UISession.
+            out = subprocess.run([built.executable, "fontinfo"], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+            self.assertEqual(out, ["1 Inter 100..900 false", "bad 0 none", "before system", "after Inter"])
+
+            # 2. Sample app folder with Inter.ttf, icon, and help/first.txt for Web and Android bundling.
+            sample = room / "Songs"
+            (sample / "help").mkdir(parents=True)
+            (sample / "btrc.toml").write_text(FULL.replace("build = 7", 'build = 7\nicon = "songs.png"\nfiles = ["Inter.ttf", "help/"]'))
+            (sample / "songs.png").write_bytes(square(1024))
+            shutil.copy(inter, sample / "Inter.ttf")
+            (sample / "help/first.txt").write_text("how to sing")
+            bin_dir = room / "fake-bin"
+            (bin_dir / "Files").mkdir(parents=True)
+            (bin_dir / "Files/Inter.ttf").symlink_to(sample / "Inter.ttf")
+            (bin_dir / "Files/help").symlink_to(sample / "help")
+
+            # 2a. Web bundle emits @font-face into index.html and copies Files/.
+            wasm = bin_dir / "Songs.wasm"
+            wasm.write_bytes(web_wasm_with_page("<!doctype html><html><head><title></title></head><body></body></html>"))
+            web_out = room / "web-out"
+            subprocess.run([built.executable, "bundle", "web", str(sample), str(wasm), str(web_out)], check=True, timeout=60)
+            html = (web_out / "index.html").read_text()
+            self.assertIn("@font-face{font-family:'Inter';src:url('Files/Inter.ttf');font-weight:100 900;font-style:normal;font-display:swap}", html)
+            self.assertTrue((web_out / "Files/Inter.ttf").is_file())
+            self.assertEqual((web_out / "Files/help/first.txt").read_text(), "how to sing")
+            web_names = {each["name"] for each in json.loads((web_out / "bundle.json").read_text())["outputs"]}
+            self.assertEqual(web_names, {"program.wasm", "index.html", "Files/Inter.ttf", "Files/help/first.txt"})
+
+            # 2b. Android bundle writes signed APK with assets/Files, lib/x86_64/libmain.so, classes.dex, AndroidManifest.xml.
+            android_so = bin_dir / "Songs"
+            android_so.write_bytes(android_library())
+            android_out = room / "android-out"
+            subprocess.run([built.executable, "bundle", "android", str(sample), str(android_so), str(android_out)], check=True, timeout=60)
+            apk = android_out / "Songs & <Sounds>.apk"
+            self.assertTrue(apk.is_file())
+            android_names = {each["name"] for each in json.loads((android_out / "bundle.json").read_text())["outputs"]}
+            self.assertEqual(android_names, {"Songs & <Sounds>.apk"})
+            with zipfile.ZipFile(apk) as archive:
+                self.assertIsNone(archive.testzip())
+                entries = set(archive.namelist())
+                self.assertTrue({"AndroidManifest.xml", "classes.dex", "resources.arsc", "lib/x86_64/libmain.so",
+                                 "assets/Files/Inter.ttf", "assets/Files/help/first.txt"} <= entries, entries)
+                self.assertEqual(archive.read("assets/Files/help/first.txt"), b"how to sing")
+                self.assertEqual(archive.read("assets/Files/Inter.ttf"), inter.read_bytes())
 
 
 if __name__ == "__main__":

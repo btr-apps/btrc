@@ -8,8 +8,8 @@ import shlex
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, toolchain
-from .build import executable_on_path, joined
-from .manifest import line_of, manifest
+from .build import executable_on_path, joined, stamp_of
+from .manifest import MANIFEST, line_of, manifest
 from .queries import as_rules
 from .run import BuildError
 from .scheduler import Job
@@ -119,20 +119,89 @@ def linked(run):
     for name, path in beside.items():
         run.write(os.path.join(folder, name), Path(path).read_bytes(), executable=True)
     rpath = [flag.format(name=table["packages"][run.package]) for flag in target(run).flags_of("rpath") if beside]
+    [got] = yield [("brought",)]
     return {"objects": objects, "flags": [*(flag for link in used for flag in link["flags"]), *rpath],
             "files": files, "digests": digests, "beside": [os.path.join(folder, name) for name in beside],
-            "brought": (yield from brought(run, table, sorted({table["owner"][path] for path in reachable})))}
+            "brought": got["links"]}
 
 
-def brought(run, table: dict, packages: list[str]):
-    """What the program brings with it, by its name in the folder `Files`: the files of the app that is built, and those
-    of the `packages` that the program has modules of, each in a folder with the name of the package."""
+def exact_disk_path(root: str, rel: str) -> tuple[str | None, str | None]:
+    """Resolves `rel` under `root` requiring every segment to match disk case; returns `(exact, actual_rel)`."""
+    cur, actual = root, []
+    for part in rel.split("/"):
+        if not part or part in (".", ".."):
+            return None, None
+        try:
+            entries = os.listdir(cur)
+        except OSError:
+            return None, None
+        if part in entries:
+            actual.append(part)
+            cur = os.path.join(cur, part)
+        elif (match := next((each for each in entries if each.lower() == part.lower()), None)) is not None:
+            actual.append(match)
+            cur = os.path.join(cur, match)
+        else:
+            return None, None
+    found = "/".join(actual)
+    return (cur, found) if found == rel else (None, found)
+
+
+def app_file_roots(run, said: dict) -> list[str]:
+    """Packages whose `[app] files` live at the root of `Files`: the built package if it has `[app]`, else a single
+    reachable dependency that has `[app] files` (so a `tests/` package finds its app's files)."""
+    if "app" in said.get(run.package, {}).get("data", {}):
+        return [run.package]
+    apps = [root for root, each in said.items() if each["data"].get("app", {}).get("files")]
+    return apps if len(apps) == 1 else []
+
+
+def brought(run):
+    """Validates and enumerates `[app] files` and reachable `[package] files`, returning symlink `links`, exact-case
+    `available` paths, and manifest `diagnostics`."""
+    table, reachable = yield [("table",), ("reachable",)]
+    packages = sorted({table["owner"][path] for path in reachable} | {run.package})
     said = dict(zip(packages, (yield [("manifest", root) for root in packages])))
-    named = [(root, f"{table['packages'][root]}/{name}", name) for root, each in said.items()
-             for name in each["data"].get("package", {}).get("files", ())]
-    own = said.get(run.package, {}).get("data", {}).get("app", {}).get("files", ())
-    return {place.rstrip("/"): os.path.join(root, name.rstrip("/"))
-            for root, place, name in [*named, *((run.package, name, name) for name in own)]}
+    entries = [(root, "package", f"{table['packages'][root]}/", n, name) for root, each in said.items()
+               for n, name in enumerate(each["data"].get("package", {}).get("files", ()))]
+    entries += [(root, "app", "", n, name)
+                for root in app_file_roots(run, said)
+                for n, name in enumerate(said[root]["data"].get("app", {}).get("files", ()))]
+    links, available, diagnostics = {}, set(), []
+    for root, section, prefix, n, raw in entries:
+        clean = raw.rstrip("/")
+        path, actual = exact_disk_path(root, clean)
+        toml_path = os.path.join(root, MANIFEST)
+        if path is None:
+            expected = os.path.join(root, clean)
+            run.watched[expected] = stamp_of(expected)
+            if (parent := os.path.dirname(expected)) != root and os.path.isdir(parent):
+                run.watched[parent] = stamp_of(parent)
+            why = (f"`files` under [{section}] in {MANIFEST} has '{raw}', which on disk is '{actual}'"
+                   if actual else f"`files` under [{section}] in {MANIFEST} has '{raw}', and there is no such file")
+            diagnostics.append([run.display(toml_path), line_of(run.read(toml_path), (section, "files", n)),
+                                1, "E0144", why])
+            continue
+        if raw.endswith("/") and not os.path.isdir(path):
+            run.watched[path] = stamp_of(path)
+            why = f"`files` under [{section}] in {MANIFEST} has '{raw}', which isn't a folder"
+            diagnostics.append([run.display(toml_path), line_of(run.read(toml_path), (section, "files", n)),
+                                1, "E0144", why])
+            continue
+        place = f"{prefix}{clean}"
+        links[place] = path
+        if os.path.isdir(path):
+            for dirpath, _, filenames in os.walk(path, followlinks=False):
+                run.watched[dirpath] = stamp_of(dirpath)
+                for fname in filenames:
+                    full = os.path.join(dirpath, fname)
+                    if os.path.isfile(full):
+                        sub = os.path.relpath(full, path).replace(os.sep, "/")
+                        available.add(f"{place}/{sub}")
+        else:
+            run.watched[path] = stamp_of(path)
+            available.add(place)
+    return {"links": links, "available": sorted(available), "diagnostics": diagnostics}
 
 
 def c_name(run, table: dict) -> str:
@@ -222,5 +291,5 @@ def compile_source(job: dict) -> bytes:
         return Path(made).read_bytes()
 
 
-RULES = as_rules(bind_gen.bindings, bind_gen.bind_entry, bind_gen.link_flags, manifest, libraries, linked, c_source,
-                 exports, header, runtime, runtime_object)
+RULES = as_rules(bind_gen.bindings, bind_gen.bind_entry, bind_gen.link_flags, manifest, libraries, linked, brought,
+                 c_source, exports, header, runtime, runtime_object)

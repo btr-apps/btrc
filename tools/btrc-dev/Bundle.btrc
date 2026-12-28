@@ -1,10 +1,12 @@
 //! Bundle: what a build has made, in a folder of its own that can be given to others.
 
+import AndroidPackage.AndroidApk;
 import AppFacts.{AppFacts, AppFiles, InfoPlist};
 import AppleApp.{AppFolder, AppSignature, MachProgram};
 import Library.Core.Bytes.Bytes;
 import Library.Core.Data.{JSON, JSONNode, TOML};
 import Library.Crypto.SHA256;
+import Library.Fonts.FontInfo;
 import Library.System.{Directory, File, Path};
 import LinuxApp.{DebianPackage, LinuxFolder, LinuxProgram};
 import WindowsApp.WindowsFolder;
@@ -119,20 +121,47 @@ string pageOf(MemoryRange<u8> program) {
 	return withMore(page.toString(), more.toString());
 }
 
-/// The page with what the manifest in the folder `package` says for it.
-string pageFor(string package, string page) {
+/// Escapes a font family name for a single-quoted CSS string inside `<style>`.
+string cssFontName(string name) {
+	return name.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\r", " ").replace("<", "\\3c ");
+}
+
+/// Encodes a relative file path for a CSS `url('...')` reference.
+string cssFontUrl(string path) {
+	return path.replace("%", "%25").replace("?", "%3F").replace("#", "%23").replace(" ", "%20").replace("'", "%27").replace("\"", "%22").replace("(", "%28").replace(")", "%29");
+}
+
+/// `@font-face` rules for the packaged fonts in `fonts`, or `""` if none carry valid SFNT metadata.
+string webFontStyles(Vector<AppFile> fonts) {
+	StringBuilder rules = StringBuilder();
+	for font in fonts {
+		Vector<FontFaceInfo> faces = readFontFaces(File.readBytes(font.source));
+		string url = cssFontUrl(f"{APP_FILES}/{font.name}");
+		for face in faces {
+			string weight = face.minWeight == face.maxWeight ? f"{face.minWeight}" : f"{face.minWeight} {face.maxWeight}";
+			string style = face.isItalic ? "italic" : "normal";
+			rules.append(f"@font-face\{font-family:'{cssFontName(face.family)}';src:url('{url}');font-weight:{weight};font-style:{style};font-display:swap\}");
+		}
+	}
+	return rules.isEmpty ? "" : f"<style>{rules.toString()}</style>";
+}
+
+/// The page with what the manifest in the folder `package` says for it, plus `@font-face` rules for packaged fonts.
+string pageFor(string package, string page, AppFacts? app) {
 	Map<string, TOMLValue> none = {};
 	Map<string, TOMLValue> manifest = TOML.parse(File.readText(Path.join(package, "btrc.toml")));
 	TOMLValue? table = manifest[WEB_TABLE];
 	TOMLValue? memory = table == null ? null : (TOML.asTable(table) || none)[MEMORY_KEY];
-	if (memory == null) {
-		return page;
+	string out = page;
+	if (memory != null) {
+		i64 megabytes = TOML.asInt(memory) || 0;
+		if (megabytes <= 0) {
+			throw StateError(f"{MEMORY_KEY} under [{WEB_TABLE}] in btrc.toml has to be a whole number above 0");
+		}
+		out = out.replace("<title>", f"<meta name='btrc-memory' content='{megabytes * MEGABYTE}'><title>");
 	}
-	i64 megabytes = TOML.asInt(memory) || 0;
-	if (megabytes <= 0) {
-		throw StateError(f"{MEMORY_KEY} under [{WEB_TABLE}] in btrc.toml has to be a whole number above 0");
-	}
-	return page.replace("<title>", f"<meta name='btrc-memory' content='{megabytes * MEGABYTE}'><title>");
+	string fonts = app == null ? "" : webFontStyles(app.fonts);
+	return fonts.isEmpty ? out : out.replace("</head>", f"{fonts}</head>");
 }
 
 JSONValue describe(string name, const MemoryRange<u8> data) {
@@ -151,15 +180,21 @@ struct PackedApp {
 
 /// Makes an app in the folder `out` from `program` and the `libraries` beside it, or returns null if their system runs them as they are.
 /// Each system packs an app in its own way, and `app` has what it takes for that: the name, the icon and the files. An iPhone runs nothing
-/// but an app, and for the other systems the package says whether it's one. Android has a tool of its own, tools/android-package.
-PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, string target, string out, Signer signer) {
+/// but an app, and for the other systems the package says whether it's one.
+PackedApp? packApp(AppFacts app, string package, string program, Vector<string> libraries, string target, string out, Signer signer, string androidKey, bool isDebuggable) {
 	MemoryRange<u8> made = File.readBytes(program);
 	string folder = Path.join(out, app.fileName);
 	if (isMachProgram(made)) {
 		return app.isApp || !readProgram(program).isOnMac ? PackedApp(f"{folder}.app", writeApp(app, program, libraries, f"{folder}.app", signer)) : null;
 	}
-	if (!app.isApp || made.length < 4 || target.startsWith("android")) {
+	if (!app.isApp || made.length < 4) {
 		return null;
+	}
+	if (target.startsWith("android")) {
+		string apk = f"{folder}.apk";
+		string key = androidKey.isEmpty ? Path.joinAll([package, "build", "debug.key"]) : androidKey;
+		writeAndroidApp(package, [program], apk, key, isDebuggable);
+		return PackedApp("", archives = [apk]);
 	}
 	if (Bytes.readU32BE(made, 0) == ELF) {
 		writeLinuxApp(app, program, libraries, folder);
@@ -191,7 +226,7 @@ PackedApp? packApp(AppFacts app, string program, Vector<string> libraries, strin
 /// its SHA-256. A program for the web is there with its page, `index.html`, and with the app's files in `Files`, so a web server only has to
 /// give out the folder. Such a program looks in `bundle.json` for the files that it has. An app is there as its system starts it, with its
 /// name, its icon, its files and what it asks a person for. Returns what is left to do before the system starts it, or "".
-public string writeBundle(JSONNode built, string package, string profile, string out, Signer signer) {
+public string writeBundle(JSONNode built, string package, string profile, string out, Signer signer, string androidKey = "", bool isDebuggable = false) {
 	Vector<string> sources = [];
 	for each in built["outputs"].items {
 		sources.push(each.text);
@@ -204,7 +239,7 @@ public string writeBundle(JSONNode built, string package, string profile, string
 	if (!built["executable"].isNull) {
 		string program = built["executable"].text;
 		app = AppFacts(package, program);
-		packed = packApp(app, program, sources, target, out, signer);
+		packed = packApp(app, package, program, sources, target, out, signer, androidKey, isDebuggable);
 		sources.insert(0, program);
 	}
 	if (packed != null) {
@@ -212,9 +247,11 @@ public string writeBundle(JSONNode built, string package, string profile, string
 		for archive in packed.archives {
 			files.push(describe(Path.fileName(archive), File.readBytes(archive)));
 		}
-		for entry in Directory.walk(packed.folder) {
-			if (entry.isFile) {
-				files.push(describe(Path.relativeTo(entry.path, out), File.readBytes(entry.path)));
+		if (!packed.folder.isEmpty) {
+			for entry in Directory.walk(packed.folder) {
+				if (entry.isFile) {
+					files.push(describe(Path.relativeTo(entry.path, out), File.readBytes(entry.path)));
+				}
 			}
 		}
 	}
@@ -225,7 +262,7 @@ public string writeBundle(JSONNode built, string package, string profile, string
 		File.copy(source, Path.join(out, name));
 		files.push(describe(name, data));
 		if (!page.isEmpty) {
-			page = pageFor(package, page);
+			page = pageFor(package, page, app);
 			File.writeText(Path.join(out, "index.html"), page);
 			files.push(describe("index.html", page.toBytes()));
 			Vector<AppFile> brought = app.files || [];

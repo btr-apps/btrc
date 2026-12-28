@@ -39,17 +39,21 @@ class EffectQueries:
             not each["diagnostics"]) and (types or each.get("effects"))]
         failed = [[*place, each["diagnostics"][0]] for place, each in made if each and len(place) > 2
                   and any(found[1] != "E0143" for found in each["diagnostics"])]
+        app_files = [[label, n, each["app_files"]] for (label, n, *types), each in made
+                     if each and not types and not each["diagnostics"] and each.get("app_files")]
         whole = {"forbids", "inner", "under", "kinds", "held", "needs"}  # what only the whole program can answer for
         return {"module": module, "asks": sorted({text for _, each in made if each for text in each.get("asks", ())}),
-                "failed": failed,
+                "failed": failed, "app_files": app_files,
                 "has_forbids": any(whole & {*info} for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
-        """What is wrong only in the whole program: a call that reaches what the caller forbids (`E0136`), and an
-        instance of a generic function that has an error for its types, which the check for every type can't find."""
+        """What is wrong only in the whole program: a call that reaches what the caller forbids (`E0136`), an
+        instance of a generic function that has an error for its types, and literal app-file names missing from
+        btrc.toml (`E0144`)."""
         table, modules = yield [("table",), ("reachable",)]
         active = self.shown(table, modules)
-        [errors, *effects] = yield [("effect errors", *active), *(("module effects", path) for path in active)]
+        [errors, brought, *effects] = yield [("effect errors", *active), ("brought",),
+                                             *(("module effects", path) for path in active)]
         made = [(path, each["module"], each) for path, each in zip(active, effects)]
         if errors and self.probe:  # what another target compiles has its errors where they are written, not here too
             [reached] = yield [("reached",)]
@@ -74,8 +78,42 @@ class EffectQueries:
             errors.setdefault(path, []).append([
                 *place, code,
                 f"'{label.rstrip("#'$")}' can't be used with {given}: {text} ({self.display(own)}:{line})"])
+        yield from self.check_app_files(made, brought, errors)
         parsed = yield [("parse", path) for path in errors]
-        return [each for path, one in zip(errors, parsed) for each in self.format_diags(path, one, errors[path])]
+        return [*brought["diagnostics"],
+                *(each for path, one in zip(errors, parsed) for each in self.format_diags(path, one, errors[path]))]
+
+    def check_app_files(self, made: list, brought: dict, errors: dict):
+        """Validates literal app-file names against declared `[app]` and reachable `[package]` files (exact case)."""
+        available, lower = set(brought["available"]), {name.lower(): name for name in brought["available"]}
+        shown = ", ".join(brought["available"][:20]) + (
+            f" and {len(available) - 20} more" if len(available) > 20 else "")
+        for path, _, each in made:
+            for label, n, calls in each.get("app_files", ()):
+                if all(name in available for _, name in calls):
+                    continue
+                for fn_name, name, token in (yield from self.app_file_tokens(path, label, n)):
+                    if name in available:
+                        continue
+                    if (matched := lower.get(name.lower())) is not None:
+                        why = f"{fn_name} '{name}': letter case differs, the app brings '{matched}'"
+                    elif shown:
+                        why = f"{fn_name} '{name}': the app brings no such file. It has {shown}"
+                    else:
+                        why = (f"{fn_name} '{name}': the app brings no such file. "
+                               "Declare it in `files` under [app] in btrc.toml")
+                    errors.setdefault(path, []).append([label, n, token, "E0144", why])
+
+    def app_file_tokens(self, path: str, label: str, n: int):
+        """Re-checks one declaration with tokens enabled to locate a bad app-file literal."""
+        rule, answer = self.check(path, label, n), None
+        while True:
+            try:
+                asked = rule.send(answer)
+            except StopIteration as done:
+                return done.value.get("app_files", [])
+            answer = yield Job("check", asked.label, asked.run, {**asked.input, "tokens": True},
+                               key("app file tokens", asked.key)) if isinstance(asked, Job) else asked
 
     def call_in(self, path: str, inside: str, n: int, wanted: tuple):
         """Where a part of a declaration calls a function: with these types, or else with any."""

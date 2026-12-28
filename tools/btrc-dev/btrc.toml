@@ -1,9 +1,10 @@
 # Builds a package again after each edit, puts the edits into a running program, starts the debugger, and writes what can be given to others.
 [package]
 name = "BtrcDev"
-stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.System"]
+stdlib = ["Library.Core", "Library.Commands", "Library.Crypto", "Library.Fonts", "Library.System"]
 
 [dependencies]
+AndroidPackage = { path = "../android-package" }
 EngineClient = { path = "../engine-client" }
 AppFacts = { path = "../app-facts" }
 AppleApp = { path = "../apple-app" }

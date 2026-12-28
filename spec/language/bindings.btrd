@@ -704,7 +704,8 @@ surface library;
 	compilerChoice = "/var/db/xcode_select_link",
 	leftOut = "null",
 	blockingKinds = "io,gpuWait,threadWait,compute,spawn",
-	defaultBlocking = "io")
+	defaultBlocking = "io",
+	appFiles = "Library.System.App.App.file,Library.UI.Theme.Theme.fontFile")
 surface host;
 
 @surface("public class {name}{holds} {{\n\tprivate {raw_type} raw;\n\tprivate bool closed = false;\n\n\t@noThrow {name}({raw_type} raw{count}) {{\n\t\tself.raw = raw;{bytes}\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",

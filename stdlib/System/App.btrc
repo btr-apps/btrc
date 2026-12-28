@@ -5,7 +5,8 @@
 //! import Library.System.App;
 //!
 //! void main() {
-//! 	Run loading = App.file("help/start.txt").load((bytes) => { Console.print(string.fromBytes(bytes)); });
+//! 	string missing = "help/start.txt";
+//! 	Run loading = App.file(missing).load((bytes) => { Console.print(string.fromBytes(bytes)); });
 //! 	while (!loading.isDone) { MainThread.waitForValues(1000000000); }
 //! 	Console.print(loading.error);
 //! 	// => App.file 'help/start.txt': the app brings no such file. It has none: `files` under [app] in btrc.toml names the files and folders that it brings
@@ -84,8 +85,9 @@ public class App {
 	/// named there. `name` is the path from the folder with btrc.toml, with `/` on every system, as in `App.file("help/start.txt")`. A
 	/// package that the app uses can bring files too, with `files` under [package], and those have the package's name before the path, as in
 	/// `App.file("Library.Fonts.Figtree/Figtree.ttf")`.
-	/// Upper and lower case count on most systems, so write it as the file's name is. This only names the file, and whatever reads it
-	/// fails with `ErrorKind.NotFound` if the app has no such file, and says which ones it has.
+	/// Upper and lower case count on most systems, so write it as the file's name is. A string literal that btrc.toml
+	/// doesn't declare, or declares in another letter case, is an error at build time. A dynamic name only names the file,
+	/// and whatever reads it fails with `ErrorKind.NotFound` if the app has no such file, and says which ones it has.
 	///
 	/// A program that `btrc-build` built finds the files, and one that `btrc-build bundle` packed. `load` is there for everything with a
 	/// window. The calls that read wait for the disk, and on the web for the network. The handler of an event in a page with one thread

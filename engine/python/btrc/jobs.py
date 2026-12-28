@@ -8,12 +8,14 @@ import json
 import sys
 from pathlib import Path
 
-from . import (bounds, changes, closure_emit, code_generator, derived, effects, interface as declarations, layout,
-               loader, lowering, ownership, parts, rules, symbol_table, synthesized, templates)
+from . import (bounds, changes, closure_emit, code_generator, conventions, derived, effects, flow_analysis,
+               interface as declarations, intervals, layout, loader, lowering, ownership, parts, rules, symbol_table,
+               synthesized, templates)
 from .fields import is_literal
+from .inference import Core
 from .interface import renumber, unfit
 from .languages import language, target_of
-from .lexer import NAMED, LexError, lex, location
+from .lexer import NAMED, LexError, lex, location, unescape
 from .parser import LEAF, MANY, NODE, ParseError, Parser
 from .store import Store, digest
 from .types import Checker
@@ -221,6 +223,25 @@ def numbers(node: list, found: set[int]) -> set[int]:
     return found
 
 
+def app_file_uses(checker, declaration) -> list:
+    """Literal paths passed to app-file calls declared in `surface host`."""
+    names = set(conventions.load_surface(checker.language).part("host", "appFiles").split(","))
+    found = []
+    for node in flow_analysis.every(declaration):
+        if (found_call := changes.call_parts(node)) is None:
+            continue
+        _, fn, _, args = found_call
+        if f"{fn.get('module', '')}.{fn.get('name', '')}" not in names or not args or not isinstance(args[0], Core):
+            continue
+        arg = intervals.unwrap_expr(args[0])
+        if arg.values and arg.feature.parameters[0].takes == "String":
+            item = [fn["name"], unescape(arg.values[0].text)]
+            if checker.table.tokens:
+                item.append(arg.word.token)
+            found.append(item)
+    return found
+
+
 def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
     """Type-checks one declaration and generates its code for the target. It sees the functions
     that the build resolved for the names it uses, and nothing else. An error points at a token of
@@ -258,7 +279,9 @@ def check(job: dict, mutated: frozenset[int] = frozenset()) -> bytes:
         bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
         changes.confirm(checker, checked)
+        app_files = app_file_uses(checker, checked)
         extra = {"effects": eff} if eff else {}
+        extra |= {"app_files": app_files} if app_files else {}
         extra |= {"lasting": [[*lowering.located(e), f] for e, f in checker.lasting]} if checker.lasting else {}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({**NOTHING, "diagnostics": [], **extra, **checker.table.asked()})

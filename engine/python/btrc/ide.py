@@ -177,6 +177,8 @@ class IdeWorkspace(Uses):
         known. What is wrong with the manifest of another package names that."""
         wrong, found = [each for node in [*(("package", root) for root in self.prog.roots), ("table",)]
                         for each in self.query(node)["diagnostics"]], []
+        if not wrong:
+            wrong = self.query(("brought",))["diagnostics"]
         for path, line, column, code, message in wrong:
             if path not in ("", "btrc.toml"):
                 line, column, message = 1, 0, f"{path}:{line}: {message}"

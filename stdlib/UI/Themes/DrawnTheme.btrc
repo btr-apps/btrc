@@ -1,6 +1,7 @@
 //! The class that every theme extends whose controls we draw.
 
 import Library.Core.Math.Curve;
+import Library.Fonts.FontFamily;
 import Library.Image.Color;
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Drawn.DrawnScreens;
@@ -65,6 +66,8 @@ public class DrawnTheme extends Theme {
 	/// What a switch says where `Room.hasWords` is true.
 	public string wordOn = "On";
 	public string wordOff = "Off";
+	private string? fontFileKey = null;
+	private Typeface? fontFileFace = null;
 
 	public DrawnTheme() {
 		super();
@@ -225,7 +228,16 @@ public class DrawnTheme extends Theme {
 
 	/// How a text for `role` is set on `piece`. The piece of a label is the one that it stands on, such as a row or a card.
 	public TextStyle text(Piece piece, Font role, TextUse use, Part part) {
-		return TextStyle.of(role);
+		TextStyle style = TextStyle.of(role);
+		string? file = self.fontFileName;
+		if (file == null) {
+			return style;
+		}
+		if (self.fontFileKey != file) {
+			self.fontFileKey = file;
+			self.fontFileFace = Typeface(FontFamily(file, [FontSource(file)]));
+		}
+		return TextStyle(self.fontFileFace, style.size, style.line, style.weight, style.tracking, style.wordSpace, style.cut, style.hasEqualDigits, style.raised, style.isWider);
 	}
 
 	/// The color of a label for `role`, such as a heading that is darker than the text below it, or null for that of the look that it lies on.

@@ -222,12 +222,15 @@ string streamed(string name) {
 }
 
 void main() {
-	show("text", () => App.file("help/first 100%?.txt").readText());
-	show("whole", () => f"{sumOf(App.file("song.bin").readBytes())}");
+	string textFile = "help/first 100%?.txt";
+	string songFile = "song.bin";
+	string missingFile = "help/none.txt";
+	show("text", () => App.file(textFile).readText());
+	show("whole", () => f"{sumOf(App.file(songFile).readBytes())}");
 	show("streamed", () => streamed("song.bin"));
 	show("empty", () => streamed("help/empty.txt"));
-	show("path", () => App.file("song.bin").path || "none");
-	show("missing", () => App.file("help/none.txt").readText());
+	show("path", () => App.file(songFile).path || "none");
+	show("missing", () => App.file(missingFile).readText());
 	show("folder", () => File.readText("/etc/none.txt"));
 }
 """

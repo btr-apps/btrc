@@ -29,8 +29,8 @@ from .scheduler import STAGES, Again, Job, Pool
 from .store import Store, bring, digest, key, read_settled, settled, write
 
 NATIVE = (  # in bind_gen.py and libraries.py
-    "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "c source", "exports", "header",
-    "runtime", "runtime object")
+    "bindings", "bind entry", "link flags", "manifest", "libraries", "linked", "brought", "c source", "exports",
+    "header", "runtime", "runtime object")
 
 
 class BuildError(RuntimeError):
@@ -226,6 +226,8 @@ class Run:
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
         if (tools := engine.graph.get(("toolchain",))) and (not self.tools or tools[0]["said"] != self.tools[1]):
             engine.force(("toolchain",))
+        if ("brought",) in engine.graph:
+            engine.force(("brought",))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
                 engine.force(entry[4])

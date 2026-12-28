@@ -1,6 +1,9 @@
 //! Theme: the look of an app that has one of its own: its accent, its colors, its corners and its fonts.
 
+import Library.Core.Reactive.Background;
+import Library.Fonts.FontInfo;
 import Library.Image.Color;
+import Library.System.App;
 import Library.UI.Backends.{DrawnWindow, UIBackend};
 import Library.UI.Layout.ViewLook;
 import Library.UI.ThemeCatalog;
@@ -50,6 +53,8 @@ public class Theme {
 	/// The fonts by `Font`, for what the app gives a size.
 	private Vector<TextFont?> fonts = [];
 	private string? face = null;
+	private string? faceFile = null;
+	private string? loadedFace = null;
 
 	public Theme() {
 		self.colors.resize(i64(Ink.Selection) + 1, null);
@@ -85,7 +90,44 @@ public class Theme {
 	/// texts have the system's.
 	public Theme family(string name) {
 		self.face = name;
+		self.faceFile = null;
+		self.loadedFace = null;
 		return self;
+	}
+
+	/// The family of all fonts, from a font file that the app brings in `files` under `[app]` in btrc.toml, such as `"Own.otf"`.
+	/// The file is loaded without blocking the window thread, and texts switch to its family once read. Passing a literal name
+	/// that btrc.toml doesn't declare is an error at build time.
+	public Theme fontFile(string file) {
+		string lower = file.toLowerASCII();
+		if (!lower.endsWith(".ttf") && !lower.endsWith(".otf") && !lower.endsWith(".ttc") && !lower.endsWith(".otc")) {
+			throw InvalidArgumentError(f"Theme.fontFile '{file}': expected a .ttf, .otf, .ttc or .otc font file");
+		}
+		self.face = null;
+		self.faceFile = file;
+		self.loadedFace = null;
+		return self;
+	}
+
+	/// The packaged font file requested by `fontFile`, or null.
+	public string? fontFileName { get => self.faceFile; }
+
+	/// Starts loading `fontFile` without blocking, calling `onLoaded` on the UI thread once its family name is read.
+	Run? loadFontFile(@ui Function<void()> onLoaded) {
+		string? file = self.faceFile;
+		if (file == null || self.loadedFace != null) {
+			return null;
+		}
+		return App.file(file).load((bytes) => {
+			string? family = fontFamilyName(bytes);
+			if (family != null && !family.isEmpty) {
+				Theme? own = @weak(self);
+				if (own != null) {
+					own.loadedFace = family;
+					onLoaded();
+				}
+			}
+		});
 	}
 
 	/// The font of all texts that are for `role`, with a size and a weight of the app's own.
@@ -116,7 +158,7 @@ public class Theme {
 	TextFont fontOf(TextFont font) {
 		Font? role = font.role;
 		TextFont own = role != null ? self.fonts[i64(role)] || font : font;
-		string? face = self.face;
+		string? face = self.face || self.loadedFace;
 		return own.family != null || face == null ? own : own.withFamily(face);
 	}
 

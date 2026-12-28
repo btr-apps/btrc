@@ -6,7 +6,7 @@ import Library.Commands.{Command, CommandDialogs, Commands};
 import Library.Core.Collections.Handle;
 import Library.Core.Concurrency.{JobQueue, MainQueue, WriteWatchers};
 import Library.Core.Data.JSON;
-import Library.Core.Reactive.{Bindings, State};
+import Library.Core.Reactive.{Background, Bindings, State};
 import Library.Core.Text.{ConsoleOutput, SecretText};
 import Library.Core.Time.Clock;
 import Library.Geometry.{Point, Rect};
@@ -90,6 +90,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private ThemeMode askedTheme;
 	/// Cached process-level app feedback facade (avoids allocating in per-frame ticks).
 	private const UIApp appFeedback;
+	private Run? loadingThemeFont = null;
 
 	private UISession(IUIBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple, Commands commands) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
@@ -428,11 +429,34 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	public void useTheme(Theme? theme) {
 		self.ensureOpen();
 		theme?.check();
+		self.cancelThemeFont();
 		self.host.tree.storage.theme = theme;
 		self.host.look.own = theme;
 		self.backend.useTheme(theme);
 		changeAll(self.host, PROP_BIT_FOREGROUND);
 		self.measureAgain();
+		if (theme != null) {
+			Theme target = theme;
+			self.loadingThemeFont = theme.loadFontFile(() => {
+				@weak(self)?.applyLoadedFontFile(target);
+			});
+		}
+	}
+
+	private void applyLoadedFontFile(Theme theme) {
+		self.loadingThemeFont = null;
+		if (!self.isClosed && self.host.look.own === theme) {
+			self.backend.useTheme(theme);
+			changeAll(self.host, PROP_BIT_FONT);
+			self.measureAgain();
+		}
+	}
+
+	@noThrow private void cancelThemeFont() {
+		try {
+			self.loadingThemeFont?.cancel();
+		} catch (IError ignored) {}
+		self.loadingThemeFont = null;
 	}
 
 	/// Shows the window in what `theme` gives, now and after each change of a state that it has read.
@@ -913,6 +937,7 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 		}
 		self.isClosed = true;
 		self.isClosing = true;
+		self.cancelThemeFont();
 		self.host.commands = null;
 		self.commands.dialogs.clear();
 		try {

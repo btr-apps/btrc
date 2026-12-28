@@ -4,9 +4,9 @@ import AppleApp.AppSignature;
 import BtrcDev.{Bundle, NewPackage};
 import EngineClient.{EngineClient, LiveSession, ProgramRun};
 import Library.Commands.{Command, CommandArguments, CommandLine};
-import Library.Core.Data.{JSON, JSONNode};
+import Library.Core.Data.{JSON, JSONNode, TOML};
 import Library.Core.Time.Clock;
-import Library.System.{Directory, File, Path, Process, Signal, SignalListener};
+import Library.System.{Directory, Env, File, Path, Process, Signal, SignalListener};
 
 const i64 RUN_MILLISECONDS = 60000;
 /// How long the end of the debugger can go unnoticed.
@@ -185,22 +185,52 @@ i32 waitForDebugger(ChildProcess debugger, SignalListener signals) {
 	return 0;
 }
 
+/// Reads an engine CLI option such as `--target` from `BTRC_ENGINE`.
+string engineOption(string name, string fallback) {
+	string? value = null;
+	bool isNext = false;
+	for word in JSON.read(Env.getOr("BTRC_ENGINE", "[]")).items {
+		if (isNext) {
+			value = word.text;
+		} else if (word.text.startsWith(f"{name}=")) {
+			value = word.text.sliceFrom(name.length + 1);
+		}
+		isNext = word.text == name;
+	}
+	return value || fallback;
+}
+
+/// Whether `package`'s btrc.toml declares an `[app]` table, without failing on invalid TOML or missing files.
+bool hasAppTable(string package) {
+	string manifest = Path.join(package, "btrc.toml");
+	if (!File.exists(manifest)) {
+		return false;
+	}
+	try {
+		return TOML.parse(File.readText(manifest))["app"] != null;
+	} catch (IError ignored) {
+		return false;
+	}
+}
+
 /// Builds a package and copies what the build made into a folder. Returns whether there was nothing wrong. An app for Linux is a folder and a
 /// .tar.gz. Unpacked into ~/.local with tar's --strip-components=1, it's among the apps of the desktop, and in any other folder a person
 /// starts the program in `bin`.
 bool bundle(CommandArguments args) {
 	string package = args.text("package");
 	string profile = args.text("profile");
+	string target = engineOption("--target", "");
+	bool isAndroidApp = target == "android" && args.text("as").isEmpty && hasAppTable(package);
 	EngineClient engine = EngineClient();
 	try {
-		JSONNode built = build(engine, args, profile);
+		JSONNode built = build(engine, args, isAndroidApp ? "app" : profile);
 		string errors = errorsOf(built);
 		if (!errors.isEmpty) {
 			Console.printError(errors);
 			return false;
 		}
 		string out = args.text("out");
-		string left = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")));
+		string left = writeBundle(built, package, profile, out.isEmpty ? Path.joinAll([package, "build", "bundle"]) : out, Signer(args.text("identity"), args.text("provisioning")), androidKey = args.text("key"), isDebuggable = profile == "debug");
 		if (!left.isEmpty) {
 			Console.printError(left);
 		}
@@ -254,6 +284,7 @@ i32 main(Vector<string> args) {
 		package, option("profile", "release", "The target's profile"), processor, library, option("out", "", "The folder, build/bundle by itself"),
 		option("identity", "", "The name of the certificate in this Mac's keychain that signs an app for Apple's systems"),
 		option("provisioning", "", "Apple's file that lets an iPhone or an iPad run the app, whose name ends in .mobileprovision"),
+		option("key", "", "The file with the key that signs an APK for Android; one is made if there's none"),
 	]), (given) => {
 		result = bundle(given) ? 0 : 1;
 		return JSONValue.Null;
