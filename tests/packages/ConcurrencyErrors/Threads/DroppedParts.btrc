@@ -170,7 +170,7 @@ class KeepsInnerPart {
 class NumbersWithAnEnd {
 	f32[4] numbers = [0; 4];
 
-	~NumbersWithAnEnd() {
+	~NumbersWithAnEnd() { // 2: error E0136: Library.Core.Concurrency.Pool runs this: 'PoolLoop.begin' forbids 'sharedMut', reached 'sharedMut' via NumbersWithAnEnd.~
 		EndedParts.count += 1;
 	}
 }

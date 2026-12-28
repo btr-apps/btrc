@@ -294,7 +294,7 @@ f32 last(VirtualAudioBackend devices, i64 channel) {
 }
 
 @test(timeoutMs = 120000) void aFileThatIsMissingOrBrokenSaysWhy() {
-	Test.prints(["true false", "this isn't a WAV or a FLAC file", "FLAC frame footer CRC-16 mismatch -1", "36864"]);
+	Test.prints(["true false", "this isn't a WAV, a FLAC or an MP3 file", "FLAC frame footer CRC-16 mismatch -1", "36864"]);
 	inFolder((folder) => {
 		VirtualAudioBackend devices = VirtualAudioBackend.simple(48000.0, 128);
 		AudioEngine audio = engineOf(devices);

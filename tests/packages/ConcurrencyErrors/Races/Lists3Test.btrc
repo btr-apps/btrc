@@ -229,7 +229,7 @@ void aParallelForInAClosureThatMainGoesPast() {
 	Vector<i64> v = [1, 2];
 	Item b = Item();
 	Task<i64> t = spawn(() => {
-		parallel for each in v { // 3: error E0136: closure in 'aParallelForInAClosureThatMainGoesPast' forbids 'sharedMut', reached a write to an object via aParallelForInAClosureThatMainGoesPast > Parallel.forEach > ParallelItems.ParallelItems > Vector.extend > Vector.push: another thread can use 'v' too, so leave that to an Atomic, or to @send code
+		parallel for each in v {
 			i64 n = each;
 		}
 		return 1;

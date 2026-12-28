@@ -171,7 +171,7 @@ void recordLate(string path, bool stopsMeanwhile) {
 	Test.prints([
 		"a name that is taken: false there is a file '/old.wav' already, and a recording doesn't replace it",
 		"an old take",
-		"another kind: false the name of a recording ends in .wav or .flac, and this one is '/song.mp3'",
+		"another kind: false the name of a recording ends in .wav, .flac or .mp3, and this one is '/song.ogg'",
 		"numbers with a point: false a FLAC file has whole numbers for samples, and this asks for floating point",
 		"a stop before the first sound: false nothing was recorded, so there is no file",
 		"a stop while the stream is stopped: true ",
@@ -193,7 +193,7 @@ void recordLate(string path, bool stopsMeanwhile) {
 		File.writeText(f"{folder}/old.wav", "an old take");
 		show("a name that is taken", audio.recordFile(f"{folder}/old.wav"));
 		Console.print(File.readText(f"{folder}/old.wav"));
-		show("another kind", audio.recordFile(f"{folder}/song.mp3"));
+		show("another kind", audio.recordFile(f"{folder}/song.ogg"));
 		AudioRecorder nowhere = audio.recordFile(f"{folder}/none/song.wav");
 		until(devices, "no folder", () => !nowhere.isRecording && nowhere.failure != "");
 		Expect.isFalse(nowhere.isSaved);

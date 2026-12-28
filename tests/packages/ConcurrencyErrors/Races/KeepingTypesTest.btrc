@@ -293,7 +293,7 @@ class Draws {
 	}
 	Board b = Board();
 	public void other() {
-		self.b.start(() => {
+		self.b.start(() => { // 9: error E0136: another thread still uses 'self' when this function has ended, and other code could change it then: start the threads with 'parallel for', which waits for them, or leave what it does with that to @send code
 			self.go();
 		});
 	}

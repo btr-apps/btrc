@@ -30,7 +30,7 @@ void writesInALoop() {
 void writesToEachItem() {
 	MemoryRange<u16> b = MemoryRange.allocate<u16>(8);
 	Vector<MemoryRange<u16>> all = [b, b];
-	parallel for part in all { // 2: error E0136: 'Parallel.forEach' can't be used with 'MemoryRange<u16>': this closure can write to the 'MemoryRange<u16>' that it gets, and other threads can have that too: give it one that is 'const' (../../../stdlib/Core/Concurrency/Parallel.btrc:36)
+	parallel for part in all { // 2: error E0136: 'Parallel.forEach' can't be used with 'MemoryRange<u16>': this closure can write to the 'MemoryRange<u16>' that it gets, and other threads can have that too: give it one that is 'const' (../../../stdlib/Core/Concurrency/Parallel.btrc:38)
 		part.fill(1);
 	}
 }

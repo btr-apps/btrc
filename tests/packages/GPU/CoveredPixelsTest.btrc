@@ -144,8 +144,8 @@ i64 allocatedBy(SceneRig rig, GPUCommandBuffer frame) {
 									GPUCommandEncoder encoder = rig.device.createCommandEncoder();
 									encoder.beginRenderPassWithDesc(RenderPassDesc([cleared(many.id, one.id)]));
 									encoder.bindBuffer(0, vertices.id, 0, SHADER_STAGE_VERTEX);
-									encoder.bindTexture(0, levels.id, SHADER_STAGE_PIXEL);
-									encoder.bindSampler(1, sampler.id, SHADER_STAGE_PIXEL);
+									encoder.bindTexture(1, levels.id, SHADER_STAGE_PIXEL);
+									encoder.bindSampler(2, sampler.id, SHADER_STAGE_PIXEL);
 									encoder.setRenderPipeline(drawn.id);
 									encoder.draw(3);
 									encoder.setRenderPipeline(lines.id);

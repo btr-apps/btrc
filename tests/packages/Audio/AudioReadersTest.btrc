@@ -95,8 +95,8 @@ i64 wrong(IAudioReader reader, MemoryRange<i32> left, MemoryRange<i32> right) {
 		"10",
 		"FLAC frame footer CRC-16 mismatch",
 		"WAV RIFF chunkSize out of bounds",
-		"this isn't a WAV or a FLAC file",
-		"this isn't a WAV or a FLAC file",
+		"this isn't a WAV, a FLAC or an MP3 file",
+		"this isn't a WAV, a FLAC or an MP3 file",
 		"100 0.5",
 	]);
 	MemoryRange<u8> flac = FLACCodec.encode(FLACAudio(48000, 16, [noise(100000, 1)]), 4096);
