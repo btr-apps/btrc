@@ -48,6 +48,104 @@ public i64 writeWideText(string text, MemoryRange<u16> into) {
 	return written;
 }
 
+/// A reusable UTF-16 buffer that grows to the longest text written into it, so repeated calls allocate nothing.
+public class WideScratch {
+	private MemoryRange<u16> units;
+
+	public WideScratch(i64 initialCapacity = 256) {
+		self.units = MemoryRange.allocate<u16>(Math.max(1, initialCapacity));
+	}
+
+	/// Ensures room for at least `needed` UTF-16 units without shrinking, preserving the first `keep` units if grown.
+	public MemoryRange<u16> roomFor(i64 needed, i64 keep = 0) {
+		if (self.units.length < needed) {
+			MemoryRange<u16> next = MemoryRange.allocate<u16>(Math.max(needed, self.units.length * 2));
+			if (keep > 0) {
+				next.copyRange(0, self.units, 0, Math.min(keep, self.units.length));
+			}
+			self.units = next;
+		}
+		return self.units;
+	}
+
+	/// Appends `text` as UTF-16 starting at `offset`, returning the new unit count. NUL bytes in `text` are omitted.
+	public i64 append(i64 offset, string text) {
+		MemoryRange<u16> buf = self.roomFor(offset + text.length, offset);
+		return offset + writeWideText(text, buf.sliceFrom(offset));
+	}
+
+	/// Returns the first `count` units currently held in the scratch buffer.
+	public MemoryRange<u16> view(i64 count) {
+		return self.units.sliceTo(count);
+	}
+
+	/// Writes `text` as UTF-16 without a NUL terminator and returns the written slice. NUL bytes in `text` are omitted.
+	public MemoryRange<u16> write(string text) {
+		MemoryRange<u16> buf = self.roomFor(text.length);
+		return buf.sliceTo(writeWideText(text, buf));
+	}
+
+	/// Writes `text` as NUL-terminated UTF-16 and returns the slice including the trailing NUL. NUL bytes in `text` are omitted.
+	public MemoryRange<u16> writeNullTerminated(string text) {
+		MemoryRange<u16> buf = self.roomFor(text.length + 1);
+		i64 length = writeWideText(text, buf);
+		buf[length] = 0;
+		return buf.sliceTo(length + 1);
+	}
+
+	/// Writes `text` with Windows CRLF line endings as NUL-terminated UTF-16. Existing CRLF sequences stay CRLF, lone LF becomes CRLF, and NUL bytes are omitted.
+	public MemoryRange<u16> writeWindowsLines(string text) {
+		MemoryRange<u16> buf = self.roomFor(text.length * 2 + 1);
+		i64 written = 0;
+		i64 i = 0;
+		while (i < text.length) {
+			u8 first = text.byteAt(i);
+			if (first == 0) {
+				i += 1;
+				continue;
+			}
+			if (first == '\r') {
+				buf[written] = u16('\r');
+				written += 1;
+				if (i + 1 < text.length && text.byteAt(i + 1) == '\n') {
+					buf[written] = u16('\n');
+					written += 1;
+					i += 2;
+				} else {
+					i += 1;
+				}
+				continue;
+			}
+			if (first == '\n') {
+				buf[written] = u16('\r');
+				buf[written + 1] = u16('\n');
+				written += 2;
+				i += 1;
+				continue;
+			}
+			if (first < 0x80) {
+				buf[written] = u16(first);
+				written += 1;
+				i += 1;
+				continue;
+			}
+			var (decoded, step) = UTF8.decodeNextString(text, i);
+			i32 char = decoded < 0 ? 0xFFFD : decoded;
+			i += Math.max(1, step);
+			if (char < 0x10000) {
+				buf[written] = u16(char);
+				written += 1;
+			} else {
+				buf[written] = u16(0xD800 | ((char - 0x10000) >> 10));
+				buf[written + 1] = u16(0xDC00 | ((char - 0x10000) & 0x3FF));
+				written += 2;
+			}
+		}
+		buf[written] = 0;
+		return buf.sliceTo(written + 1);
+	}
+}
+
 /// The text that a Windows call writes into a buffer. `write` makes the call and returns its result: the length of the text, or a
 /// larger number than fits, and then it gets a larger buffer. What 0 means is up to `write`: it asks `GetLastError` itself, before
 /// anything else does.

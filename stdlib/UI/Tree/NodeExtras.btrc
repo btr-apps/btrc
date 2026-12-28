@@ -213,9 +213,14 @@ public void setRegion(ViewTree tree, Handle<View> node, string name) {
 	tree.markDirtySlot(slot, PROP_BIT_REGION);
 }
 
+/// The inline rich text spans on `node`, or null when none were set. Allocates nothing.
+public Vector<Span>? spansIn(ViewTree tree, Handle<View> node) {
+	return tree.storage.spans[tree.requireSlot(node)];
+}
+
 /// The inline rich text spans on `node`, or empty.
 public Vector<Span> spansOf(ViewTree tree, Handle<View> node) {
-	return tree.storage.spans[tree.requireSlot(node)] || [];
+	return spansIn(tree, node) || [];
 }
 
 /// Sets the inline rich text spans on `node`.

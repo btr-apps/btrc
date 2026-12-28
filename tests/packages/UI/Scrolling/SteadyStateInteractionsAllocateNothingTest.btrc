@@ -1,0 +1,134 @@
+//! Zero-allocation proofs for shared UI steady-state paths: Canvas scanlines, command hint hover, active slider drags,
+//! span lookups, and scrolling lists with mixed controls and rich spans.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.{State, StateList};
+import Library.Geometry.{Point, Rect};
+import Library.Testing.{Expect, Measure};
+import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
+import Library.UI.Input.Pointer;
+import Library.UI.Inspection;
+import Library.UI.Items.ItemLayout;
+import Library.UI.Tree.{NodeExtras, Session};
+import Library.UI.View.{Canvas, Span, UI, View};
+
+@test void collectPathSpansMatchesFillAndAllocatesNothing() {
+	Vector<Point> tri = [Point(0.0, 0.0), Point(40.0, 0.0), Point(20.0, 30.0), Point(0.0, 0.0)];
+	Vector<f64> crossX = Vector<f64>(32);
+	Vector<i64> crossW = Vector<i64>(32);
+	Vector<Rect> viaCallback = Vector<Rect>(64);
+	Vector<Rect> viaDirect = Vector<Rect>(64);
+	fillPathSpans(tri, 1.0, crossX, crossW, (x, y, w) => {
+		viaCallback.push(Rect(x, y, w, 1.0));
+	});
+	collectPathSpans(tri, 1.0, crossX, crossW, viaDirect);
+	Expect.equal(viaDirect.length, viaCallback.length);
+	Expect.isTrue(viaDirect.length > 0);
+	for (i64 i = 0; i < viaDirect.length; i += 1) {
+		Expect.equal(viaDirect[i], viaCallback[i]);
+	}
+
+	i64 before = Measure.allocations();
+	i64 total = 0;
+	for (i64 i = 0; i < 200; i += 1) {
+		collectPathSpans(tri, 1.0, crossX, crossW, viaDirect);
+		total += viaDirect.length;
+	}
+	Expect.equal(Measure.allocations() - before, 0);
+	Expect.equal(total, viaCallback.length * 200);
+}
+
+@test void commandHintHoverAndSliderDragArrangeAllocateNothing() {
+	UISession session = UISession.headless(400, 240, 120.0);
+	try {
+		Commands commands = session.commands;
+		Command exportCmd = Command("file.export", "Export", shortcut = "Primary+E", description = "Save rendered tracks");
+		commands.register(exportCmd, (_args) => JSONValue.Null);
+		State<f64> level = State<f64>(0.5);
+		View btn = UI.button(exportCmd).icon(IconKind.Export).id("btn.export");
+		View slider = UI.slider(level, 0.0, 1.0).width(200.0).id("slider.level");
+		View plain = UI.label("Plain").id("lbl.plain");
+		View rich = UI.text([Span("Hello "), Span("Win32")]).id("lbl.rich");
+		UI.window("Steady", 400.0, 240.0).body(UI.column([btn, slider, plain, rich])).mount(session.host);
+		session.sync();
+
+		// Warm command hint cache on first hover.
+		Rect btnRect = session.host.layout.frame.rectOf(session.tree, btn.handle) || Rect();
+		Point btnMid = Point(btnRect.x + btnRect.width * 0.5, btnRect.y + btnRect.height * 0.5);
+		session.dispatchEvent(UISyntheticEvent.Hover(Pointer(btnMid, 1000000)));
+		session.sync();
+
+		// Repeated hover moves over the same command button allocate nothing.
+		i64 beforeHover = Measure.allocations();
+		for (i64 i = 0; i < 100; i += 1) {
+			Point p = Point(btnMid.x + f64(i % 3) - 1.0, btnMid.y);
+			session.dispatchEvent(UISyntheticEvent.Hover(Pointer(p, 2000000 + i * 1000000)));
+			session.sync();
+		}
+		Expect.equal(Measure.allocations() - beforeHover, 0);
+
+		// spansIn allocates nothing whether a node has spans or not.
+		i64 beforeSpans = Measure.allocations();
+		i64 missing = 0;
+		i64 foundSpans = 0;
+		for (i64 i = 0; i < 1000; i += 1) {
+			if (spansIn(session.tree, plain.handle) == null) {
+				missing += 1;
+			}
+			Vector<Span>? richSpans = spansIn(session.tree, rich.handle);
+			if (richSpans != null) {
+				foundSpans += richSpans.length;
+			}
+		}
+		Expect.equal(Measure.allocations() - beforeSpans, 0);
+		Expect.equal(missing, 1000);
+		Expect.equal(foundSpans, 2000);
+
+		// Active slider drag frames allocate nothing in ControlHost.arrangeFrame / SliderDrags.keepInteractable.
+		session.host.dispatchSlider(slider.handle, 0.25, false);
+		session.sync();
+		i64 beforeDrag = Measure.allocations();
+		for (i64 i = 0; i < 100; i += 1) {
+			f64 v = 0.2 + 0.6 * f64(i) / 100.0;
+			session.host.dispatchSlider(slider.handle, v, false);
+			session.sync();
+		}
+		Expect.equal(Measure.allocations() - beforeDrag, 0);
+		session.host.dispatchSlider(slider.handle, 0.8, true);
+		session.sync();
+	} finally {
+		session.close();
+	}
+}
+
+@test void scrollingMixedControlAndRichSpanListAllocatesNothing() {
+	Vector<string> items = Vector<string>(2000);
+	for (i64 i = 0; i < 2000; i += 1) {
+		items.push(f"Track {100000 + i}");
+	}
+	UISession session = UISession.headless(360, 240, 120.0);
+	try {
+		StateList<string> list = StateList<string>(items);
+		View shown = UI.items<string>(list, (item) => UI.row([
+			UI.label(item.value).grow(),
+			UI.label("Ready").width(60.0),
+		]), ItemLayout.Rows(32.0));
+		UI.window("Mixed", 360.0, 240.0).body(shown).mount(session.host);
+		FrameBuffer fb = FrameBuffer();
+		session.sync();
+		session.captureFrame(fb);
+
+		UISyntheticEvent down = UISyntheticEvent.Scroll(shown.handle, 0.0, 280.0);
+		UISyntheticEvent up = UISyntheticEvent.Scroll(shown.handle, 0.0, -280.0);
+		i64 before = Measure.allocations();
+		for (i64 i = 0; i < 120; i += 1) {
+			session.dispatchEvent(i < 60 ? down : up);
+			session.captureFrame(fb);
+		}
+		Expect.equal(Measure.allocations() - before, 0);
+	} finally {
+		session.close();
+	}
+}

@@ -64,8 +64,71 @@ public class HintTracker {
 	public string source { get; private set; } = "";
 	/// Active pointer cursor computed from the node under the pointer.
 	public Cursor activeCursor { get; private set; } = Cursor.Default;
+	/// Cached command button hint parts so repeated pointer moves over the same command allocate nothing.
+	private string cachedCmdName = "";
+	private string cachedCmdLabel = "";
+	private string cachedCmdKeys = "";
+	private string cachedCmdDesc = "";
+	private bool cachedCmdApple = false;
+	private string cachedCmdHint = "";
 
 	public HintTracker() {}
+
+	/// Computes the hint text for `node`, reusing the last formatted command hint when its inputs match.
+	private string hintTextOf(ControlHost host, Handle<View> node) {
+		ViewTree tree = host.tree;
+		if (!tree.isValid(node)) {
+			return "";
+		}
+		string explicit = hintOf(tree, node);
+		if (!explicit.isEmpty) {
+			return explicit;
+		}
+		if (tree.kindOf(node) == ControlKind.Button) {
+			string cmdName = host.handlers[node].commandName || "";
+			Commands? commands = host.commands;
+			Command? cmd = !cmdName.isEmpty && commands != null ? commands.find(cmdName) : null;
+			if (cmd != null && commands != null) {
+				bool iconOnly = tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && tree.textOf(node).isEmpty;
+				string rawKeys = commands.keysOf(cmd);
+				string desc = cmd.description;
+				if (iconOnly || !rawKeys.isEmpty || !desc.isEmpty) {
+					string label = commands.labelOf(cmd.name, cmd.label);
+					if (cmdName == self.cachedCmdName && label == self.cachedCmdLabel && rawKeys == self.cachedCmdKeys && desc == self.cachedCmdDesc && host.isApple == self.cachedCmdApple) {
+						return self.cachedCmdHint;
+					}
+					string shownKeys = !rawKeys.isEmpty ? KeyChord.shown(rawKeys, host.isApple) : "";
+					string head = !shownKeys.isEmpty ? f"{label} ({shownKeys})" : label;
+					string made = !desc.isEmpty ? f"{head}: {desc}" : head;
+					self.cachedCmdName = cmdName;
+					self.cachedCmdLabel = label;
+					self.cachedCmdKeys = rawKeys;
+					self.cachedCmdDesc = desc;
+					self.cachedCmdApple = host.isApple;
+					self.cachedCmdHint = made;
+					return made;
+				}
+			}
+			if (tree.iconOf(node) != IconKind.None && tree.titleOf(node).isEmpty && !tree.ariaLabelOf(node).isEmpty) {
+				return tree.ariaLabelOf(node);
+			}
+			return "";
+		}
+		return effectiveHintOf(host, node);
+	}
+
+	private (Handle<View>, string) findUp(ControlHost host, Handle<View> start) {
+		Handle<View> cur = start;
+		while (!cur.isNone && host.tree.isValid(cur)) {
+			string text = self.hintTextOf(host, cur);
+			if (!text.isEmpty) {
+				return (cur, text);
+			}
+			ControlKind kind = host.tree.kindOf(cur);
+			cur = kind == ControlKind.Window || kind == ControlKind.Dialog || kind == ControlKind.Popover ? Handle() : host.tree.parentOf(cur);
+		}
+		return (Handle(), "");
+	}
 
 	/// Updates hover hint and pointer cursor for the node currently under the pointer (or none when pointer leaves).
 	void onHover(ControlHost host, Handle<View> hit) {
@@ -74,7 +137,7 @@ public class HintTracker {
 			self.activeCursor = nextCursor;
 			(host.backend as IUICursors?)?.setCursor(nextCursor);
 		}
-		var (owner, text) = findHintUp(host, hit);
+		var (owner, text) = self.findUp(host, hit);
 		if (!owner.isNone) {
 			self.shownNode = owner;
 			self.shownText = text;
@@ -92,7 +155,7 @@ public class HintTracker {
 			}
 			return;
 		}
-		string text = effectiveHintOf(host, focused);
+		string text = self.hintTextOf(host, focused);
 		if (!text.isEmpty) {
 			self.shownNode = focused;
 			self.shownText = text;
@@ -114,7 +177,7 @@ public class HintTracker {
 			}
 			check = host.tree.parentOf(check);
 		}
-		var (owner, text) = findHintUp(host, hit);
+		var (owner, text) = self.findUp(host, hit);
 		if (owner.isNone) {
 			return false;
 		}

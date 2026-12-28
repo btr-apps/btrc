@@ -556,6 +556,75 @@ public class Canvas {
 	}
 }
 
+/// Collects horizontal non-zero winding fill spans as `Rect(x, y, width, step)` into `outSpans` without allocating a callback closure.
+public void collectPathSpans(Vector<Point> flat, f64 step, Vector<f64> crossX, Vector<i64> crossW, Vector<Rect> outSpans) {
+	outSpans.clear();
+	if (flat.length < 3 || !(step > 0.0)) {
+		return;
+	}
+	f64 minY = 1.0e30;
+	f64 maxY = -1.0e30;
+	for pt in flat {
+		if (Math.isFinite(pt.x) && Math.isFinite(pt.y)) {
+			minY = Math.min(minY, pt.y);
+			maxY = Math.max(maxY, pt.y);
+		}
+	}
+	if (!(maxY > minY)) {
+		return;
+	}
+	i64 rows = Math.min(8192, Math.max(1, i64(Math.ceil((maxY - minY) / step))));
+	for (i64 r = 0; r < rows; r += 1) {
+		f64 y = minY + (f64(r) + 0.5) * step;
+		crossX.clear();
+		crossW.clear();
+		i64 contourStart = 0;
+		for (i64 i = 0; i <= flat.length; i += 1) {
+			bool isBreak = i == flat.length || !Math.isFinite(flat[i].x) || !Math.isFinite(flat[i].y);
+			if (!isBreak) {
+				continue;
+			}
+			i64 count = i - contourStart;
+			if (count >= 3) {
+				for (i64 e = 0; e < count; e += 1) {
+					Point a = flat[contourStart + e];
+					Point b = flat[contourStart + (e + 1) % count];
+					if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
+						f64 t = (y - a.y) / (b.y - a.y);
+						crossX.push(a.x + (b.x - a.x) * t);
+						crossW.push(b.y > a.y ? 1 : -1);
+					}
+				}
+			}
+			contourStart = i + 1;
+		}
+		i64 n = crossX.length;
+		for (i64 a = 1; a < n; a += 1) {
+			f64 kx = crossX[a];
+			i64 kw = crossW[a];
+			i64 b = a - 1;
+			while (b >= 0 && crossX[b] > kx) {
+				crossX[b + 1] = crossX[b];
+				crossW[b + 1] = crossW[b];
+				b -= 1;
+			}
+			crossX[b + 1] = kx;
+			crossW[b + 1] = kw;
+		}
+		i64 winding = 0;
+		f64 runStart = 0.0;
+		for (i64 k = 0; k < n; k += 1) {
+			i64 before = winding;
+			winding += crossW[k];
+			if (before == 0 && winding != 0) {
+				runStart = crossX[k];
+			} else if (before != 0 && winding == 0 && crossX[k] > runStart) {
+				outSpans.push(Rect(runStart, minY + f64(r) * step, crossX[k] - runStart, step));
+			}
+		}
+	}
+}
+
 /// Emits horizontal non-zero winding fill spans `(x, y, width)` for a flattened contour list `flat` at vertical `step`.
 public void fillPathSpans(Vector<Point> flat, f64 step, Vector<f64> crossX, Vector<i64> crossW, @ui Function<void(f64, f64, f64)> onSpan) {
 	if (flat.length < 3 || !(step > 0.0)) {

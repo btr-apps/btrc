@@ -67,6 +67,15 @@ class SliderDrags {
 		}
 	}
 
+	/// Forgets dragged sliders that are no longer interactable in `host`, without allocating a predicate closure.
+	void keepInteractable(ControlHost host) {
+		for (i64 i = self.drags.length - 1; i >= 0; i -= 1) {
+			if (!host.isInteractable(self.drags[i].node)) {
+				self.drags.removeAt(i);
+			}
+		}
+	}
+
 	void clear() {
 		self.drags.clear();
 	}

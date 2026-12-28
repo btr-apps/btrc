@@ -5,7 +5,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Text.Locale;
 import Library.Interop.Web.WebPlatform;
 import Library.Interop.Windows.WideString;
-import Library.Testing.{Expect, Test};
+import Library.Testing.{Expect, Measure, Test};
 
 string fromNumbers(Vector<i64> numbers) {
 	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(numbers.length);
@@ -64,4 +64,41 @@ Vector<i64> wide(string text) {
 /// The modules at the top of Library.Core are there without an import. This one is in a folder.
 @test void aModuleInAFolderIsThereWithAnImport() {
 	Expect.equal(JSON.stringify(JSONValue.Int(42)), "42");
+}
+
+@test void wideScratchEncodesWithoutAllocating() {
+	WideScratch scratch = WideScratch(4);
+	string utf8 = fromNumbers([65, 195, 169, 228, 184, 173]);
+	string rocket = fromNumbers([240, 159, 154, 128]);
+	string withNul = fromNumbers([65, 0, 66]);
+	Expect.equal(wideToUTF8(scratch.writeNullTerminated(utf8)), utf8);
+	Expect.equal(wideToUTF8(scratch.writeNullTerminated(rocket)), rocket);
+	Expect.equal(wideToUTF8(scratch.writeNullTerminated(withNul)), "AB");
+
+	// CRLF normalization strips NULs, keeps existing CRLF, and turns lone LF into CRLF.
+	string mixed = fromNumbers([97, 10, 98, 13, 10, 99, 0, 10, 100]);
+	Expect.equal(wideToUTF8(scratch.writeWindowsLines(mixed)), "a\r\nb\r\nc\r\nd");
+
+	// Multi-span append grows cleanly while preserving earlier units.
+	i64 n = scratch.append(0, "Row ");
+	n = scratch.append(n, utf8);
+	n = scratch.append(n, " ");
+	n = scratch.append(n, rocket);
+	Expect.equal(wideToUTF8(scratch.view(n)), f"Row {utf8} {rocket}");
+
+	// Warm to the longest sample, then verify 1,000 steady-state encodings allocate nothing.
+	string longSample = "Track 099999 - Steady State Zero Allocation Scroll Sample\nLine 2\r\nLine 3";
+	scratch.writeWindowsLines(longSample);
+	i64 before = Measure.allocations();
+	i64 totalUnits = 0;
+	for (i64 i = 0; i < 1000; i += 1) {
+		totalUnits += scratch.write(longSample).length;
+		totalUnits += scratch.writeNullTerminated(utf8).length;
+		totalUnits += scratch.writeWindowsLines(mixed).length;
+		i64 k = scratch.append(0, utf8);
+		k = scratch.append(k, rocket);
+		totalUnits += scratch.view(k).length;
+	}
+	Expect.equal(Measure.allocations() - before, 0);
+	Expect.isTrue(totalUnits > 0);
 }

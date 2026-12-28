@@ -608,7 +608,7 @@ public class ControlHost {
 		}
 		SliderDrag? drag = self.sliders.last;
 		if (drag != null) {
-			self.sliders.keepOnly((node) => self.isInteractable(node));
+			self.sliders.keepInteractable(self);
 		}
 		var (changed, failed) = self.solveFrame(viewportW, viewportH);
 		LayoutFrame fr = self.layout.frame;
