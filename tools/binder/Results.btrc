@@ -114,6 +114,19 @@ class ResultWriter {
 			lines.extend(made.lines);
 			return Made(lines, made.value);
 		}
+		if (function.role == "idl_bytes") {
+			if (function.isNullable) {
+				return Made(lines, self.texts.part("web_idl", "idlBytesOpt"));
+			}
+			if (function.rawResult.endsWith("?")) {
+				lines.push(self.texts.fill("web_idl", "idlTextCheck", {"op": function.name}));
+			}
+			return Made(lines, self.texts.part("web_idl", "idlBytesReq"));
+		}
+		if (function.role == "idl_text") {
+			lines.push(self.texts.fill("web_idl", "idlTextCheck", {"op": function.name}));
+			return Made(lines, "raw_res");
+		}
 		bool isList = function.cResult.split("*").length == 3;
 		Map<string, string> given = {
 			"type": function.handle, "length": function.length, "op": function.name, "out": "str_out", "expr": "raw_res",

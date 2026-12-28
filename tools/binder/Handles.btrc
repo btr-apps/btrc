@@ -46,9 +46,9 @@ class Handles {
 	}
 
 	/// The first rule with a class for the C type `raw`.
-	HandleRule? ruleOf(string raw, string tag = "") {
+	HandleRule? ruleOf(string raw, string tag = "", bool withAny = false) {
 		for rule in self.rules.handles {
-			if (rule.said["catchAll"].isEmpty && self.holds(rule, raw, tag)) {
+			if ((withAny || rule.said["catchAll"].isEmpty) && self.holds(rule, raw, tag)) {
 				return rule;
 			}
 		}

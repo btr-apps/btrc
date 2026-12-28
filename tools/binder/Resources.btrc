@@ -189,7 +189,7 @@ class Resources {
 		refuse(words.isEmpty, () => f"'{written}' isn't a type of C");
 		i64 stars = countOf(written, '*');
 		string name = string.join(words, " ");
-		if (self.rules.isJava) {
+		if (self.rules.isJava || self.rules.reader == "idl") {
 			for rule in self.rules.handles {
 				if (rule.fits(name)) {
 					return Spellings([Spelling(name)]);
@@ -281,7 +281,7 @@ class Resources {
 		Row base = Row();
 		bool hasBase = false;
 		for each in samples {
-			HandleRule? rule = hasBase ? null : self.handles.ruleOf(each.raw, each.tag);
+			HandleRule? rule = hasBase ? null : self.handles.ruleOf(each.raw, each.tag, self.rules.reader == "idl");
 			if (rule != null) {
 				base = rule.said;
 				hasBase = true;

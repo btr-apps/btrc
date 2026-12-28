@@ -1,7 +1,7 @@
 //! Arguments: how each parameter of a function of the headers is passed. The manifest says it, or the header's own words, or else the
 //! convention by the type.
 
-import Binder.{Bound, Calls, Handles, Language, Matching, Memory, Names, Overrides, Rows, Rules, Types, Unit, Words};
+import Binder.{Bound, Calls, Handles, Language, Matching, Memory, Names, Overrides, Rows, Rules, Types, Unit, WebDictionaries, Words};
 import ToolRequests.Requests;
 
 /// The roles whose length is a parameter of its own, before the name of that parameter.
@@ -297,6 +297,28 @@ class Arguments {
 		if (first != null) {
 			return first;
 		}
+		if (self.function.kind == "idl_fn" && (role.isEmpty || role == "nullable")) {
+			if (isIdlDict(self.matcher, type)) {
+				bool isNull = type.nullable == true || given.isOptional || role == "nullable";
+				self.matcher.module.idlDicts.add(type.base);
+				self.matcher.module.needsWasmDrop = true;
+				BoundParameter dict = BoundParameter(name, "idl_dict", self.matcher.optional(type.base, isNull), "u32", given.isOptional ? "u32?" : "u32");
+				dict.isNullable = isNull;
+				dict.isOptional = given.isOptional;
+				dict.handle = type.base;
+				return dict;
+			}
+			if (isIdlUnion(self.matcher, type)) {
+				bool isNull = type.nullable == true || given.isOptional || role == "nullable";
+				self.matcher.module.idlUnions.add(type.base);
+				self.matcher.module.needsWasmDrop = true;
+				BoundParameter uni = BoundParameter(name, "idl_union", self.matcher.optional(type.base, isNull), "u32", given.isOptional ? "u32?" : "u32");
+				uni.isNullable = isNull;
+				uni.isOptional = given.isOptional;
+				uni.handle = type.base;
+				return uni;
+			}
+		}
 		HandleClass? handle = self.matcher.classOf(type);
 		if (handle != null) {
 			return self.handleAt(at, type, role, handle);
@@ -315,22 +337,107 @@ class Arguments {
 		return last;
 	}
 
-	/// A sequence of WebIDL.
+	/// A sequence or record of WebIDL.
 	private BoundParameter? sequenceAt(i64 at, TypeName type, string role) {
 		if (type.element.isEmpty) {
 			return null;
 		}
 		refuse(!role.isEmpty && role != "nullable", () => f"incompatible override '{role}' on sequence {self.what(at)}");
-		string element = self.matcher.elementOfSequence(type.element);
-		if (element.isEmpty || element == self.language.empty) {
+		bool isNullable = type.nullable == true || self.given[at].isOptional || role == "nullable";
+		bool isOpt = self.given[at].isOptional;
+		if (type.element.startsWith("record:")) {
+			string valRaw = type.element.sliceFrom("record:".length);
+			TypeName valType = self.matcher.resolve(TypeName(valRaw, valRaw));
+			string to = self.rules.type(valType.raw)["to"];
+			string mapType = "";
+			string abi = "";
+			string kind = "";
+			if (to == "f64" || to == "f32") {
+				mapType = "Map<string, f64>";
+				abi = "rec:double";
+				kind = "f64";
+				self.matcher.module.needsWebRecordF64 = true;
+			} else if (to == "u64") {
+				mapType = "Map<string, u64>";
+				abi = "rec:double";
+				kind = "u64";
+				self.matcher.module.needsWebRecordU64 = true;
+			} else if (to == "string") {
+				mapType = "Map<string, string>";
+				abi = "rec:string";
+				kind = "string";
+				self.matcher.module.needsWebRecordStr = true;
+			}
+			if (mapType.isEmpty) {
+				return null;
+			}
+			BoundParameter rec = BoundParameter(self.names[at], "idl_rec", self.matcher.optional(mapType, isNullable), "MemoryRange<u8>", abi);
+			rec.isNullable = isNullable;
+			rec.isOptional = isOpt;
+			rec.element = kind;
+			return rec;
+		}
+		bool elemNull = type.element.endsWith("?");
+		string elemRaw = elemNull ? type.element.slice(0, type.element.length - 1) : type.element;
+		TypeName elem = self.matcher.resolve(TypeName(elemRaw, elemRaw));
+		if (!elem.element.isEmpty || elem.isPromise || elem.nullable == true || elem.function != null || self.matcher.types.isCallback(elem)) {
 			return null;
 		}
-		bool isNullable = type.nullable == true || self.given[at].isOptional || role == "nullable";
-		string inBtrc = self.matcher.optional(self.matcher.range(element, false), isNullable);
-		BoundParameter made = BoundParameter(self.names[at], "scalar", inBtrc, inBtrc, type.raw);
-		made.isNullable = isNullable;
-		made.element = element;
-		return made;
+		Row? scalar = self.matcher.numberOrValue(elem);
+		if (scalar != null && !elemNull) {
+			string to = scalar["to"];
+			if (to == self.matcher.text) {
+				self.matcher.module.needsWebStrings = true;
+				BoundParameter strs = BoundParameter(self.names[at], "idl_seq_str", self.matcher.optional("Vector<string>", isNullable), "MemoryRange<u8>", "seq:string");
+				strs.isNullable = isNullable;
+				strs.isOptional = isOpt;
+				return strs;
+			}
+			if (to.isEmpty || to == self.language.empty || to.startsWith("MemoryRange<")) {
+				return null;
+			}
+			string range = self.matcher.range(to, false);
+			string seqAbi = f"sequence<{elem.raw}>";
+			if (!isNullable) {
+				BoundParameter made = BoundParameter(self.names[at], "scalar", range, range, seqAbi);
+				made.element = to;
+				return made;
+			}
+			BoundParameter optSeq = BoundParameter(self.names[at], "idl_seq_opt_scalar", self.matcher.optional(range, true), range, seqAbi);
+			optSeq.isNullable = true;
+			optSeq.isOptional = isOpt;
+			optSeq.element = to;
+			return optSeq;
+		}
+		string elemKind = "";
+		string elemName = "";
+		if (isIdlDict(self.matcher, elem)) {
+			self.matcher.module.idlDicts.add(elem.base);
+			self.matcher.module.needsWasmDrop = true;
+			elemKind = f"dict:{elem.base}";
+			elemName = elem.base;
+		} else if (isIdlUnion(self.matcher, elem) && !elemNull) {
+			self.matcher.module.idlUnions.add(elem.base);
+			self.matcher.module.needsWasmDrop = true;
+			elemKind = f"union:{elem.base}";
+			elemName = elem.base;
+		} else if (!self.rules.types.has(elem.raw)) {
+			HandleClass? handle = self.matcher.match(elem.raw);
+			if (handle != null) {
+				elemKind = "handle";
+				elemName = handle.name;
+			}
+		}
+		if (elemKind.isEmpty) {
+			return null;
+		}
+		string vecType = elemNull ? f"Vector<{elemName}?>" : f"Vector<{elemName}>";
+		BoundParameter seq = BoundParameter(self.names[at], "idl_seq_obj", self.matcher.optional(vecType, isNullable), "MemoryRange<u32>", "seq:u32");
+		seq.isNullable = isNullable;
+		seq.isOptional = isOpt;
+		seq.handle = elemNull ? f"{elemKind}?" : elemKind;
+		seq.element = elemName;
+		return seq;
 	}
 
 	/// A pointer whose length is the parameter behind it, which its name or its type says.
@@ -357,6 +464,7 @@ class Arguments {
 		bool isNullable = nullable == null ? self.given[at].isOptional || handle.isNullable && !type.isInNonNull : nullable;
 		isNullable = role != "nonnull" && (role == "nullable" || role == "nullable_consumed" || isNullable);
 		BoundParameter made = self.ofHandle(self.names[at], type, handle, isNullable, isConsumed ? "consumed" : "borrowed");
+		made.isOptional = self.given[at].isOptional;
 		if (self.function.isMessage) {
 			made.cType = handle.cType;
 		} else if (self.function.kind != "c_fn") {
@@ -427,8 +535,23 @@ class Arguments {
 		refuse(number == self.language.empty || !role.isEmpty && role != "nullable" || isNullable && isC, () => f"invalid scalar parameter {self.what(at)}");
 		string inBtrc = self.matcher.optional(number, isNullable);
 		string cType = known != null && !known["value"].isEmpty ? known["foreign"] : self.matcher.inC(type);
+		if (self.function.kind == "idl_fn" && isNullable && number != self.matcher.text) {
+			if (number.startsWith("MemoryRange<")) {
+				BoundParameter optRange = BoundParameter(self.names[at], "idl_seq_opt_scalar", inBtrc, number, cType);
+				optRange.isNullable = true;
+				optRange.isOptional = self.given[at].isOptional;
+				optRange.element = number.slice("MemoryRange<".length, number.length - 1);
+				return optRange;
+			}
+			BoundParameter optScalar = BoundParameter(self.names[at], "idl_opt_scalar", inBtrc, number, cType);
+			optScalar.isNullable = true;
+			optScalar.isOptional = self.given[at].isOptional;
+			optScalar.element = number;
+			return optScalar;
+		}
 		BoundParameter made = BoundParameter(self.names[at], "scalar", inBtrc, isC ? number : inBtrc, cType);
 		made.isNullable = isNullable;
+		made.isOptional = self.given[at].isOptional;
 		made.check = known == null ? "" : known["check"];
 		return made;
 	}

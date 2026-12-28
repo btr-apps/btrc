@@ -101,6 +101,7 @@ class BoundParameter {
 	const string rawType;
 	string cType;
 	bool isNullable = false;
+	bool isOptional = false;
 	string ownership = "";
 	string handle = "";
 	string element = "";
@@ -175,6 +176,8 @@ class BoundFunction {
 	string table = "";
 	/// The system that it needs, if a program can run on an older one.
 	string newer = "";
+	/// Whether it returns a Web IDL Promise<T>.
+	bool isPromise = false;
 	/// The callbacks that C has kept and calls in this function.
 	Vector<string> runs = [];
 
@@ -227,6 +230,7 @@ class BoundFunction {
 		made.method = self.method;
 		made.table = table;
 		made.newer = self.newer;
+		made.isPromise = self.isPromise;
 		made.runs = self.runs;
 		return made;
 	}
@@ -320,6 +324,15 @@ class BoundModule {
 	const Set<string> imports = Set<string>();
 	/// The names that the module has already.
 	const Set<string> taken = Set<string>();
+	/// Web IDL dictionaries, unions, and runtime helpers needed by this module.
+	const Set<string> idlDicts = Set<string>();
+	const Set<string> idlUnions = Set<string>();
+	bool needsWasmDrop = false;
+	bool needsWasmError = false;
+	bool needsWebStrings = false;
+	bool needsWebRecordF64 = false;
+	bool needsWebRecordU64 = false;
+	bool needsWebRecordStr = false;
 
 	BoundModule(string name, string reader) {
 		self.name = name;

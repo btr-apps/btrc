@@ -54,6 +54,12 @@ class ModuleWriter {
 				}
 			}
 		}
+		if (self.module.needsWasmDrop) {
+			self.blocks.push(self.texts.part("web_idl", "wasmDropBridge"));
+		}
+		if (self.module.needsWasmError) {
+			self.blocks.push(self.texts.part("web_idl", "wasmErrorBridge"));
+		}
 	}
 
 	private void addHeaders() {

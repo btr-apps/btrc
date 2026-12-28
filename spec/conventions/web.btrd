@@ -13,6 +13,16 @@ syntax idl_typedef;
 syntax idl_enum;
 @syntax("callback")
 syntax idl_callback;
+@syntax("dictionary")
+syntax idl_dictionary;
+@syntax("required")
+syntax idl_required;
+@syntax("record")
+syntax idl_record;
+@syntax("or")
+syntax idl_or;
+@syntax("includes")
+syntax idl_includes;
 @syntax("partial", "mixin", "includes")
 syntax idl_mod;
 @syntax("static")
@@ -83,8 +93,14 @@ typeMap w_u8array;
 typeMap w_u8clamped;
 @map(foreign = "Float32Array", to = "MemoryRange<f32>")
 typeMap w_f32array;
+@map(foreign = "Float64Array", to = "MemoryRange<f64>")
+typeMap w_f64array;
 @map(foreign = "Int32Array", to = "MemoryRange<i32>")
 typeMap w_i32array;
+@map(foreign = "Uint16Array", to = "MemoryRange<u16>")
+typeMap w_u16array;
+@map(foreign = "Uint32Array", to = "MemoryRange<u32>")
+typeMap w_u32array;
 
 // Everything in a page is a node, and what a node can do is spread over many interfaces that inherit from each other. They
 // have one class here, so that a button can be moved, watched and clicked without a cast.
@@ -94,7 +110,7 @@ handle web_node;
 @map(pattern = "^([A-Z][A-Za-z]*)?Event$", name = "Event", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", unify = "true")
 handle web_event;
 // Web JS object handle pattern.
-@map(pattern = "^[A-Z][A-Za-z0-9_]*$", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", catchAll = "true")
+@map(pattern = "^[A-Z][A-Za-z0-9_]*$", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", catchAll = "true", noAggregate = "true")
 handle web_js_object;
 
 // Web Window thread rule (`Exposed=Window` -> `@ui`).

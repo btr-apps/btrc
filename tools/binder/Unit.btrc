@@ -172,7 +172,7 @@ Vector<Parameter> parametersIn(JSONNode said) {
 	Vector<Parameter> made = [];
 	if (said.exists) {
 		for each in said.items {
-			made.push(Parameter(each["name"].text, nameOf(each["type"]), isOptional = each["optional"].booleanOr(false)));
+			made.push(Parameter(each["name"].text, nameOf(each["type"]), isOptional = each["optional"].booleanOr(false), defaultValue = each["default"].textOr("")));
 		}
 	}
 	return made;
@@ -194,6 +194,8 @@ CTypeKind kindOf(string name) {
 	switch (name) {
 		case "aggregate":
 			return CTypeKind.Struct;
+		case "union_agg":
+			return CTypeKind.Union;
 		case "choice_set":
 			return CTypeKind.Enum;
 		case "callable_sig":

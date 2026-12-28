@@ -62,7 +62,7 @@ class WrapperWriter {
 		}
 	}
 
-	private void take(BoundParameter each) {
+	private void take(BoundParameter each, bool isDefault = false) {
 		BoundFunction function = self.function;
 		string shape = self.shapeOf(each);
 		bool isNamedCallback = each.role == "callback_fn" && !each.element.isEmpty;
@@ -71,7 +71,11 @@ class WrapperWriter {
 			for one in self.closed {
 				isClosed = isClosed || one === each;
 			}
-			self.parameters.push(self.fill(isClosed ? "paramCloses" : "param", {"type": each.type, "name": each.name}));
+			if (isDefault && !isClosed) {
+				self.parameters.push(self.texts.fill("web_idl", "paramDefault", {"type": each.type, "name": each.name}));
+			} else {
+				self.parameters.push(self.fill(isClosed ? "paramCloses" : "param", {"type": each.type, "name": each.name}));
+			}
 			if (each.check == "nonNegative") {
 				self.checks.push(self.fill("nonNegCheck", {"name": each.name, "op": function.name}));
 			} else if (each.check.startsWith("choice_elem:")) {
@@ -79,7 +83,8 @@ class WrapperWriter {
 				self.checks.push(self.fill("choiceElemCheck", {"c_elem": element, "elem": each.element}));
 			}
 		}
-		string argument = self.addPieces(each, shape);
+		string? idlArg = self.addIdlPieces(each);
+		string argument = idlArg != null ? idlArg : self.addPieces(each, shape);
 		if (each.role == "callback_fn") {
 			argument = each.check;
 			if (argument.isEmpty) {
@@ -103,6 +108,55 @@ class WrapperWriter {
 			} else if (each.role != "objc_self") {
 				self.commits.push(self.fill(f"{kind}Take", {"name": each.name}));
 			}
+		}
+	}
+
+	/// Prepares Web IDL dictionary, union, sequence, record, and optional scalar arguments.
+	private string? addIdlPieces(BoundParameter each) {
+		string p = each.name;
+		switch (each.role) {
+			case "idl_dict", "idl_union":
+				string pack = each.role == "idl_dict" ? f"_idl_dict_{each.handle}" : f"_idl_union_{each.handle}";
+				self.declared.push(self.texts.fill("web_idl", "dictArgDecl", {"name": p}));
+				self.checks.push(self.texts.fill("web_idl", each.isNullable ? "dictArgOptPrep" : "dictArgPrep", {"name": p, "pack": pack, "src": p}));
+				self.freed.push(self.texts.fill("web_idl", "dropStmt", {"var": f"{p}_raw"}));
+				return f"{p}_raw";
+			case "idl_opt_scalar":
+				self.declared.push(self.texts.fill("web_idl", "optScalarDecl", {"elem": each.element, "name": p, "zero": self.texts.zero(each.element)}));
+				self.checks.push(self.texts.fill("web_idl", "optScalarPrep", {"name": p, "src": p}));
+				return f"{p}_v, {p}_has";
+			case "idl_seq_opt_scalar":
+				self.declared.push(self.texts.fill("web_idl", "optRangeDecl", {"elem": each.element, "name": p}));
+				self.checks.push(self.texts.fill("web_idl", "optRangePrep", {"name": p, "src": p}));
+				return f"{p}_v, {p}_has";
+			case "idl_seq_str", "idl_rec":
+				string pack = each.role == "idl_seq_str" ? "_idl_pack_strings" : each.element == "f64" ? "_idl_pack_record_f64" : each.element == "u64" ? "_idl_pack_record_u64" : "_idl_pack_record_str";
+				if (!each.isNullable) {
+					return f"{pack}({p})";
+				}
+				self.declared.push(self.texts.fill("web_idl", "optRangeDecl", {"elem": "u8", "name": p}));
+				self.checks.push(self.texts.fill("web_idl", "optPackedPrep", {"name": p, "src": p, "pack": pack}));
+				return f"{p}_v, {p}_has";
+			case "idl_seq_obj":
+				bool elemNull = each.handle.endsWith("?");
+				string elemKind = elemNull ? each.handle.slice(0, each.handle.length - 1) : each.handle;
+				string listVar = each.isNullable ? f"{p}_opt" : p;
+				string elemVar = elemNull ? f"{p}_e" : f"{listVar}[{p}_i]";
+				string conv = elemKind == "handle" ? f"{elemVar}.rawHandle()" : elemKind.startsWith("dict:") ? f"_idl_dict_{elemKind.sliceFrom(5)}({elemVar})" : f"_idl_union_{elemKind.sliceFrom(6)}({elemVar})";
+				string elemExpr = self.texts.fill("web_idl", elemNull ? "seqElemOpt" : "seqElemReq", {"name": p, "src": listVar, "conv": conv});
+				if (!each.isNullable) {
+					self.declared.push(self.texts.fill("web_idl", "seqObjDecl", {"name": p}));
+					self.checks.push(self.texts.fill("web_idl", "seqObjPrep", {"name": p, "src": p, "elem_expr": elemExpr}));
+				} else {
+					self.declared.push(self.texts.fill("web_idl", "seqObjOptDecl", {"name": p}));
+					self.checks.push(self.texts.fill("web_idl", "seqObjOptPrep", {"name": p, "src": p, "elem_expr": elemExpr}));
+				}
+				if (elemKind != "handle") {
+					self.freed.push(self.texts.fill("web_idl", "dropLoop", {"idx": f"{p}_j", "var": f"{p}_ids"}));
+				}
+				return each.isNullable ? f"{p}_ids, {p}_has" : f"{p}_ids";
+			default:
+				return null;
 		}
 	}
 
@@ -262,8 +316,14 @@ class WrapperWriter {
 
 	string text() {
 		BoundFunction function = self.function;
-		for each in function.parameters {
-			self.take(each);
+		i64 firstDefault = function.parameters.length;
+		if (function.kind == "idl_fn") {
+			while (firstDefault > 0 && function.parameters[firstDefault - 1].isOptional && function.parameters[firstDefault - 1].type.endsWith("?")) {
+				firstDefault -= 1;
+			}
+		}
+		for (i64 at = 0; at < function.parameters.length; at += 1) {
+			self.take(function.parameters[at], at >= firstDefault);
 		}
 		Library? library = self.library;
 		if (library != null && (!function.table.isEmpty || function.isNamed)) {
@@ -295,6 +355,9 @@ class WrapperWriter {
 		}
 		string given = string.join(arguments, ", ");
 		body.push(function.rawResult == self.texts.part("module", "rawVoid") ? self.fill("callVoid", {"raw_name": function.rawName, "args": given}) : self.fill("callAssign", {"raw_result": function.rawResult, "raw_name": function.rawName, "args": given}));
+		if (function.isPromise) {
+			body.push(self.texts.fill("web_idl", "promiseCheck", {"op": function.name}));
+		}
 		Set<string> wrapped = Set<string>();
 		Vector<string> closes = self.wrapResults(body, wrapped);
 		string status = self.statusCheck();

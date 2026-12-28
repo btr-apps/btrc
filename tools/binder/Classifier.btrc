@@ -93,7 +93,7 @@ class Classifier {
 			Override? said = self.overrides[symbol];
 			string of = said != null && said.has("of") ? said["of"] : symbol;
 			CFunction? function = self.methods.find(of, true) || self.unit.functions[of];
-			Constant? constant = self.unit.constants[symbol] || self.unit.sized[symbol];
+			Constant? constant = self.unit.constants[of] || self.unit.sized[of];
 			CType? choice = self.matcher.types.enumOf(symbol);
 			if (function == null && constant == null && choice == null && self.rules.isC) {
 				function = self.methods.find(of);
@@ -101,10 +101,13 @@ class Classifier {
 			if (function != null) {
 				self.module.functions.push(self.function(function, of, !function.owner.isEmpty && of == symbol ? "" : symbol, {}, null));
 			} else if (constant != null) {
+				if (of != symbol) {
+					self.overrides.use([symbol]);
+				}
 				bool isInline = self.unit.isOutsideC(constant.path) && !constant.isVariable;
 				refuse(isInline && !(constant.isMacro && wholeIn(constant.value) != null), () => f"C constant '{symbol}' comes from non-C11 header '{constant.header || "None"}'");
 				self.rules.refuseNewer(symbol, constant.availability);
-				self.module.constants.push(self.constants.classify(constant, symbol, self.newName(constant.name, "item"), isInline));
+				self.module.constants.push(self.constants.classify(constant, of, self.newName(of == symbol ? constant.name : symbol, "item"), isInline));
 			} else if (choice != null) {
 				string name = safeName(choice.name, self.matcher.reserved);
 				BoundEnum made = self.constants.enumOf(choice, symbol, name);
@@ -216,6 +219,10 @@ class Classifier {
 		made.method = function.method;
 		made.newer = self.rules.newer(function.availability);
 		made.isRealtime = said.says("realtime");
+		made.isPromise = made.kind == "idl_fn" && type.isPromise;
+		if (made.isPromise) {
+			self.module.needsWasmError = true;
+		}
 		made.status = self.statusOf(function, said);
 		refuse(self.matcher.types.isCallback(type), () => f"callback result of '{made.key}' (type '{function.result.raw}') is not bindable");
 		made.result = self.resultOf(made, function, said, type);
@@ -278,6 +285,9 @@ class Classifier {
 			bool isNullable = type.nullable == true;
 			string range = self.matcher.range(element, false);
 			string whole = self.matcher.optional(range, isNullable);
+			if (made.kind == "idl_fn" && self.language.isByte(element)) {
+				return BoundResult("idl_bytes", whole, isNullable || made.isPromise ? "string?" : "string", isNullable);
+			}
 			return BoundResult("scalar", whole, isForeign ? whole : range, isNullable);
 		}
 		Row? known = self.matcher.numberOrValue(type);
@@ -286,6 +296,12 @@ class Classifier {
 			bool isNullable = type.nullable == true;
 			refuse(isNullable && (number == empty || !isForeign), () => f"result of '{key}' cannot be nullable");
 			string whole = self.matcher.optional(number, isNullable);
+			if (made.kind == "idl_fn" && (type.raw == "ArrayBuffer" || type.raw == "Uint8Array" || type.raw == "Uint8ClampedArray")) {
+				return BoundResult("idl_bytes", whole, isNullable || made.isPromise ? "string?" : "string", isNullable);
+			}
+			if (made.isPromise && number == self.matcher.text && !isNullable) {
+				return BoundResult("idl_text", whole, "string?", false);
+			}
 			return BoundResult(number == empty ? "unit" : "scalar", whole, isForeign ? whole : number, isNullable);
 		}
 		bool isText = role == "text" && type.pointers == 1 && self.language.isByte(self.matcher.elementOf(type) || "");

@@ -1,0 +1,571 @@
+//! WebDictionaries: Web IDL dictionary structs, handle/dictionary unions, and their JS object packers.
+
+import Binder.{Bound, Language, Matching, Names, Rows, Rules, Templates, Types, Unit, Words};
+import ToolRequests.Requests;
+
+/// Whether `type` names a Web IDL dictionary (`CTypeKind.Struct` under the `idl` reader).
+bool isIdlDict(Matcher matcher, TypeName type) {
+	if (matcher.rules.reader != "idl" || !type.tag.isEmpty || type.pointers != 0 || !type.element.isEmpty || type.isPromise) {
+		return false;
+	}
+	CType? known = matcher.unit.types[type.base];
+	return known != null && known.kind == CTypeKind.Struct;
+}
+
+/// Whether `type` names a bindable Web IDL union (every arm is a Web IDL interface handle or dictionary).
+bool isIdlUnion(Matcher matcher, TypeName type) {
+	if (matcher.rules.reader != "idl" || !type.tag.isEmpty || type.pointers != 0 || !type.element.isEmpty || type.isPromise) {
+		return false;
+	}
+	CType? known = matcher.unit.types[type.base];
+	if (known == null || known.kind != CTypeKind.Union || known.fields.length < 2) {
+		return false;
+	}
+	for arm in known.fields {
+		TypeName resolved = matcher.resolve(arm.type);
+		if (resolved.nullable == true || !resolved.element.isEmpty || resolved.isPromise || matcher.types.isCallback(resolved)) {
+			return false;
+		}
+		bool isDict = isIdlDict(matcher, resolved);
+		bool isHandle = !isDict && !matcher.rules.types.has(resolved.raw) && matcher.isHandle(resolved.raw);
+		if (!isDict && !isHandle) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether `text` is a plain integer literal (decimal or `0x...` hex, optional leading `-` if signed).
+bool isIntLiteral(string text, bool isSigned) {
+	if (text.isEmpty) {
+		return false;
+	}
+	i64 at = 0;
+	if (text.byteAt(0) == '-') {
+		if (!isSigned || text.length == 1) {
+			return false;
+		}
+		at = 1;
+	}
+	if (at + 2 < text.length && text.byteAt(at) == '0' && (text.byteAt(at + 1) == 'x' || text.byteAt(at + 1) == 'X')) {
+		for (i64 i = at + 2; i < text.length; i += 1) {
+			u8 c = text.byteAt(i);
+			bool hex = c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+			if (!hex) {
+				return false;
+			}
+		}
+		return true;
+	}
+	for (i64 i = at; i < text.length; i += 1) {
+		if (!isDigit(text.byteAt(i))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Whether `text` is a valid floating-point literal (or integer convertible to float).
+bool isFloatLiteral(string text) {
+	if (text.isEmpty) {
+		return false;
+	}
+	i64 at = text.byteAt(0) == '-' ? 1 : 0;
+	if (at >= text.length) {
+		return false;
+	}
+	bool hasDigit = false;
+	bool hasDot = false;
+	for (i64 i = at; i < text.length; i += 1) {
+		u8 c = text.byteAt(i);
+		if (isDigit(c)) {
+			hasDigit = true;
+		} else if (c == '.' && !hasDot) {
+			hasDot = true;
+		} else {
+			return false;
+		}
+	}
+	return hasDigit;
+}
+
+/// Converts a Web IDL default literal into a btrc default expression, or `""` to omit when `null`.
+string idlDefaultLiteral(string btrcType, string rawDefault) {
+	string text = rawDefault.trim();
+	if (text.isEmpty || text == "null" || text == "{ }") {
+		return "";
+	}
+	if (btrcType == "bool") {
+		return text == "true" || text == "false" ? text : "";
+	}
+	if (btrcType == "string") {
+		return text.length >= 2 && text.startsWith("\"") && text.endsWith("\"") ? text : "";
+	}
+	if (btrcType == "f32" || btrcType == "f64") {
+		if (!isFloatLiteral(text)) {
+			return "";
+		}
+		return text.contains(".") ? text : f"{text}.0";
+	}
+	if (["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"].contains(btrcType)) {
+		return isIntLiteral(text, btrcType.startsWith("i")) ? text : "";
+	}
+	if (btrcType.startsWith("Vector<") && text == "[ ]") {
+		return "[]";
+	}
+	return "";
+}
+
+/// Classified Web IDL dictionary member.
+class DictField {
+	const string jsKey;
+	const string name;
+	const string kind;
+	const string btrcType;
+	const string defaultExpr;
+	const bool isRequired;
+	const bool omitWhenNull;
+	const string abiType;
+	const string rawType;
+	const string elemType;
+	const string elemKind;
+	const bool elemNullable;
+
+	DictField(
+		string jsKey, string name, string kind, string btrcType, string defaultExpr, bool isRequired,
+		bool omitWhenNull, string abiType, string rawType, string elemType = "", string elemKind = "", bool elemNullable = false,
+	) {
+		self.jsKey = jsKey;
+		self.name = name;
+		self.kind = kind;
+		self.btrcType = btrcType;
+		self.defaultExpr = defaultExpr;
+		self.isRequired = isRequired;
+		self.omitWhenNull = omitWhenNull;
+		self.abiType = abiType;
+		self.rawType = rawType;
+		self.elemType = elemType;
+		self.elemKind = elemKind;
+		self.elemNullable = elemNullable;
+	}
+}
+
+/// Discovers and emits all Web IDL dictionaries, unions, and packing helpers reachable from a module.
+class WebDictionaries {
+	private const Matcher matcher;
+	private const Templates texts;
+	private const BoundModule module;
+	private const Set<string> reserved;
+
+	WebDictionaries(Matcher matcher) {
+		self.matcher = matcher;
+		self.texts = matcher.language.templates;
+		self.module = matcher.module;
+		self.reserved = matcher.language.names;
+	}
+
+	/// Resolves reachable dictionaries/unions/handles and appends their definitions to `module.blocks`.
+	void emit() {
+		self.discover();
+		if (self.module.needsWebStrings) {
+			self.module.blocks.push(self.texts.part("web_idl", "packStringsHelper"));
+		}
+		if (self.module.needsWebRecordF64) {
+			self.module.blocks.push(self.texts.part("web_idl", "packRecordF64Helper"));
+		}
+		if (self.module.needsWebRecordU64) {
+			self.module.blocks.push(self.texts.part("web_idl", "packRecordU64Helper"));
+		}
+		if (self.module.needsWebRecordStr) {
+			self.module.blocks.push(self.texts.part("web_idl", "packRecordStrHelper"));
+		}
+		Vector<string> dicts = self.module.idlDicts.toVector();
+		dicts.sort();
+		for name in dicts {
+			self.emitDict(name);
+		}
+		Vector<string> unions = self.module.idlUnions.toVector();
+		unions.sort();
+		for name in unions {
+			self.emitUnion(name);
+		}
+	}
+
+	private void discover() {
+		Vector<string> dictWork = self.module.idlDicts.toVector();
+		Vector<string> unionWork = self.module.idlUnions.toVector();
+		Set<string> seenDicts = Set<string>();
+		Set<string> seenUnions = Set<string>();
+		while (!dictWork.isEmpty || !unionWork.isEmpty) {
+			while (!dictWork.isEmpty) {
+				string name = dictWork.pop() || "";
+				if (!seenDicts.add(name)) {
+					continue;
+				}
+				self.module.needsWasmDrop = true;
+				CType? known = self.matcher.unit.types[name];
+				if (known == null) {
+					continue;
+				}
+				for field in known.fields {
+					self.discoverType(field.type, dictWork, unionWork);
+				}
+			}
+			while (!unionWork.isEmpty) {
+				string name = unionWork.pop() || "";
+				if (!seenUnions.add(name)) {
+					continue;
+				}
+				self.module.needsWasmDrop = true;
+				CType? known = self.matcher.unit.types[name];
+				if (known == null) {
+					continue;
+				}
+				for arm in known.fields {
+					self.discoverType(arm.type, dictWork, unionWork);
+				}
+			}
+		}
+	}
+
+	private void discoverType(TypeName rawType, Vector<string> dictWork, Vector<string> unionWork) {
+		TypeName type = self.matcher.resolve(rawType);
+		if (!type.element.isEmpty) {
+			if (type.element.startsWith("record:")) {
+				string valRaw = type.element.sliceFrom("record:".length);
+				TypeName valType = self.matcher.resolve(TypeName(valRaw, valRaw));
+				string btrc = self.matcher.rules.type(valType.raw)["to"];
+				if (btrc == "f64" || btrc == "f32") {
+					self.module.needsWebRecordF64 = true;
+				} else if (btrc == "u64") {
+					self.module.needsWebRecordU64 = true;
+				} else if (btrc == "string") {
+					self.module.needsWebRecordStr = true;
+				}
+				return;
+			}
+			string elemRaw = type.element.endsWith("?") ? type.element.slice(0, type.element.length - 1) : type.element;
+			TypeName elem = self.matcher.resolve(TypeName(elemRaw, elemRaw));
+			if (self.matcher.rules.type(elem.raw)["to"] == "string") {
+				self.module.needsWebStrings = true;
+				return;
+			}
+			self.discoverType(elem, dictWork, unionWork);
+			return;
+		}
+		if (isIdlDict(self.matcher, type)) {
+			if (self.module.idlDicts.add(type.base)) {
+				dictWork.push(type.base);
+			}
+		} else if (isIdlUnion(self.matcher, type)) {
+			if (self.module.idlUnions.add(type.base)) {
+				unionWork.push(type.base);
+			}
+		} else if (!self.matcher.rules.types.has(type.raw)) {
+			HandleClass? handle = self.matcher.match(type.raw);
+			if (handle != null) {
+				self.matcher.handles.checkHelpers(handle);
+			}
+		}
+	}
+
+	private DictField classifyField(string dictName, Parameter field, Set<string> taken) {
+		TypeName type = self.matcher.resolve(field.type);
+		string btrcName = safeName(field.name, self.reserved);
+		while (!taken.add(btrcName)) {
+			btrcName += "_";
+		}
+		bool isReq = !field.isOptional;
+		bool isNull = type.nullable == true;
+		if (!type.element.isEmpty) {
+			return self.classifyCollection(dictName, field, btrcName, type, isReq, isNull);
+		}
+		Row? known = self.matcher.numberOrValue(type);
+		if (known != null) {
+			string to = known["to"];
+			if (to == self.matcher.text) {
+				string defLit = isReq || isNull ? "" : idlDefaultLiteral("string", field.defaultValue);
+				bool omit = !isReq && defLit.isEmpty;
+				bool opt = isNull || omit;
+				return DictField(field.name, btrcName, "string", opt ? "string?" : "string", isReq ? "" : omit ? "null" : defLit, isReq, omit, type.raw, opt ? "string?" : "string");
+			}
+			if (to.startsWith("MemoryRange<")) {
+				string elem = to.slice("MemoryRange<".length, to.length - 1);
+				bool opt = !isReq || isNull;
+				return DictField(field.name, btrcName, "range", opt ? f"{to}?" : to, isReq ? "" : "null", isReq, !isReq, type.raw, to, elem);
+			}
+			refuse(to == self.matcher.language.empty, () => f"dictionary '{dictName}' field '{field.name}' cannot be void");
+			string defLit = isReq || isNull ? "" : idlDefaultLiteral(to, field.defaultValue);
+			bool omit = !isReq && defLit.isEmpty;
+			bool opt = isNull || omit;
+			return DictField(field.name, btrcName, "scalar", opt ? f"{to}?" : to, isReq ? "" : omit ? "null" : defLit, isReq, opt, type.raw, to);
+		}
+		if (isIdlDict(self.matcher, type)) {
+			bool opt = !isReq || isNull;
+			return DictField(field.name, btrcName, "dict", opt ? f"{type.base}?" : type.base, isReq ? "" : "null", isReq, !isReq, "u32", "u32", type.base);
+		}
+		if (isIdlUnion(self.matcher, type)) {
+			bool opt = !isReq || isNull;
+			return DictField(field.name, btrcName, "union", opt ? f"{type.base}?" : type.base, isReq ? "" : "null", isReq, !isReq, "u32", "u32", type.base);
+		}
+		HandleClass? handle = self.matcher.match(type.raw);
+		if (handle != null) {
+			bool opt = !isReq || isNull;
+			return DictField(field.name, btrcName, "handle", opt ? f"{handle.name}?" : handle.name, isReq ? "" : "null", isReq, !isReq, "u32", "u32", handle.name);
+		}
+		throw Refusal([f"dictionary '{dictName}' field '{field.name}' has unbindable type '{field.type.raw}'"]);
+	}
+
+	private DictField classifyCollection(string dictName, Parameter field, string btrcName, TypeName type, bool isReq, bool isNull) {
+		if (type.element.startsWith("record:")) {
+			string valRaw = type.element.sliceFrom("record:".length);
+			TypeName valType = self.matcher.resolve(TypeName(valRaw, valRaw));
+			string to = self.matcher.rules.type(valType.raw)["to"];
+			bool omit = !isReq || isNull;
+			if (to == "f64" || to == "f32") {
+				string mapType = "Map<string, f64>";
+				return DictField(field.name, btrcName, "rec_f64", omit ? f"{mapType}?" : mapType, omit ? "null" : "", isReq, omit, "rec:double", "MemoryRange<u8>");
+			}
+			if (to == "u64") {
+				string mapType = "Map<string, u64>";
+				return DictField(field.name, btrcName, "rec_u64", omit ? f"{mapType}?" : mapType, omit ? "null" : "", isReq, omit, "rec:double", "MemoryRange<u8>");
+			}
+			if (to == "string") {
+				string mapType = "Map<string, string>";
+				return DictField(field.name, btrcName, "rec_str", omit ? f"{mapType}?" : mapType, omit ? "null" : "", isReq, omit, "rec:string", "MemoryRange<u8>");
+			}
+			throw Refusal([f"dictionary '{dictName}' record field '{field.name}' has unsupported value type '{valRaw}'"]);
+		}
+		bool elemNull = type.element.endsWith("?");
+		string elemRaw = elemNull ? type.element.slice(0, type.element.length - 1) : type.element;
+		TypeName elem = self.matcher.resolve(TypeName(elemRaw, elemRaw));
+		refuse(!elem.element.isEmpty || elem.isPromise || elem.nullable == true || self.matcher.types.isCallback(elem), () => f"dictionary '{dictName}' sequence field '{field.name}' has unsupported element '{type.element}'");
+		Row? scalar = self.matcher.numberOrValue(elem);
+		if (scalar != null && !elemNull) {
+			string to = scalar["to"];
+			if (to == self.matcher.text) {
+				string vecType = "Vector<string>";
+				string defLit = isReq || isNull ? "" : idlDefaultLiteral(vecType, field.defaultValue);
+				bool omit = !isReq && defLit.isEmpty || isNull;
+				return DictField(field.name, btrcName, "seq_str", omit ? f"{vecType}?" : vecType, omit ? "null" : defLit, isReq, omit, "seq:string", "MemoryRange<u8>");
+			}
+			refuse(to == self.matcher.language.empty || to.startsWith("MemoryRange<"), () => f"dictionary '{dictName}' sequence field '{field.name}' has unsupported element '{type.element}'");
+			string vecType = f"Vector<{to}>";
+			string defLit = isReq || isNull ? "" : idlDefaultLiteral(vecType, field.defaultValue);
+			bool omit = !isReq && defLit.isEmpty || isNull;
+			return DictField(field.name, btrcName, "seq_scalar", omit ? f"{vecType}?" : vecType, omit ? "null" : defLit, isReq, omit, f"sequence<{elem.raw}>", f"MemoryRange<{to}>", to);
+		}
+		string elemKind = "";
+		string elemName = "";
+		if (isIdlDict(self.matcher, elem)) {
+			elemKind = f"dict:{elem.base}";
+			elemName = elem.base;
+		} else if (isIdlUnion(self.matcher, elem) && !elemNull) {
+			elemKind = f"union:{elem.base}";
+			elemName = elem.base;
+		} else if (!self.matcher.rules.types.has(elem.raw)) {
+			HandleClass? handle = self.matcher.match(elem.raw);
+			if (handle != null) {
+				elemKind = "handle";
+				elemName = handle.name;
+			}
+		}
+		refuse(elemKind.isEmpty, () => f"dictionary '{dictName}' sequence field '{field.name}' has unsupported element '{type.element}'");
+		string vecType = elemNull ? f"Vector<{elemName}?>" : f"Vector<{elemName}>";
+		string defLit = isReq || isNull ? "" : idlDefaultLiteral(vecType, field.defaultValue);
+		bool omit = !isReq && defLit.isEmpty || isNull;
+		return DictField(field.name, btrcName, "seq_obj", omit ? f"{vecType}?" : vecType, omit ? "null" : defLit, isReq, omit, "seq:u32", "MemoryRange<u32>", elemName, elemKind, elemNull);
+	}
+
+	private void emitDict(string name) {
+		CType? known = self.matcher.unit.types[name];
+		if (known == null) {
+			return;
+		}
+		Set<string> taken = Set<string>();
+		Vector<DictField> required = [];
+		Vector<DictField> optional = [];
+		for field in known.fields {
+			DictField spec = self.classifyField(name, field, taken);
+			if (spec.isRequired) {
+				required.push(spec);
+			} else {
+				optional.push(spec);
+			}
+		}
+		Vector<DictField> specs = required;
+		specs.extend(optional);
+		Vector<string> structLines = [];
+		for spec in specs {
+			if (spec.defaultExpr.isEmpty) {
+				structLines.push(self.texts.fill("web_idl", "dictField", {"type": spec.btrcType, "name": spec.name}));
+			} else {
+				structLines.push(self.texts.fill("web_idl", "dictFieldDefault", {"type": spec.btrcType, "name": spec.name, "value": spec.defaultExpr}));
+			}
+		}
+		if (structLines.isEmpty) {
+			structLines.push(self.texts.fill("web_idl", "dictFieldDefault", {"type": "bool", "name": "_empty", "value": "false"}));
+		}
+		self.module.blocks.push(self.texts.fill("web_idl", "dictStruct", {"name": name, "fields": string.join(structLines, "\n")}));
+		Vector<string> keys = [];
+		Vector<string> rawParams = [];
+		Vector<string> decls = [];
+		Vector<string> preps = [];
+		Vector<string> args = [];
+		Vector<string> frees = [];
+		for (i64 idx = 0; idx < specs.length; idx += 1) {
+			DictField f = specs[idx];
+			keys.push(quotable(f.jsKey, "dict key", ","));
+			string p = f"f_{idx}";
+			string src = f"value.{f.name}";
+			self.lowerField(f, p, src, rawParams, decls, preps, args, frees);
+		}
+		self.module.blocks.push(self.texts.fill("web_idl", "dictBridge", {
+			"owner": quotable(name, "owner"), "keys": string.join(keys, ","), "name": name, "raw_params": string.join(rawParams, ", "),
+		}));
+		Vector<string> body = [];
+		body.extend(preps);
+		body.push(f"\treturn raw_dict_{name}({string.join(args, ", ")});");
+		Vector<string> lines = decls;
+		if (frees.isEmpty) {
+			lines.extend(body);
+		} else {
+			lines.push(self.texts.fill("wrapper", "finallyBlock", {"body": indented(body), "cleanups": string.join(frees, "\n")}));
+		}
+		self.module.blocks.push(self.texts.fill("web_idl", "dictPacker", {"name": name, "body": string.join(lines, "\n")}));
+	}
+
+	private void addAbiParam(Vector<string> rawParams, string abi, string rawType, string name) {
+		rawParams.push(self.texts.fill("module", "abiParam", {"c_type": quotable(abi, "abi"), "raw_type": rawType, "name": name}));
+	}
+
+	private void lowerField(
+		DictField f, string p, string src, Vector<string> rawParams,
+		Vector<string> decls, Vector<string> preps, Vector<string> args, Vector<string> frees,
+	) {
+		bool isOptType = f.btrcType.endsWith("?");
+		switch (f.kind) {
+			case "scalar":
+				if (!isOptType) {
+					self.addAbiParam(rawParams, f.abiType, f.rawType, p);
+					args.push(src);
+				} else {
+					self.addAbiParam(rawParams, f"?{f.abiType}", f.rawType, p);
+					self.addAbiParam(rawParams, "opt", "bool", f"{p}_has");
+					decls.push(self.texts.fill("web_idl", "optScalarDecl", {"elem": f.rawType, "name": p, "zero": self.texts.zero(f.rawType)}));
+					preps.push(self.texts.fill("web_idl", "optScalarPrep", {"name": p, "src": src}));
+					args.push(f"{p}_v, {p}_has");
+				}
+			case "string":
+				self.addAbiParam(rawParams, f.omitWhenNull ? f"{f.abiType}?" : f.abiType, f.rawType, p);
+				args.push(src);
+			case "range":
+				if (!isOptType) {
+					self.addAbiParam(rawParams, f.abiType, f.rawType, p);
+					args.push(src);
+				} else {
+					self.addAbiParam(rawParams, f"?{f.abiType}", f.rawType, p);
+					self.addAbiParam(rawParams, "opt", "bool", f"{p}_has");
+					decls.push(self.texts.fill("web_idl", "optRangeDecl", {"elem": f.elemType, "name": p}));
+					preps.push(self.texts.fill("web_idl", "optRangePrep", {"name": p, "src": src}));
+					args.push(f"{p}_v, {p}_has");
+				}
+			case "handle":
+				self.addAbiParam(rawParams, f.omitWhenNull ? "u32?" : "u32", "u32", p);
+				if (!isOptType) {
+					args.push(f"{src}.rawHandle()");
+				} else {
+					decls.push(self.texts.fill("web_idl", "dictArgDecl", {"name": p}));
+					preps.push(self.texts.fill("web_idl", "handleOptPrep", {"name": p, "src": src}));
+					args.push(f"{p}_raw");
+				}
+			case "dict", "union":
+				self.addAbiParam(rawParams, f.omitWhenNull ? "u32?" : "u32", "u32", p);
+				string pack = f.kind == "dict" ? f"_idl_dict_{f.elemType}" : f"_idl_union_{f.elemType}";
+				decls.push(self.texts.fill("web_idl", "dictArgDecl", {"name": p}));
+				preps.push(self.texts.fill("web_idl", isOptType ? "dictArgOptPrep" : "dictArgPrep", {"name": p, "pack": pack, "src": src}));
+				args.push(f"{p}_raw");
+				frees.push(self.texts.fill("web_idl", "dropStmt", {"var": f"{p}_raw"}));
+			case "seq_scalar":
+				if (!isOptType) {
+					self.addAbiParam(rawParams, f.abiType, f.rawType, p);
+					args.push(f"{src}.memoryRange()");
+				} else {
+					self.addAbiParam(rawParams, f"?{f.abiType}", f.rawType, p);
+					self.addAbiParam(rawParams, "opt", "bool", f"{p}_has");
+					decls.push(self.texts.fill("web_idl", "optRangeDecl", {"elem": f.elemType, "name": p}));
+					preps.push(self.texts.fill("web_idl", "optVecRangePrep", {"name": p, "src": src}));
+					args.push(f"{p}_v, {p}_has");
+				}
+			case "seq_str", "rec_f64", "rec_u64", "rec_str":
+				string pack = f.kind == "seq_str" ? "_idl_pack_strings" : f.kind == "rec_f64" ? "_idl_pack_record_f64" : f.kind == "rec_u64" ? "_idl_pack_record_u64" : "_idl_pack_record_str";
+				if (!isOptType) {
+					self.addAbiParam(rawParams, f.abiType, "MemoryRange<u8>", p);
+					args.push(f"{pack}({src})");
+				} else {
+					self.addAbiParam(rawParams, f"?{f.abiType}", "MemoryRange<u8>", p);
+					self.addAbiParam(rawParams, "opt", "bool", f"{p}_has");
+					decls.push(self.texts.fill("web_idl", "optRangeDecl", {"elem": "u8", "name": p}));
+					preps.push(self.texts.fill("web_idl", "optPackedPrep", {"name": p, "src": src, "pack": pack}));
+					args.push(f"{p}_v, {p}_has");
+				}
+			case "seq_obj":
+				string listVar = isOptType ? f"{p}_opt" : src;
+				string elemVar = f.elemNullable ? f"{p}_e" : f"{listVar}[{p}_i]";
+				string conv = f.elemKind == "handle" ? f"{elemVar}.rawHandle()" : f.elemKind.startsWith("dict:") ? f"_idl_dict_{f.elemKind.sliceFrom(5)}({elemVar})" : f"_idl_union_{f.elemKind.sliceFrom(6)}({elemVar})";
+				string elemExpr = self.texts.fill("web_idl", f.elemNullable ? "seqElemOpt" : "seqElemReq", {"name": p, "src": listVar, "conv": conv});
+				if (!isOptType) {
+					self.addAbiParam(rawParams, "seq:u32", "MemoryRange<u32>", p);
+					decls.push(self.texts.fill("web_idl", "seqObjDecl", {"name": p}));
+					preps.push(self.texts.fill("web_idl", "seqObjPrep", {"name": p, "src": src, "elem_expr": elemExpr}));
+					args.push(f"{p}_ids");
+				} else {
+					self.addAbiParam(rawParams, "?seq:u32", "MemoryRange<u32>", p);
+					self.addAbiParam(rawParams, "opt", "bool", f"{p}_has");
+					decls.push(self.texts.fill("web_idl", "seqObjOptDecl", {"name": p}));
+					preps.push(self.texts.fill("web_idl", "seqObjOptPrep", {"name": p, "src": src, "elem_expr": elemExpr}));
+					args.push(f"{p}_ids, {p}_has");
+				}
+				if (f.elemKind != "handle") {
+					frees.push(self.texts.fill("web_idl", "dropLoop", {"idx": f"{p}_j", "var": f"{p}_ids"}));
+				}
+			default:
+				break;
+		}
+	}
+
+	private void emitUnion(string name) {
+		CType? known = self.matcher.unit.types[name];
+		if (known == null) {
+			return;
+		}
+		Vector<string> variants = [];
+		Vector<string> cases = [];
+		Set<string> usedVariants = Set<string>();
+		for arm in known.fields {
+			TypeName resolved = self.matcher.resolve(arm.type);
+			bool isDict = isIdlDict(self.matcher, resolved);
+			string targetType = "";
+			string expr = "";
+			if (isDict) {
+				targetType = resolved.base;
+				expr = f"_idl_dict_{targetType}(v)";
+			} else {
+				HandleClass? handle = self.matcher.match(resolved.raw);
+				if (handle == null) {
+					continue;
+				}
+				targetType = handle.name;
+				expr = "v.rawHandle()";
+			}
+			string variant = targetType;
+			while (!usedVariants.add(variant)) {
+				variant += "_";
+			}
+			variants.push(self.texts.fill("web_idl", "unionVariant", {"variant": variant, "type": targetType}));
+			cases.push(self.texts.fill("web_idl", "unionCase", {"name": name, "variant": variant, "expr": expr}));
+		}
+		self.module.blocks.push(self.texts.fill("web_idl", "unionEnum", {"name": name, "variants": string.join(variants, ", ")}));
+		self.module.blocks.push(self.texts.fill("web_idl", "unionPacker", {"name": name, "cases": string.join(cases, "\n")}));
+	}
+}

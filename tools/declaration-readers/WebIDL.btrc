@@ -9,6 +9,27 @@ import Library.Core.Text.UTF8;
 /// What a function of C that the browser calls gets last, and what goes with it wherever it is given.
 const string CONTEXT = "void *";
 
+/// One parsed operation or attribute of a Web IDL interface or namespace.
+class IdlMember {
+	const string name;
+	const string symbol;
+	const TypeName result;
+	const Vector<JSONValue> parameters;
+	const string thread;
+	const bool isStatic;
+	const string how;
+
+	IdlMember(string name, string symbol, TypeName result, Vector<JSONValue> parameters, string thread, bool isStatic, string how) {
+		self.name = name;
+		self.symbol = symbol;
+		self.result = result;
+		self.parameters = parameters;
+		self.thread = thread;
+		self.isStatic = isStatic;
+		self.how = how;
+	}
+}
+
 public class WebIDL {
 	const Wanted wanted;
 	const Found found;
@@ -16,6 +37,14 @@ public class WebIDL {
 	const Vector<string> tokens;
 	/// The types of the functions that the file has declared so far.
 	const Set<string> callbacks = Set<string>();
+	/// Dictionaries, their parent names, and their declared fields (flattening inheritance at end of `read`).
+	const Vector<string> dictOrder = [];
+	const Map<string, string> dictParents = {};
+	const Map<string, Vector<JSONValue>> dictFields = {};
+	/// Interfaces, their parents/mixins, and their own members (for inheritance and `includes`).
+	const Vector<string> ifaceOrder = [];
+	const Map<string, Vector<string>> ifaceParents = {};
+	const Map<string, Vector<IdlMember>> ifaceMembers = {};
 
 	public WebIDL(Wanted wanted, Found found, string origin, const MemoryRange<u8> data) {
 		self.wanted = wanted;
@@ -39,9 +68,18 @@ public class WebIDL {
 				at += 1;
 			}
 			if (at < self.tokens.length) {
-				at = self.isA("idl_decl", self.tokens[at]) ? self.declaration(at, thread) : self.statementEnd(at) + 1;
+				if (self.isA("idl_decl", self.tokens[at])) {
+					at = self.declaration(at, thread);
+				} else if (at + 2 < self.tokens.length && self.isA("idl_includes", self.tokens[at + 1])) {
+					self.addParent(self.tokens[at], self.tokens[at + 2]);
+					at = self.statementEnd(at + 2) + 1;
+				} else {
+					at = self.statementEnd(at) + 1;
+				}
 			}
 		}
+		self.finishDictionaries();
+		self.finishInterfaces();
 	}
 
 	/// The thread that a declaration needs, by its attributes: `[Exposed=Window]` or `[Exposed=(Window, Worker)]`.
@@ -88,17 +126,33 @@ public class WebIDL {
 			i64 end = self.statementEnd(at);
 			if (end > at + 1) {
 				string name = self.tokens[end - 1];
-				self.addType(name, "type_alias", {"target": self.typeOf(self.tokens.slice(at, end - 1)).value()});
+				Vector<string> rhs = self.tokens.slice(at, end - 1);
+				i64 rhsStart = afterAttributes(rhs, 0);
+				if (rhsStart > 0) {
+					rhs = rhs.sliceFrom(rhsStart);
+				}
+				if (rhs.length >= 3 && rhs[0] == "(" && rhs[rhs.length - 1] == ")") {
+					Vector<JSONValue> arms = self.unionArms(rhs.slice(1, rhs.length - 1));
+					if (!arms.isEmpty) {
+						self.addType(name, "union_agg", {"fields": JSONValue.Array(arms)});
+						return end + 1;
+					}
+				}
+				self.addType(name, "type_alias", {"target": self.typeOf(rhs).value()});
 			}
 			return end + 1;
 		}
 		string name = self.tokens[at];
 		at += 1;
+		string parent = "";
 		if (isCallback) {
 			self.callbacks.add(name);
 			self.addType(name, "callable_sig");
 		} else if (at < self.tokens.length && self.tokens[at] == ":") {
-			at += 2; // the interface that this one inherits from
+			if (at + 1 < self.tokens.length) {
+				parent = self.tokens[at + 1];
+			}
+			at += 2; // the interface or dictionary that this one inherits from
 		}
 		if (at >= self.tokens.length || self.tokens[at] != "{") {
 			return self.statementEnd(at) + 1;
@@ -111,10 +165,139 @@ public class WebIDL {
 		Vector<string> body = self.tokens.slice(at + 1, isClosed ? end - 1 : end);
 		if (self.isA("idl_enum", word)) {
 			self.addEnum(name, body, isClosed);
+		} else if (self.isA("idl_dictionary", word)) {
+			self.addDictionary(name, parent, body);
 		} else if (!isCallback) {
+			if (!parent.isEmpty) {
+				self.addParent(name, parent);
+			}
 			self.addMembers(name, body, thread, self.isA("idl_namespace", word));
 		}
 		return end < self.tokens.length && self.tokens[end] == ";" ? end + 1 : end;
+	}
+
+	/// Splits `(A or B or C)` tokens at top level into `RawParam` arms.
+	Vector<JSONValue> unionArms(Vector<string> tokens) {
+		Vector<Vector<string>> parts = [];
+		Vector<string> current = [];
+		i64 depth = 0;
+		for token in tokens {
+			if (token == "(" || token == "<" || token == "[") {
+				depth += 1;
+			} else if ((token == ")" || token == ">" || token == "]") && depth > 0) {
+				depth -= 1;
+			}
+			if (depth == 0 && self.isA("idl_or", token)) {
+				if (!current.isEmpty) {
+					parts.push(current);
+					current = [];
+				}
+			} else {
+				current.push(token);
+			}
+		}
+		if (!current.isEmpty) {
+			parts.push(current);
+		}
+		if (parts.length < 2) {
+			return [];
+		}
+		Vector<JSONValue> arms = [];
+		for (i64 i = 0; i < parts.length; i += 1) {
+			arms.push(parameterOf(f"arm{i}", self.typeOf(parts[i])));
+		}
+		return arms;
+	}
+
+	void addParent(string child, string parent) {
+		if (!self.ifaceParents.has(child)) {
+			self.ifaceParents[child] = [];
+			if (!self.ifaceOrder.contains(child)) {
+				self.ifaceOrder.push(child);
+			}
+		}
+		Vector<string>? list = self.ifaceParents[child];
+		if (list != null && !list.contains(parent)) {
+			list.push(parent);
+		}
+	}
+
+	void addDictionary(string name, string parent, Vector<string> body) {
+		if (!self.dictFields.has(name)) {
+			self.dictFields[name] = [];
+			self.dictOrder.push(name);
+		}
+		if (!parent.isEmpty) {
+			self.dictParents[name] = parent;
+		}
+		Vector<JSONValue>? fields = self.dictFields[name];
+		if (fields == null) {
+			return;
+		}
+		for member in partsOf(body, ";", "({", ")}") {
+			i64 at = afterAttributes(member, 0);
+			bool isRequired = false;
+			if (at < member.length && self.isA("idl_required", member[at])) {
+				isRequired = true;
+				at += 1;
+			}
+			i64 equals = indexIn(member, "=", at);
+			i64 end = equals < 0 ? member.length : equals;
+			if (end - at >= 2) {
+				string fieldName = member[end - 1];
+				TypeName fieldType = self.typeOf(member.slice(at, end - 1));
+				string defaultVal = equals < 0 ? "" : string.join(member.sliceFrom(equals + 1), " ");
+				fields.push(parameterOf(fieldName, fieldType, !isRequired, defaultVal));
+			}
+		}
+	}
+
+	void finishDictionaries() {
+		for name in self.dictOrder {
+			Vector<string> chain = [];
+			Set<string> seen = Set<string>();
+			string? cur = name;
+			while (cur != null && !cur.isEmpty && seen.add(cur)) {
+				chain.push(cur);
+				cur = self.dictParents[cur];
+			}
+			chain.reverse();
+			Vector<JSONValue> allFields = [];
+			for owner in chain {
+				Vector<JSONValue>? own = self.dictFields[owner];
+				if (own != null) {
+					allFields.extend(own);
+				}
+			}
+			self.addType(name, "aggregate", {"fields": JSONValue.Array(allFields)});
+		}
+	}
+
+	void finishInterfaces() {
+		for child in self.ifaceOrder {
+			Vector<string> queue = (self.ifaceParents[child] || []).clone();
+			Set<string> seen = Set<string>();
+			seen.add(child);
+			while (!queue.isEmpty) {
+				string parent = queue.pop() || "";
+				if (!seen.add(parent)) {
+					continue;
+				}
+				Vector<IdlMember>? members = self.ifaceMembers[parent];
+				if (members != null) {
+					for m in members {
+						string key = f"{child}.{m.symbol}";
+						if (!self.found.functions.has(key)) {
+							self.emitFunction(child, m.symbol, m.result, m.parameters, m.thread, m.isStatic, m.how);
+						}
+					}
+				}
+				Vector<string>? more = self.ifaceParents[parent];
+				if (more != null) {
+					queue.extend(more);
+				}
+			}
+		}
 	}
 
 	void addType(string name, string kind, Map<string, JSONValue> more = {}) {
@@ -191,6 +374,17 @@ public class WebIDL {
 	/// attribute has a name of its own.
 	void addFunction(string owner, string name, TypeName result, Vector<JSONValue> parameters, string thread, bool isStatic, string how) {
 		string symbol = how == "set" ? f"set{string.fromByte(ASCII.toUpperByte(name.byteAt(0)))}{name.sliceFrom(1)}" : name;
+		if (!self.ifaceMembers.has(owner)) {
+			self.ifaceMembers[owner] = [];
+		}
+		Vector<IdlMember>? list = self.ifaceMembers[owner];
+		if (list != null) {
+			list.push(IdlMember(name, symbol, result, parameters, thread, isStatic, how));
+		}
+		self.emitFunction(owner, symbol, result, parameters, thread, isStatic, how);
+	}
+
+	void emitFunction(string owner, string symbol, TypeName result, Vector<JSONValue> parameters, string thread, bool isStatic, string how) {
 		self.found.functions[f"{owner}.{symbol}"] = declaration("RawFunc", {
 			"name": JSONValue.Text(symbol),
 			"result": result.value(),
@@ -226,8 +420,10 @@ public class WebIDL {
 		return all;
 	}
 
-	/// The type that some tokens are: `DOMString?`, `sequence<octet>`, or the one inside of a `Promise`.
-	TypeName typeOf(Vector<string> tokens, i64 depth = 0) {
+	/// The type that some tokens are: `DOMString?`, `sequence<octet>`, `record<DOMString, double>`, or the one inside of a `Promise`.
+	TypeName typeOf(Vector<string> rawTokens, i64 depth = 0) {
+		i64 skip = afterAttributes(rawTokens, 0);
+		Vector<string> tokens = skip > 0 ? rawTokens.sliceFrom(skip) : rawTokens;
 		bool canBeNull = tokens.length > 0 && tokens[tokens.length - 1] == "?";
 		Vector<string> type = canBeNull ? tokens.slice(0, tokens.length - 1) : tokens;
 		string raw = string.join(type, " ");
@@ -238,9 +434,18 @@ public class WebIDL {
 				made = self.typeOf(inner, depth + 1);
 				made.isPromise = true;
 			} else if (self.isA("idl_sequence", type[0])) {
-				string element = string.join(inner, " ");
+				TypeName innerType = self.typeOf(inner, depth + 1);
+				string element = innerType.raw + (innerType.nullable == true ? "?" : "");
 				made = TypeName(f"{type[0]}<{element}>", "");
 				made.element = element;
+			} else if (self.isA("idl_record", type[0])) {
+				Vector<Vector<string>> parts = partsOf(inner, ",", "<([", ">)]");
+				if (parts.length == 2) {
+					TypeName keyType = self.typeOf(parts[0], depth + 1);
+					TypeName valType = self.typeOf(parts[1], depth + 1);
+					made = TypeName(f"{type[0]}<{keyType.raw}, {valType.raw}>", "");
+					made.element = f"record:{valType.raw}";
+				}
 			}
 		}
 		if (canBeNull) {

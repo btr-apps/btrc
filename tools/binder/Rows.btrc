@@ -261,12 +261,15 @@ class Parameter {
 	const i64? bits;
 	/// Whether a caller of WebIDL can leave it out.
 	const bool isOptional;
+	/// Default value text of a Web IDL dictionary member, or "".
+	const string defaultValue;
 
-	Parameter(string name, TypeName type, i64? bits = null, bool isOptional = false) {
+	Parameter(string name, TypeName type, i64? bits = null, bool isOptional = false, string defaultValue = "") {
 		self.name = name;
 		self.type = type;
 		self.bits = bits;
 		self.isOptional = isOptional;
+		self.defaultValue = defaultValue;
 	}
 
 	void write(RowWriter row) {

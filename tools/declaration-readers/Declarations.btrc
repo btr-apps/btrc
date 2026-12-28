@@ -124,13 +124,17 @@ public class TypeName {
 	}
 }
 
-/// A parameter of a function.
-public JSONValue parameterOf(string name, TypeName type, bool optional = false) {
-	return declaration("RawParam", {
+/// A parameter of a function, or a field of a dictionary.
+public JSONValue parameterOf(string name, TypeName type, bool optional = false, string defaultValue = "") {
+	Map<string, JSONValue> made = {
 		"name": JSONValue.Text(name),
 		"type": type.value(),
 		"optional": JSONValue.Bool(optional),
-	});
+	};
+	if (!defaultValue.isEmpty) {
+		made["default"] = JSONValue.Text(defaultValue);
+	}
+	return declaration("RawParam", made);
 }
 
 /// An object of the answer, which says of which kind it is.

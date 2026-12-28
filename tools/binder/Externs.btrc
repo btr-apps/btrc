@@ -178,13 +178,23 @@ class ExternWriter {
 		for each in self.ordered(function) {
 			string cType = isC ? self.texts.checkedType(each.cType) : quotable(each.cType, "abi");
 			BoundParameter? parameter = each.parameter;
-			parameters.push(parameter == null ? self.length(function, each, cType) : self.parameter(self.templateOf(parameter), cType, parameter.rawType, parameter.name, parameter.count));
+			if (parameter == null) {
+				parameters.push(self.length(function, each, cType));
+			} else if (function.kind == "idl_fn" && (parameter.role == "idl_opt_scalar" || parameter.role == "idl_seq_opt_scalar" || parameter.isNullable && ["idl_seq_obj", "idl_seq_str", "idl_rec"].contains(parameter.role))) {
+				parameters.push(self.parameter("abiParam", f"?{cType}", parameter.rawType, parameter.name));
+				parameters.push(self.parameter("abiParam", "opt", "bool", f"{parameter.name}_has"));
+			} else {
+				if (function.kind == "idl_fn" && parameter.isOptional && ["u32", "DOMString", "USVString", "ByteString"].contains(cType)) {
+					cType += "?";
+				}
+				parameters.push(self.parameter(self.templateOf(parameter), cType, parameter.rawType, parameter.name, parameter.count));
+			}
 		}
 		string result = isC ? self.texts.checkedType(function.cResult) : quotable(function.cResult, "abi");
 		Map<string, string> given = placeOf(self.texts, function);
 		given["owner"] = quotable(function.owner, "owner");
 		given["symbol"] = function.kind == "c_fn" ? self.texts.checkedName(function.name) : quotable(function.name, "symbol");
-		given["sig"] = quotable(function.signature, "sig");
+		given["sig"] = quotable(function.isPromise ? f"~{function.signature}" : function.signature, "sig");
 		given["c_result"] = result + (function.kind == "idl_fn" && function.isNullable ? "?" : "");
 		given["raw_result"] = function.rawResult;
 		given["raw_name"] = function.rawName;

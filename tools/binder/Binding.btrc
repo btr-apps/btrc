@@ -2,7 +2,7 @@
 //! declarations of its files.
 
 import Binder.{Bound, Calls, Checks, Classifier, Closures, Convention, Facts, Grammar, Handles, Headers, Language, Matching, Methods, ModuleText};
-import Binder.{Names, Overrides, Reader, Resources, Rows, Rules, Source, Structs, StructText, Templates, Types, Unit, Values, Words};
+import Binder.{Names, Overrides, Reader, Resources, Rows, Rules, Source, Structs, StructText, Templates, Types, Unit, Values, WebDictionaries, Words};
 import Library.Core.Data.{JSON, JSONNode};
 import ToolRequests.Requests;
 
@@ -104,6 +104,9 @@ class Binding {
 			blocks = textsOfStructs(structs, round.structs(facts), round.calls, round.overrides, owners);
 		}
 		Classifier(round.matcher, round.methods, round.calls, round.overrides, facts, entry["thread"].textOr("")).classify(symbols);
+		if (round.rules.reader == "idl") {
+			WebDictionaries(round.matcher).emit();
+		}
 		Closures(round.handles, round.matcher).write(entry, classesOf(structs, self.language), values);
 		nameErrors(module.functions, texts, self.language);
 		module.blocks.extend(blocks);
