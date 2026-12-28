@@ -1,0 +1,699 @@
+//! Restrictions, constant rules, promises, and elements in-place replacement (`restrictions.py`, `constant_rules.py`, `promises.py`, `elements.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.CheckerFit;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lowering;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.Slots;
+import Btrcc.SymbolTable;
+import Btrcc.TargetMatch;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+// --- restrictions.py ---
+
+public string plainEffect(string effect) {
+	i64 dot = effect.lastIndexOf(".");
+	return dot >= 0 ? effect.sliceFrom(dot + 1) : effect;
+}
+
+public bool coversEffects(Vector<string> forbids, Vector<string> others) {
+	for each in others {
+		i64 col = each.indexOf(":");
+		string head = col >= 0 ? each.slice(0, col) : each;
+		if (!forbids.contains(each) && !forbids.contains(head)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public string? matchingForbid(Vector<string> forbids, string effect) {
+	for each in forbids {
+		if (coversEffects([each], [effect]) || coversEffects([effect], [each])) {
+			return each;
+		}
+	}
+	return null;
+}
+
+public bool endsLaterEffects(Language lang, Vector<string> forbids) {
+	for each in lang.endsLater {
+		bool sub = true;
+		for (i64 i = 0; i < each.length; i += 1) {
+			if (!forbids.contains(each.get(i))) {
+				sub = false;
+				break;
+			}
+		}
+		if (sub) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public string adviceFor(Language lang, Vector<string> forbids, string effect) {
+	for pair in lang.advice {
+		var (tags, text) = pair;
+		bool sub = true;
+		for (i64 i = 0; i < tags.length; i += 1) {
+			if (!forbids.contains(tags.get(i))) {
+				sub = false;
+				break;
+			}
+		}
+		if (!sub || !coversEffects(tags, [effect])) {
+			continue;
+		}
+		bool hasWider = false;
+		for fl in lang.forbidLabels {
+			var (wider, _) = fl;
+			if (wider.length > tags.length) {
+				bool tagsInWider = true;
+				for (i64 i = 0; i < tags.length; i += 1) {
+					if (!wider.contains(tags.get(i))) {
+						tagsInWider = false;
+						break;
+					}
+				}
+				bool widerInForb = true;
+				for (i64 i = 0; i < wider.length; i += 1) {
+					if (!forbids.contains(wider.get(i))) {
+						widerInForb = false;
+						break;
+					}
+				}
+				if (tagsInWider && widerInForb) {
+					hasWider = true;
+					break;
+				}
+			}
+		}
+		if (!hasWider) {
+			return f": {text}";
+		}
+	}
+	return "";
+}
+
+// --- constant_rules.py ---
+
+public bool formTarget(Target? target, ResolvedType? type) {
+	if (target == null || type == null) {
+		return false;
+	}
+	for each in targetStored(target) {
+		if (each.whenConds.length == 1 && emitTakesResolved(each, each.whenConds.keyAt(0), type)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool staticNodeOk(Core core, TypeTable? types, Target target, bool okCtor) {
+	if (!core.feature.assigns.isEmpty || core.feature.otherwise != null || core.feature.generated == "defaultArgument" || core.feature.annotation("extern") != null) {
+		return false;
+	}
+	ResolvedType? type = (types != null && core.typeName != null) ? types.get(core.typeName) : null;
+	bool own = formTarget(target, type);
+	if (okCtor && !own) {
+		return true;
+	}
+	if (types == null) {
+		return false;
+	}
+	Emit? emit = null;
+	try {
+		emit = (okCtor && type != null) ? targetTypeEmit(target, type, types, core.word) : targetEmit(target, core, types);
+	} catch (CheckError err) {
+		return false;
+	}
+	if (emit == null) {
+		return false;
+	}
+	if (okCtor) {
+		return emit.named.has("braceInit");
+	}
+	Template? initTpl = emit.named["init"];
+	if ((initTpl == null && (!emit.needs.isEmpty || !emit.around.isEmpty || own)) || emit.partial) {
+		return false;
+	}
+	Template? tpl = initTpl != null ? initTpl : emit.template;
+	if (tpl == null) {
+		return true;
+	}
+	for line in tpl.lines {
+		for (i64 pi = 0; pi < line.parts.length; pi += 1) {
+			switch (line.parts[pi]) {
+				case LinePart.SlotRef(sl):
+					if (sl.name == HELPER_SLOT) {
+						return false;
+					}
+					if (sl.named != null && pi + 1 < line.parts.length) {
+						switch (line.parts[pi + 1]) {
+							case LinePart.Text(after):
+								if (after.trimStart().startsWith("(")) {
+									return false;
+								}
+							default:
+								break;
+						}
+					}
+				default:
+					break;
+			}
+		}
+	}
+	return true;
+}
+
+public void checkConstantExpr(Core core, string code = "E0118", string message = "", TypeTable? types = null, bool allowCtor = false, string? reqCat = null, Target? target = null) {
+	string msg = message.isEmpty ? "the value of a module's constant is made of numbers, texts, operators and other constants" : message;
+	if (!core.feature.callable.isEmpty || !core.feature.effects.isEmpty) {
+		throw CheckError(core.word, code, msg);
+	}
+	if (reqCat != null && types != null && core.typeName != null) {
+		ResolvedType? ct = types.get(core.typeName);
+		if (ct != null && !ct.categories.has(reqCat) && !formTarget(target, ct)) {
+			string sp = types.language.spell(core.typeName || "");
+			throw CheckError(core.word, code, f"this value is stored in the program, and '{sp}' can't be");
+		}
+	}
+	bool hasType = false;
+	for p in core.feature.parameters {
+		if (p.takes == "TypeName") {
+			hasType = true;
+			break;
+		}
+	}
+	if (hasType && types != null) {
+		StaticFieldInfo? sf = staticFieldOf(types, core);
+		if (sf != null && !sf.constant) {
+			throw CheckError(core.word, code, msg);
+		}
+	}
+	bool okCtor = false;
+	Vector<CoreVal> vals = core.values || [];
+	if (allowCtor && types != null && core.typeName != null) {
+		ResolvedType? rt = types.get(core.typeName);
+		if (rt != null && !rt.heap) {
+			for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+				if (core.feature.parameters[i].takes == "Function") {
+					FnSig? fn = asFn(vals[i]);
+					if (fn != null && fn.memberwise && fn.effects.isEmpty) {
+						okCtor = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if (target != null && !staticNodeOk(core, types, target, okCtor)) {
+		throw CheckError(core.word, code, msg);
+	}
+	for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = core.feature.parameters[i];
+		bool isField = p.takes == "Field" && !hasType;
+		if ((p.takes == "Function" && !okCtor) || isField) {
+			throw CheckError(core.word, code, msg);
+		}
+		Local? loc = asLocal(vals[i]);
+		if (loc != null && (loc.module == null || loc.settable)) {
+			string lmsg = loc.settable ? f"'{loc.text}' can get its value from outside the program, so only code reads it, and no constant" : msg;
+			throw CheckError(core.word, code, lmsg);
+		}
+		Vector<CoreVal> items = asList(vals[i]) || [vals[i]];
+		for each in items {
+			Core? ec = asCore(each);
+			if (ec != null) {
+				checkConstantExpr(ec, code, msg, types, allowCtor, reqCat, target);
+			}
+		}
+	}
+}
+
+// --- promises.py ---
+
+public void checkHandles(Checker checker, CoreVal body) {
+	for node in everyNodesVal(body) {
+		if (!node.feature.hasHandles) {
+			continue;
+		}
+		i64 hIdx = node.feature.handlesHandlers;
+		i64 cIdx = node.feature.handlesCleanup;
+		Vector<CoreVal> vals = node.values || [];
+		Vector<CoreVal> handlers = hIdx < vals.length ? (asList(vals[hIdx]) || []) : [];
+		Vector<CoreVal> cleanup = cIdx < vals.length ? (asList(vals[cIdx]) || []) : [];
+		if (handlers.isEmpty && cleanup.isEmpty) {
+			throw CheckError(node.word, "E0138", f"'{node.feature.label}' needs at least one handler or cleanup block");
+		}
+		Vector<string> seen = [];
+		for hVal in handlers {
+			Core? handler = asCore(hVal);
+			if (handler == null) {
+				continue;
+			}
+			for p in handler.feature.parameters {
+				if (p.subtype != null && p.of != null) {
+					var (_, caught) = handler.resolve(checker.language, p.of || "");
+					if (caught == null) {
+						continue;
+					}
+					for prev in seen {
+						if (caught == prev || checker.types.subtype(caught, prev)) {
+							string what = checker.language.spell(caught);
+							string prevSp = checker.language.spell(prev);
+							string msg = caught == prev ? f"duplicate handler for '{what}'" : f"handler for '{what}' is already covered by '{prevSp}'";
+							throw CheckError(handler.word, "E0138", msg);
+						}
+					}
+					seen.push(caught);
+				}
+			}
+		}
+	}
+}
+
+public void checkOverridePromises(Language lang, Word word, FnSig own, FnSig base, string baseWord) {
+	for each in base.forbids {
+		if (!coversEffects(own.forbids, [each])) {
+			string pe = plainEffect(each);
+			throw CheckError(word, "E0137", f"'{word.text}' must keep effect restriction '{pe}' from '{baseWord}'");
+		}
+	}
+	for each in own.effects {
+		if (!coversEffects(base.effects, [each])) {
+			string pe = plainEffect(each);
+			throw CheckError(word, "E0137", f"'{word.text}' adds effect '{pe}', which '{baseWord}' doesn't allow");
+		}
+	}
+	Vector<Set<string>> kept = [];
+	for pname in own.promises {
+		Feature? pf = lang.byName[pname];
+		if (pf != null) {
+			Set<string> fs = Set<string>();
+			for fb in pf.forbids {
+				fs.add(fb);
+			}
+			kept.push(fs);
+		}
+	}
+	for pname in base.promises {
+		Feature? promised = lang.byName[pname];
+		if (promised == null || promised.forbids.isEmpty) {
+			continue;
+		}
+		bool ok = false;
+		for fs in kept {
+			bool allIn = true;
+			for fb in promised.forbids {
+				if (!fs.has(fb)) {
+					allIn = false;
+					break;
+				}
+			}
+			if (allIn) {
+				ok = true;
+				break;
+			}
+		}
+		if (!ok) {
+			throw CheckError(word, "E0137", f"'{word.text}' must be '{promised.label}', as in '{baseWord}'");
+		}
+	}
+}
+
+// --- elements.py ---
+
+bool elementsChanged(Checker checker, Core value, Vector<CoreVal> code) {
+	TypeTable types = checker.types;
+	Vector<Core> inside = everyNodesVal(CoreVal.Node(value));
+	for node in inside {
+		if (node.feature.annotation("lvalue") == null || node.feature.otherwise != null) {
+			return true;
+		}
+		for v in node.values || [] {
+			if (asFn(v) != null) {
+				return true;
+			}
+		}
+	}
+	Set<Local> locs = Set<Local>();
+	for node in inside {
+		Local? vl = variableOf(node);
+		if (vl != null) {
+			locs.add(vl);
+		}
+	}
+	Vector<Local> muts = mutatedLocals(types, everyNodesVal(CoreVal.List(code)));
+	for l in locs.toVector() {
+		if (muts.contains(l)) {
+			return true;
+		}
+	}
+	Local? r = rootLocal(types, CoreVal.Node(value));
+	if (r != null && !r.boxed && !r.byRef) {
+		return false;
+	}
+	StaticFieldInfo? sf = staticFieldOf(types, value);
+	if (sf != null && sf.constant) {
+		return false;
+	}
+	Set<string>? fields = changesOf(types, CoreVal.List(code));
+	if (fields == null) {
+		return true;
+	}
+	for node in inside {
+		for v in node.values || [] {
+			Word? w = asWord(v);
+			if (w != null && fields.has(w.text)) {
+				return true;
+			}
+		}
+	}
+	for node in everyNodesVal(CoreVal.List(code)) {
+		bool isSetter = false;
+		for (i64 si = 0; si < checker.language.setters.length; si += 1) {
+			if (checker.language.setters.valueAt(si).name == node.feature.name) {
+				isSetter = true;
+				break;
+			}
+		}
+		if (isSetter) {
+			Vector<CoreVal> nvals = node.values || [];
+			if (!nvals.isEmpty) {
+				Core? c0 = asCore(nvals[0]);
+				ResolvedType? rt = c0 != null && c0.typeName != null ? types.get(c0.typeName) : null;
+				TypeShape? sh = rt != null ? rt.shape : null;
+				if (rt != null && (rt.isNative || (sh != null && sh.isNative))) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+void elementsPlace(Checker checker, Core core, Core element, Feature setter, bool read) {
+	Language lang = checker.language;
+	Vector<(Local, Core)> kept = [];
+	checker.narrowed = {};
+	for each in everyNodesVal(CoreVal.Node(core)) {
+		bool isNar = false;
+		for nf in lang.narrowed {
+			if (nf.name == each.feature.name) {
+				isNar = true;
+				break;
+			}
+		}
+		if (isNar) {
+			Vector<CoreVal> ev = each.values || [];
+			if (!ev.isEmpty) {
+				Core? c0 = asCore(ev[0]);
+				if (c0 != null) {
+					NarrowPlace? tp = checker.testedPlace(c0);
+					if (tp != null) {
+						checker.narrowed[tp.key] = tp;
+					}
+				}
+			}
+		}
+	}
+	Vector<CoreVal> operands = [];
+	Vector<CoreVal> evals = element.values || [];
+	for idx in element.feature.order {
+		if (idx < evals.length && asFn(evals[idx]) == null) {
+			operands.push(evals[idx]);
+		}
+	}
+	Set<i64> elemIds = Set<i64>();
+	for n in everyNodesVal(CoreVal.Node(element)) {
+		elemIds.add(n.id);
+	}
+	bool runsBefore = false;
+	for each in everyNodesVal(CoreVal.Node(core)) {
+		if (each.id != core.id && !elemIds.has(each.id) && runsOtherCode(checker.types, each)) {
+			runsBefore = true;
+			break;
+		}
+	}
+	if (runsBefore) {
+		if (read) {
+			return;
+		}
+		settleForElement(checker, CoreVal.Node(core), element.id, kept);
+	}
+	try {
+		if (setter.partCall == null) {
+			Vector<string> tns = [];
+			if (core.typeName != null) {
+				tns.push(core.typeName || "");
+			}
+			for pair in operandsOf(core) {
+				var (_, ov) = pair;
+				if (ov.id != element.id && ov.typeName != null) {
+					tns.push(ov.typeName || "");
+				}
+			}
+			for tn in tns {
+				ResolvedType? rt = checker.types.get(tn);
+				if (rt != null && rt.referenceCounted) {
+					throw CheckError(element.word, "E0108", "");
+				}
+			}
+		}
+		Feature? part = lang.byName[setter.part || ""];
+		if (part == null) {
+			throw CheckError(element.word, "E0108", "");
+		}
+		Map<string, string> initT = {};
+		if (element.typeName != null) {
+			initT[part.result] = element.typeName || "";
+		}
+		element.become(addedCore(checker, part, operands, element.word, initT));
+	} catch (CheckError err) {
+		if (read) {
+			return;
+		}
+		Core? op0 = !operands.isEmpty ? asCore(operands[0]) : null;
+		string sp = lang.spell(op0 != null ? (op0.typeName || "") : "");
+		throw CheckError(element.word, "E0108", f"'{sp}' gives a copy here: change a variable, and store that");
+	}
+	if (read) {
+		return;
+	}
+	bool held = false;
+	Set<i64> elemIds2 = Set<i64>();
+	for n in everyNodesVal(CoreVal.Node(element)) {
+		elemIds2.add(n.id);
+	}
+	for each in everyNodesVal(CoreVal.Node(core)) {
+		if (!elemIds2.has(each.id) && runsOtherCode(checker.types, each)) {
+			held = true;
+			break;
+		}
+	}
+	if (held && !operands.isEmpty) {
+		settleForElement(checker, operands[0], element.id, kept);
+	}
+	Vector<CoreVal> ev2 = element.values || [];
+	if (!ev2.isEmpty) {
+		Core? e0 = asCore(ev2[0]);
+		if (e0 != null) {
+			keepForElement(checker, e0, kept);
+		}
+	}
+	if (held && setter.partCall != null && !operands.isEmpty) {
+		Core? op0 = asCore(operands[0]);
+		ResolvedType? op0t = op0 != null && op0.typeName != null ? checker.types.get(op0.typeName) : null;
+		Feature? pcFeat = lang.byName[setter.partCall || ""];
+		if (op0t != null && op0t.heap && pcFeat != null) {
+			Core cp = checker.newCore(core.feature, core.values, core.word);
+			cp.become(core);
+			core.become(addedCore(checker, pcFeat, [operands[0], CoreVal.Node(cp)], core.word));
+		}
+	}
+	Feature? tmpFeat = lang.temporary;
+	if (tmpFeat != null) {
+		for (i64 ki = kept.length - 1; ki >= 0; ki -= 1) {
+			var (kloc, kval) = kept[ki];
+			Core cp = checker.newCore(core.feature, core.values, core.word);
+			cp.become(core);
+			core.become(addedCore(checker, tmpFeat, [CoreVal.LocalVal(kloc), CoreVal.Node(kval), CoreVal.Node(cp)], core.word));
+		}
+	}
+}
+
+void keepForElement(Checker checker, Core value, Vector<(Local, Core)> kept) {
+	Local loc = checker.makeLocal("kept", value.typeName || "", false);
+	Core cp = checker.newCore(value.feature, value.values, value.word);
+	cp.become(value);
+	kept.push((loc, cp));
+	Feature? reads = checker.language.reads;
+	if (reads != null) {
+		value.become(addedCore(checker, reads, [CoreVal.LocalVal(loc)], value.word));
+	}
+}
+
+void settleForElement(Checker checker, CoreVal value, i64 elemId, Vector<(Local, Core)> kept) {
+	Vector<CoreVal>? lst = asList(value);
+	if (lst != null) {
+		for each in lst {
+			settleForElement(checker, each, elemId, kept);
+		}
+		return;
+	}
+	Core? c = asCore(value);
+	if (c == null) {
+		return;
+	}
+	bool hasElem = false;
+	for n in everyNodesVal(value) {
+		if (n.id == elemId) {
+			hasElem = true;
+			break;
+		}
+	}
+	if (hasElem) {
+		Vector<CoreVal> vals = c.values || [];
+		for idx in c.feature.order {
+			if (idx < vals.length) {
+				settleForElement(checker, vals[idx], elemId, kept);
+			}
+		}
+		return;
+	}
+	if (!constantCore(c) && c.feature.callable.isEmpty) {
+		Local? found = variableOf(c);
+		if (found == null || checker.isClosureMutated(found)) {
+			keepForElement(checker, c, kept);
+		}
+	}
+}
+
+public void elementsChange(Checker checker, Core declaration) {
+	Vector<Core> nodes = everyNodesVal(CoreVal.Node(declaration));
+	Vector<(Core, bool)> work = [];
+	for c in nodes {
+		work.push((c, false));
+	}
+	for c in nodes {
+		if (c.feature.otherwise != null) {
+			work.push((c, true));
+		}
+	}
+	for pair in work {
+		var (core, read) = pair;
+		Vector<Core> changed = [];
+		if (read) {
+			changed.push(core);
+		} else {
+			Vector<CoreVal> vals = core.values || [];
+			for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+				Parameter p = core.feature.parameters[i];
+				Core? vc = asCore(vals[i]);
+				if (vc != null && (p.has("lvalue") || isMutReceiver(core, p))) {
+					changed.push(vc);
+				}
+			}
+		}
+		for elemArg in changed {
+			Core elem = elemArg;
+			while (true) {
+				Core? base = projectedOf(checker.types, elem);
+				if (base == null) {
+					break;
+				}
+				elem = base;
+			}
+			Feature? setter = checker.language.setters[elem.feature.name];
+			if (setter != null && setter.part != null) {
+				elementsPlace(checker, core, elem, setter, read);
+			}
+		}
+	}
+}
+
+public void readInPlace(Checker checker, Core declaration) {
+	TypeTable types = checker.types;
+	Vector<Core> nodes = everyNodesVal(CoreVal.Node(declaration));
+	Set<Local> captured = Set<Local>();
+	for n in nodes {
+		ClosureInfo? cl = n.closure;
+		if (cl != null) {
+			for cap in cl.captures {
+				captured.add(cap);
+			}
+		}
+	}
+	for node in nodes {
+		for val in node.values || [] {
+			Vector<CoreVal>? stmts = asList(val);
+			if (stmts == null) {
+				continue;
+			}
+			i64 i = 0;
+			while (i < stmts.length) {
+				Core? sn = asCore(stmts[i]);
+				if (sn == null || sn.values == null || (sn.values || []).isEmpty) {
+					i += 1;
+					continue;
+				}
+				Vector<Local> decls = declaredLocals(sn);
+				Vector<CoreVal> svals = sn.values || [];
+				Core? initVal = asCore(svals[svals.length - 1]);
+				if (decls.isEmpty || decls[0].borrowed || initVal == null) {
+					i += 1;
+					continue;
+				}
+				Local loc = decls[0];
+				ResolvedType? lt = types.get(loc.typeName);
+				TypeInfo? gen = (lt != null && lt.instanceOf != null) ? checker.language.generic[lt.instanceOf || ""] : null;
+				Vector<CoreVal> rest = [];
+				for (i64 r = i + 1; r < stmts.length; r += 1) {
+					rest.push(stmts[r]);
+				}
+				if (gen == null || !gen.hasLayout || !loc.immutable || captured.has(loc) || elementsChanged(checker, initVal, rest)) {
+					checkTypeSize(checker.language, checker.types, checker.table.own, initVal.word, loc.typeName, false, "it is copied here. Use an index, or a MemoryRange");
+					i += 1;
+					continue;
+				}
+				for each in everyNodesVal(CoreVal.List(rest)) {
+					Local? vl = variableOf(each);
+					if (vl != null && vl.uid == loc.uid) {
+						each.become(initVal);
+					}
+				}
+				stmts.removeAt(i);
+			}
+		}
+	}
+}
+
+public void checkCopiedCells(Checker checker, Core declaration) {
+	for node in everyNodesVal(CoreVal.Node(declaration)) {
+		FnSig? cfn = calledFn(node);
+		if (cfn != null && cfn.hasNativeNames) {
+			continue;
+		}
+		for pair in operandsOf(node) {
+			var (param, val) = pair;
+			if (!param.has("lvalue") && param.kind.indexOf("<") < 0 && isPlaceExpr(checker.types, val)) {
+				if (calledFn(val) != null || val.feature.annotation("lvalue") != null) {
+					string sp = checker.language.spell(val.typeName || "");
+					throw CheckError(val.word, "E0108", f"'{sp}' can't be copied, because the copy would be another cell: use it where it is");
+				}
+			}
+		}
+	}
+}

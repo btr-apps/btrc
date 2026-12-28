@@ -1,0 +1,474 @@
+//! Schema metadata, target resolution, and feature resolution, mirroring `meta.py` and `features.py`.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Text.Regex;
+import Library.System.{Directory, Env, File, Path, TargetOS};
+import Btrcc.Lexer;
+import Btrcc.BtrdModel;
+import Btrcc.Reader;
+
+public const string VALUE_KIND = "Expression";
+public const string TYPE_KIND = "Type";
+public const string COMPILED_SLOT = "compiled";
+public const string HELPER_SLOT = "helper";
+
+public struct SchemaRule {
+	public const Vector<string> allowed;
+	public const i64 least;
+	public const i64 most; // -1 means unlimited ("any")
+	public const Vector<string> namedKeys;
+	public const Vector<string>? words;
+}
+
+/// What `spec/schema.btrd` and `spec/schema/*.btrd` declare.
+public class SchemaMeta {
+	public const Set<string> kinds = Set<string>();
+	public const Map<string, SchemaRule> rules = {};
+	public const bool checked;
+
+	public SchemaMeta(string specDir, bool checked = false) {
+		self.checked = checked;
+		Vector<Declaration> declared = [];
+		string schemaFile = Path.join(specDir, "schema.btrd");
+		for item in readBtrdFile(schemaFile, "schema.btrd") {
+			switch (item) {
+				case BtrdItem.Decl(d):
+					declared.push(d);
+				default:
+					break;
+			}
+		}
+		string schemaSubdir = Path.join(specDir, "schema");
+		if (File.exists(schemaSubdir)) {
+			Vector<DirEntry> entries = Directory.list(schemaSubdir);
+			for entry in entries {
+				if (entry.isFile && entry.name.endsWith(".btrd")) {
+					for item in readBtrdFile(entry.path, entry.name) {
+						switch (item) {
+							case BtrdItem.Decl(d):
+								declared.push(d);
+							default:
+								break;
+						}
+					}
+				}
+			}
+		}
+		for decl in declared {
+			if (decl.keyword == "node") {
+				self.kinds.add(decl.name);
+			} else if (decl.keyword == "annotation") {
+				Vector<Annotation> onAnns = decl.all("on");
+				Vector<Annotation> takesAnns = decl.all("takes");
+				Vector<Annotation> namedAnns = decl.all("named");
+				Vector<Annotation> wordsAnns = decl.all("words");
+				Vector<string> allowed = [];
+				if (!onAnns.isEmpty) {
+					for v in onAnns[0].values {
+						allowed.push(annValueText(v));
+					}
+				}
+				i64 least = 0;
+				i64 most = 0;
+				if (!takesAnns.isEmpty) {
+					Annotation t = takesAnns[0];
+					if (t.values.length >= 1) {
+						least = annAsInt(t.values[0]);
+						most = t.values.length >= 2 ? annAsBound(t.values[1]) : least;
+					}
+				}
+				Vector<string> namedKeys = [];
+				if (!namedAnns.isEmpty) {
+					for v in namedAnns[0].values {
+						namedKeys.push(annValueText(v));
+					}
+				}
+				Vector<string>? words = null;
+				if (!wordsAnns.isEmpty) {
+					Vector<string> ws = [];
+					for v in wordsAnns[0].values {
+						ws.push(annValueText(v));
+					}
+					words = ws;
+				}
+				self.rules[decl.name] = SchemaRule(allowed, least, most, namedKeys, words);
+			}
+		}
+		for decl in declared {
+			self.check(decl.annotations, decl.keyword);
+		}
+	}
+
+	public void check(Vector<Annotation> annotations, string on) {
+		if (self.checked) {
+			return;
+		}
+		for ann in annotations {
+			SchemaRule? rule = self.rules[ann.name];
+			if (rule == null) {
+				throw LanguageError(f"{ann.where}: there's no annotation @{ann.name}");
+			}
+			if (!rule.allowed.contains(on)) {
+				Vector<string> quoted = [];
+				for each in rule.allowed {
+					quoted.push(f"`{each}`");
+				}
+				throw LanguageError(f"{ann.where}: @{ann.name} goes on {string.join(quoted, " or ")}, not on `{on}`");
+			}
+			i64 count = ann.values.length;
+			if (count < rule.least || (rule.most >= 0 && count > rule.most)) {
+				string expect = rule.least == rule.most ? f"{rule.least}" : (rule.most < 0 ? f"{rule.least} to any" : f"{rule.least} to {rule.most}");
+				throw LanguageError(f"{ann.where}: @{ann.name} takes {expect} values, and this has {count}");
+			}
+			for (i64 i = 0; i < ann.named.length; i += 1) {
+				string key = ann.named.keyAt(i);
+				if (!rule.namedKeys.contains("any") && !rule.namedKeys.contains(key)) {
+					throw LanguageError(f"{ann.where}: @{ann.name} has no value named `{key}`");
+				}
+			}
+			Vector<string>? allowedWords = rule.words;
+			if (allowedWords != null) {
+				Vector<string> givenWords = ann.words().toVector();
+				givenWords.sort();
+				for w in givenWords {
+					if (!allowedWords.contains(w)) {
+						throw LanguageError(f"{ann.where}: @{ann.name} has no word `{w}`");
+					}
+				}
+			}
+		}
+	}
+}
+
+i64 annAsInt(AnnValue val) {
+	switch (val) {
+		case AnnValue.Number(n):
+			return n.asI64() || 0;
+		default:
+			return 0;
+	}
+}
+
+i64 annAsBound(AnnValue val) {
+	switch (val) {
+		case AnnValue.Bare(s):
+			return s == "any" ? -1 : 0;
+		case AnnValue.Number(n):
+			return n.asI64() || 0;
+		default:
+			return 0;
+	}
+}
+
+public string hostSystemName() {
+	switch (PlatformInfo.current().target) {
+		case TargetOS.MacOS:
+			return "Darwin";
+		case TargetOS.IOS:
+			return "Darwin";
+		case TargetOS.IPadOS:
+			return "Darwin";
+		case TargetOS.Linux:
+			return "Linux";
+		case TargetOS.Android:
+			return "Linux";
+		case TargetOS.Windows:
+			return "Windows_NT";
+		case TargetOS.Web:
+			return "Web";
+	}
+}
+
+/// Lists all `.btrd` files under `specDir` excluding `schema.btrd` and `schema/`.
+public Vector<(string, string)> specBtrdFiles(string specDir) {
+	Vector<(string, string)> found = [];
+	Vector<DirEntry> all = Directory.walk(specDir);
+	for entry in all {
+		if (!entry.isFile || !entry.name.endsWith(".btrd")) {
+			continue;
+		}
+		string rel = Path.relativeTo(entry.path, specDir);
+		Vector<string> parts = Path.split(rel);
+		if (parts.isEmpty) {
+			continue;
+		}
+		if (parts[0] == "schema.btrd" || parts[0] == "schema") {
+			continue;
+		}
+		found.push((entry.path, rel));
+	}
+	found.sortBy((a, b) => {
+		var (_, relA) = a;
+		var (_, relB) = b;
+		i64 lenA = Path.split(relA).length;
+		i64 lenB = Path.split(relB).length;
+		if (lenA != lenB) {
+			return lenA - lenB;
+		}
+		return relA < relB ? -1 : (relA == relB ? 0 : 1);
+	});
+	return found;
+}
+
+public string? defaultSystemOf(Declaration targetDecl) {
+	Annotation? said = targetDecl.optionalOnly("default");
+	if (said == null) {
+		return null;
+	}
+	return said.namedText("system") || "";
+}
+
+public Vector<string> defaultTargets(Map<string, string?> said) {
+	string sys = hostSystemName();
+	bool hasHost = false;
+	for (i64 i = 0; i < said.length; i += 1) {
+		string? v = said.valueAt(i);
+		if (v != null && v == sys) {
+			hasHost = true;
+			break;
+		}
+	}
+	string wanted = hasHost ? sys : "";
+	Vector<string> out = [];
+	for (i64 i = 0; i < said.length; i += 1) {
+		string? v = said.valueAt(i);
+		if (v != null && v == wanted) {
+			out.push(said.keyAt(i));
+		}
+	}
+	return out;
+}
+
+/// Topological `(child, parent)` list for `extends` chains.
+public Vector<(string, string)> extendedChain(string kind, Map<string, Declaration> declared) {
+	Map<string, string> found = {};
+	Vector<string> trail = [];
+	for (i64 i = 0; i < declared.length; i += 1) {
+		visitExtends(declared.keyAt(i), kind, declared, found, trail);
+	}
+	Vector<(string, string)> out = [];
+	for (i64 i = 0; i < found.length; i += 1) {
+		out.push((found.keyAt(i), found.valueAt(i)));
+	}
+	return out;
+}
+
+void visitExtends(string name, string kind, Map<string, Declaration> declared, Map<string, string> found, Vector<string> trail) {
+	i64 at = trail.indexOf(name);
+	if (at >= 0) {
+		Vector<string> cyc = trail.sliceFrom(at);
+		cyc.push(name);
+		Declaration? decl = declared[name];
+		string w = decl != null ? decl.where : name;
+		throw LanguageError(f"{w}: {kind} '{name}' has a cyclic @extends chain. The cycle is {string.join(cyc, " => ")}");
+	}
+	if (found.has(name)) {
+		return;
+	}
+	Declaration? decl = declared[name];
+	if (decl == null) {
+		return;
+	}
+	Annotation? said = decl.optionalOnly("extends");
+	if (said == null || said.values.isEmpty) {
+		return;
+	}
+	string parent = annValueText(said.values[0]);
+	if (!declared.has(parent)) {
+		throw LanguageError(f"{said.where}: {kind} '{name}' extends unknown {kind} '{parent}'");
+	}
+	trail.push(name);
+	visitExtends(parent, kind, declared, found, trail);
+	trail.pop();
+	found[name] = parent;
+}
+
+public Vector<string> includesOf(Declaration decl) {
+	Vector<string> out = [];
+	for a in decl.all("include") {
+		for t in a.texts() {
+			out.push(t);
+		}
+	}
+	return out;
+}
+
+public (Map<string, Vector<Vector<string>>>, Map<string, i64>) whenConditions(Declaration decl) {
+	Map<string, Vector<Vector<string>>> whenMap = {};
+	Map<string, i64> leastMap = {};
+	for a in decl.all("when") {
+		if (a.values.length < 2) {
+			continue;
+		}
+		string name = annValueText(a.values[0]);
+		bool isNum = false;
+		i64 numVal = 0;
+		switch (a.values[1]) {
+			case AnnValue.Number(n):
+				i64? iv = n.asI64();
+				if (iv != null) {
+					isNum = true;
+					numVal = iv;
+				}
+			default:
+				break;
+		}
+		if (isNum) {
+			leastMap[name] = numVal;
+		} else {
+			Vector<string> group = [];
+			for (i64 i = 1; i < a.values.length; i += 1) {
+				group.push(annValueText(a.values[i]));
+			}
+			Vector<Vector<string>>? existing = whenMap[name];
+			if (existing == null) {
+				whenMap[name] = [group];
+			} else {
+				existing.push(group);
+			}
+		}
+	}
+	return (whenMap, leastMap);
+}
+
+public (Map<string, Vector<string>>, Set<string>) parseTargetFlags(Declaration decl) {
+	Map<string, Vector<string>> flags = {};
+	Set<string> lines = Set<string>();
+	for each in decl.all("flags") {
+		string stage = each.namedText("stage") || "compile";
+		string profile = each.namedText("profile") || each.namedText("processor") || "*";
+		string key = f"{stage}\u{1}{profile}";
+		Set<string> ws = each.words();
+		if (ws.has("replace")) {
+			flags[key] = [];
+			if (stage == "compile") {
+				lines.remove(profile);
+			}
+		}
+		Vector<string>? cur = flags[key];
+		if (cur == null) {
+			Vector<string> made = [];
+			for t in each.texts() {
+				made.push(t);
+			}
+			flags[key] = made;
+		} else {
+			for t in each.texts() {
+				cur.push(t);
+			}
+		}
+		if (ws.has("lines")) {
+			lines.add(profile);
+		}
+	}
+	return (flags, lines);
+}
+
+public Vector<DeriveRule> parseDerives(Vector<Annotation> said) {
+	Vector<DeriveRule> out = [];
+	for each in said {
+		i64 minFields = each.number("minFields") || 0;
+		string makes = each.namedText("makes") || "";
+		string? grantOpt = each.namedText("grant");
+		if (grantOpt != null) {
+			Vector<string> reqs = [];
+			for v in each.values {
+				reqs.push(annValueText(v));
+			}
+			out.push(DeriveRule(reqs, grantOpt, minFields, makes));
+		} else {
+			for v in each.values {
+				string one = annValueText(v);
+				out.push(DeriveRule([one], one, minFields, makes));
+			}
+		}
+	}
+	return out;
+}
+
+string formatOctal3(i64 b) {
+	u8 d2 = u8('0' + ((b >> 6) & 7));
+	u8 d1 = u8('0' + ((b >> 3) & 7));
+	u8 d0 = u8('0' + (b & 7));
+	StringBuilder sb = StringBuilder(3);
+	sb.appendByte(d2);
+	sb.appendByte(d1);
+	sb.appendByte(d0);
+	return sb.toString();
+}
+
+string formatHex2(i64 b) {
+	string hex = "0123456789abcdef";
+	StringBuilder sb = StringBuilder(2);
+	sb.appendByte(hex.byteAt((b >> 4) & 15));
+	sb.appendByte(hex.byteAt(b & 15));
+	return sb.toString();
+}
+
+public string escapeByteWith(string pattern, i64 byteVal, string where) {
+	StringBuilder out = StringBuilder();
+	i64 i = 0;
+	i64 n = pattern.length;
+	while (i < n) {
+		u8 ch = pattern.byteAt(i);
+		if (ch == '{' && i + 1 < n && pattern.byteAt(i + 1) == '{') {
+			out.appendByte('{');
+			i += 2;
+		} else if (ch == '}' && i + 1 < n && pattern.byteAt(i + 1) == '}') {
+			out.appendByte('}');
+			i += 2;
+		} else if (ch == '{') {
+			i64 close = pattern.indexOf("}", i + 1);
+			if (close < 0) {
+				out.appendByte(ch);
+				i += 1;
+				continue;
+			}
+			string slot = pattern.slice(i + 1, close);
+			if (slot == "octal") {
+				out.append(formatOctal3(byteVal));
+			} else if (slot == "hex") {
+				out.append(formatHex2(byteVal));
+			} else if (slot == "decimal") {
+				out.append(f"{byteVal}");
+			} else {
+				throw LanguageError(f"{where}: @escape knows `octal`, `hex` and `decimal`, not `{slot}`");
+			}
+			i = close + 1;
+		} else {
+			out.appendByte(ch);
+			i += 1;
+		}
+	}
+	return out.toString();
+}
+
+public Vector<string>? buildByteEscapes(Declaration decl) {
+	Annotation? esc = decl.optionalOnly("escape");
+	if (esc == null) {
+		return null;
+	}
+	Vector<string> ts = esc.texts();
+	if (ts.length < 2) {
+		throw LanguageError(f"{esc.where}: @escape takes two strings");
+	}
+	Regex plain = Regex.compile(f"^(?:{ts[0]})$");
+	string other = ts[1];
+	Vector<string> table = Vector<string>(256);
+	for (i64 b = 0; b < 256; b += 1) {
+		if (b < 128 && plain.isMatch(string.fromByte(u8(b)))) {
+			table.push(string.fromByte(u8(b)));
+		} else {
+			table.push(escapeByteWith(other, b, esc.where));
+		}
+	}
+	return table;
+}
+
+public bool isSingleTargetAnnotation(string name) {
+	return name == "separator" || name == "probe" || name == "file" || name == "header" || name == "escape" || name == "format";
+}
+
+public bool isUnwrittenAnnotation(string name) {
+	return name == "self" || name == "virtual" || name == "count" || name == "context" || name == "overload" || name == "defaultValue" || name == "components" || name == "place" || name == "typeName" || name == "parts" || name == "tests";
+}

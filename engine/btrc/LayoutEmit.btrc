@@ -1,0 +1,260 @@
+//! Layout-driven template emission helpers and 16-bit float bit encoding (`layout.py` & `type_text.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CodeGenerator;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Reader;
+import Btrcc.Slots;
+import Btrcc.TargetMatch;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+import Btrcc.WriterBase;
+
+// --- layout.py codegen helpers ---
+
+public string derefByRef(Writer w, string typeName, string base, string named) {
+	Feature? feat = w.target.language.mutatingFeat;
+	Vector<Emit>? ems = feat != null ? w.target.emits[feat.name] : null;
+	Emit? em = (ems != null && !ems.isEmpty) ? ems[ems.length - 1] : null;
+	Template? tpl = em != null ? em.named[named] : null;
+	if (em == null || tpl == null) {
+		return base;
+	}
+	for inc in em.includes {
+		w.includes.add(inc);
+	}
+	return tpl.fill((Slot sl) => sl.named != null ? w.emitType(typeName, sl.named, base) : base);
+}
+
+public AggregateLayout? structInfoFor(Writer w, Core core) {
+	if (!core.feature.declares.contains("TypeName") || core.values == null) {
+		return w.structInfo;
+	}
+	for p in core.feature.parameters {
+		if (p.has("declares") && p.takes == "TypeName" && p.of != null) {
+			string? tn = core.types[p.of || ""];
+			ResolvedType? ot = tn != null ? w.types.get(tn) : null;
+			if (ot != null && !ot.heap && ot.shape != null) {
+				return aggregateLayout(w.types, ot.layoutFields, ot.align);
+			}
+		}
+	}
+	return w.structInfo;
+}
+
+public string? emitConstCtor(Writer w, Core core, (i64, i64) called, bool brace = false) {
+	var (fnIdx, argIdx) = called;
+	Vector<CoreVal> vals = core.values || [];
+	if (fnIdx >= vals.length || argIdx >= vals.length) {
+		return null;
+	}
+	FnSig? fn = asFn(vals[fnIdx]);
+	Vector<CoreVal>? args = asList(vals[argIdx]);
+	if (fn == null || args == null || !fn.memberwise || core.typeName == null) {
+		return null;
+	}
+	ResolvedType? rt = w.types.get(core.typeName);
+	if (rt == null || !rt.isUser || rt.heap || (rt.referenceCounted && !brace)) {
+		return null;
+	}
+	for a in args {
+		Core? ac = asCore(a);
+		if (ac != null && ac.feature.generated == "defaultArgument") {
+			return null;
+		}
+	}
+	Emit se = targetTypeEmit(w.target, rt, w.types, core.word);
+	string key = brace ? "braceInit" : "constInit";
+	Template? tpl = se.named[key];
+	if (tpl == null) {
+		return null;
+	}
+	for inc in se.includes {
+		w.includes.add(inc);
+	}
+	Vector<string> uargs = [];
+	for (i64 i = 0; i < rt.arguments.length; i += 1) {
+		uargs.push(rt.arguments.valueAt(i));
+	}
+	w.addUse(DeclUseKey(rt.module, rt.word, 0, uargs));
+	string sym = w.symbol(rt);
+	Vector<string> outVals = [];
+	for a in args {
+		Core? ac = asCore(a);
+		if (ac != null) {
+			if (brace) {
+				outVals.push(emitInit(w, ac));
+			} else {
+				var (et, _, _) = emitNode(w, ac);
+				outVals.push(et);
+			}
+		}
+	}
+	return tpl.fill((Slot sl) => {
+		if (sl.name == "name") {
+			return sym;
+		}
+		if (sl.name == "args") {
+			string j = string.join(outVals, sl.separator);
+			return j.isEmpty ? sl.empty : j;
+		}
+		return "";
+	});
+}
+
+public string emitInit(Writer w, Core core) {
+	var called = w.target.calls[core.feature.name];
+	if (called != null) {
+		string? lit = emitConstCtor(w, core, called, true);
+		if (lit != null) {
+			return lit;
+		}
+	}
+	if (w.target.emits.has(core.feature.name) && targetEmit(w.target, core, w.types).named.has("init")) {
+		return emitNamed(w, core, "init");
+	}
+	var (et, _, _) = emitNode(w, core);
+	return et;
+}
+
+string fieldLayoutProp(FieldLayoutInfo fi, string slotName) {
+	if (slotName == "fieldOffset") {
+		return f"{fi.offset}";
+	}
+	if (slotName == "fieldSize") {
+		return f"{fi.size}";
+	}
+	if (slotName == "fieldAlign") {
+		return f"{fi.fieldAlign}";
+	}
+	if (slotName == "fieldIndex") {
+		return f"{fi.index}";
+	}
+	return "";
+}
+
+public string? layoutSlotValue(Writer w, Core core, Slot slot) {
+	string name = slot.name;
+	if (name != "align" && name != "stride" && name != "fieldOffset" && name != "fieldSize" && name != "fieldAlign" && name != "fieldIndex" && name != "initStart") {
+		return null;
+	}
+	if (name == "initStart") {
+		Emit em = targetEmit(w.target, core, w.types);
+		Template? tpl = em.named["initStart"];
+		if (w.own.memberwise || tpl == null) {
+			return "";
+		}
+		return tpl.fill((Slot sl) => {
+			var (t, _, _) = emitSlot(w, core, sl);
+			return t;
+		});
+	}
+	AggregateLayout? info = w.structInfo;
+	if (name == "align" || name == "stride") {
+		if (info == null) {
+			return "";
+		}
+		return name == "align" ? f"{info.align}" : f"{info.size}";
+	}
+	Vector<CoreVal> vals = core.values || [];
+	if (info != null && core.feature.declares.contains("Field")) {
+		for (i64 pi = 0; pi < core.feature.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = core.feature.parameters[pi];
+			if (p.has("declares") && p.takes == "Field") {
+				Word? fw = asWord(vals[pi]);
+				if (fw != null) {
+					FieldLayoutInfo? fli = info.byName[fw.text];
+					if (fli != null) {
+						return fieldLayoutProp(fli, name);
+					}
+				}
+			}
+		}
+	}
+	for (i64 fp = 0; fp < core.feature.parameters.length && fp < vals.length; fp += 1) {
+		Parameter p = core.feature.parameters[fp];
+		if (p.takes == "Field" && p.has("memberOf")) {
+			Word? fw = asWord(vals[fp]);
+			Annotation? mo = p.annotation("memberOf");
+			if (fw != null && mo != null && !mo.values.isEmpty) {
+				i64? ri = core.feature.byName[annValueText(mo.values[0])];
+				if (ri != null && ri < vals.length) {
+					Core? rc = asCore(vals[ri]);
+					string? rtype = rc != null ? rc.typeName : (core.feature.parameters[ri].of != null ? core.types[core.feature.parameters[ri].of || ""] : null);
+					ResolvedType? rt = rtype != null ? w.types.get(rtype) : null;
+					if (rt != null && rt.isUser && !rt.heap) {
+						AggregateLayout ag = aggregateLayout(w.types, rt.layoutFields, rt.align);
+						FieldLayoutInfo? fli = ag.byName[fw.text];
+						if (fli != null) {
+							return fieldLayoutProp(fli, name);
+						}
+					}
+				}
+			}
+			return "";
+		}
+	}
+	return null;
+}
+
+public string floatBits16(string written, i64 mantissa) {
+	// IEEE-754 half / bfloat16 hex bits matching `type_text.float_bits`.
+	f64 v = parseNumberLiteral(written).floatVal;
+	i64 bias = (1 << (15 - mantissa)) - 1;
+	i64 exp = 1 - bias;
+	if (v > 0.0) {
+		// Find floor(log2(v))
+		f64 tmp = v;
+		i64 e = 0;
+		while (tmp >= 2.0) {
+			tmp = tmp * 0.5;
+			e += 1;
+		}
+		while (tmp < 1.0 && e > 1 - bias) {
+			tmp = tmp * 2.0;
+			e -= 1;
+		}
+		exp = e > (1 - bias) ? e : (1 - bias);
+	}
+	i64 shift = mantissa - 1 - exp;
+	f64 scaled = v;
+	if (shift > 0) {
+		for (i64 i = 0; i < shift; i += 1) {
+			scaled = scaled * 2.0;
+		}
+	} else if (shift < 0) {
+		for (i64 i = 0; i < -shift; i += 1) {
+			scaled = scaled * 0.5;
+		}
+	}
+	// Round half to even (matching Python `round()`).
+	i64 fl = i64(scaled);
+	f64 frac = scaled - f64(fl);
+	i64 sig = fl;
+	if (frac > 0.5 || (frac == 0.5 && (fl & 1) == 1)) {
+		sig = fl + 1;
+	}
+	i64 bits = sig + ((exp + bias - 1) << (mantissa - 1));
+	if (bits < 0) {
+		bits = 0;
+	}
+	string hexChars = "0123456789abcdef";
+	if (bits == 0) {
+		return "0x0";
+	}
+	Vector<u8> rev = [];
+	i64 n = bits;
+	while (n > 0) {
+		rev.push(hexChars.byteAt(n & 15));
+		n = n >> 4;
+	}
+	StringBuilder sb = StringBuilder();
+	sb.append("0x");
+	for (i64 i = rev.length - 1; i >= 0; i -= 1) {
+		sb.appendByte(rev[i]);
+	}
+	return sb.toString();
+}

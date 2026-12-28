@@ -1,0 +1,861 @@
+//! Language model, `.btrd` loader, type spelling, and overload/prelude tables (`loader.py`, `languages.py`, `type_text.py`).
+
+import Library.Core.Bytes.ASCII;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Reader;
+
+/// Represents a declared language type, generic type, user type, or abstract type parameter.
+public class TypeInfo {
+	public const string name;
+	public string word;
+	public string described;
+	public Set<string> categories;
+	public NumBound? lowest = null;
+	public NumBound? highest = null;
+	public i64? mantissa = null;
+	public bool isVoid = false;
+	public bool referenceCounted = false;
+	public bool heap = false;
+	public bool isAbstract = false;
+	public Map<string, string?> generics = {};
+	public string? variadic = null;
+	public i64 minArgs = 0;
+	public string? instanceOf = null;
+	public Map<string, string> arguments = {};
+	public Map<string, Vector<string>> packArguments = {};
+	public Vector<string> counted = [];
+	public string? valueless = null;
+	public string? allowsVoid = null;
+	public Set<string> forbids = Set<string>();
+	public string? baseType = null;
+	public bool isNative = false;
+	public bool flattens = false;
+	public i64 components = 0;
+	public bool hasLayout = false;
+	public string layoutSize = "";
+	public i64 layoutSizeNum = 0;
+	public i64 layoutAlign = 1;
+	public i64? layoutMost = null;
+	public i64? layoutLocal = null;
+	public i64 align = 0;
+	public Vector<DeriveRule> derives = [];
+	public string? category = null;
+	// User-declared type fields (populated when `isUser` is true)
+	public bool isUser = false;
+	public string module = "";
+	public string featureName = "";
+	public string? extendsType = null;
+	public Vector<string> implementsTypes = [];
+	public Set<string> privateNames = Set<string>();
+	public Vector<(string, string)> layoutFields = [];
+
+	public TypeInfo(string name, Set<string> categories, NumBound? lowest = null, NumBound? highest = null, i64? mantissa = null) {
+		self.name = name;
+		self.word = name;
+		self.described = name;
+		self.categories = categories;
+		self.lowest = lowest;
+		self.highest = highest;
+		self.mantissa = mantissa;
+	}
+
+	/// Whether every value of `other` fits exactly in `self`.
+	public bool holds(TypeInfo other) {
+		NumBound? lo = self.lowest;
+		NumBound? hi = self.highest;
+		NumBound? olo = other.lowest;
+		NumBound? ohi = other.highest;
+		if (lo == null || hi == null || olo == null || ohi == null || self.isAbstract || other.isAbstract) {
+			return false;
+		}
+		if (lo.compare(olo) > 0 || olo.compare(ohi) > 0 || ohi.compare(hi) > 0) {
+			return false;
+		}
+		i64? sm = self.mantissa;
+		i64? om = other.mantissa;
+		if (sm == null) {
+			return om == null;
+		}
+		if (om != null) {
+			return om <= sm;
+		}
+		// Floating-point `self` holds integer `other` iff `|other| <= 2^mantissa`.
+		u64 exact = u64(1) << u64(sm);
+		NumBound minExact = NumBound(false, -f64(exact), true, exact);
+		NumBound maxExact = NumBound.fromUnsigned(exact);
+		return minExact.compare(olo) <= 0 && ohi.compare(maxExact) <= 0;
+	}
+}
+
+public class TargetFile {
+	public Declaration? target = null;
+	public const Map<string, Map<string, Vector<Declaration>>> templates = {};
+
+	public TargetFile() {
+		self.templates["type"] = {};
+		self.templates["irreducible"] = {};
+		self.templates["native"] = {};
+		self.templates[HELPER_SLOT] = {};
+	}
+}
+
+public struct PatternOperatorInfo {
+	public const string opName;
+	public const i64 arity;
+	public const string? category;
+	public const string? fixedResult;
+}
+
+public struct KeySpec {
+	public const string keyCategory;
+	public const string ifaceFull;
+	public const string methodFull;
+}
+
+public struct GuardItem {
+	public const i64 pos;
+	public const string prefix;
+	public const Set<string> categories;
+}
+
+public class StepSpec {
+	public const AstNode? writtenType;
+	public const AstNode valueNode;
+	public const AstNode? declaredVar;
+	public const Vector<i64>? repeats;
+
+	public StepSpec(AstNode? writtenType, AstNode valueNode, AstNode? declaredVar, Vector<i64>? repeats) {
+		self.writtenType = writtenType;
+		self.valueNode = valueNode;
+		self.declaredVar = declaredVar;
+		self.repeats = repeats;
+	}
+}
+
+/// Replaces type names inside a type string matching `TYPE_NAME` (`(?<![@:\w.$])[\w.$]+`).
+public string renameTypeNames(string typeText, Map<string, string> names) {
+	if (names.isEmpty || typeText.isEmpty) {
+		return typeText;
+	}
+	StringBuilder out = StringBuilder(typeText.length);
+	i64 i = 0;
+	i64 n = typeText.length;
+	while (i < n) {
+		u8 ch = typeText.byteAt(i);
+		if (isIdentContinue(ch) || ch == '.' || ch == '$') {
+			bool precededByBad = i > 0 && (typeText.byteAt(i - 1) == '@' || typeText.byteAt(i - 1) == ':');
+			i64 end = i + 1;
+			while (end < n) {
+				u8 c = typeText.byteAt(end);
+				if (!(isIdentContinue(c) || c == '.' || c == '$')) {
+					break;
+				}
+				end += 1;
+			}
+			string tok = typeText.slice(i, end);
+			if (precededByBad) {
+				out.append(tok);
+			} else {
+				string? repl = names[tok];
+				out.append(repl != null ? repl : tok);
+			}
+			i = end;
+		} else {
+			out.appendByte(ch);
+			i += 1;
+		}
+	}
+	return out.toString();
+}
+
+/// Finds all type-name tokens in `typeText` matching `TYPE_NAME`.
+public Vector<string> findTypeNames(string typeText) {
+	Vector<string> found = [];
+	i64 i = 0;
+	i64 n = typeText.length;
+	while (i < n) {
+		u8 ch = typeText.byteAt(i);
+		if (isIdentContinue(ch) || ch == '.' || ch == '$') {
+			bool precededByBad = i > 0 && (typeText.byteAt(i - 1) == '@' || typeText.byteAt(i - 1) == ':');
+			i64 end = i + 1;
+			while (end < n) {
+				u8 c = typeText.byteAt(end);
+				if (!(isIdentContinue(c) || c == '.' || c == '$')) {
+					break;
+				}
+				end += 1;
+			}
+			if (!precededByBad) {
+				found.push(typeText.slice(i, end));
+			}
+			i = end;
+		} else {
+			i += 1;
+		}
+	}
+	return found;
+}
+
+i64? evalLengthStep(string op, i64 a, i64 b) {
+	if (op == "plus") {
+		return a + b;
+	}
+	if (op == "minus") {
+		return a - b;
+	}
+	if (op == "times") {
+		return a * b;
+	}
+	if (op == "dividedBy") {
+		if (b == 0) {
+			return null;
+		}
+		return a / b;
+	}
+	if (op == "remainder") {
+		if (b == 0) {
+			return null;
+		}
+		return a - b * (a / b);
+	}
+	if (op == "leftShift") {
+		return (a >= 0 && b >= 0 && b < 63) ? (a << b) : null;
+	}
+	if (op == "rightShift") {
+		return (a >= 0 && b >= 0 && b < 63) ? (a >> b) : null;
+	}
+	return null;
+}
+
+/// Evaluates constant length expressions like `@times(4;2)` -> `8`.
+public string workedOut(string text) {
+	string cur = text;
+	while (true) {
+		i64 at = cur.indexOf("@");
+		bool changed = false;
+		while (at >= 0) {
+			i64 lp = cur.indexOf("(", at + 1);
+			if (lp > at + 1) {
+				string op = cur.slice(at + 1, lp);
+				i64 semi = cur.indexOf(";", lp + 1);
+				i64 rp = semi >= 0 ? cur.indexOf(")", semi + 1) : -1;
+				if (isIdentifier(op) && semi > lp + 1 && rp > semi + 1) {
+					i64? a = cur.slice(lp + 1, semi).parseI64();
+					i64? b = cur.slice(semi + 1, rp).parseI64();
+					if (a != null && b != null) {
+						i64? made = evalLengthStep(op, a, b);
+						if (made != null) {
+							cur = f"{cur.slice(0, at)}{made}{cur.sliceFrom(rp + 1)}";
+							changed = true;
+							break;
+						}
+					}
+				}
+			}
+			at = cur.indexOf("@", at + 1);
+		}
+		if (!changed) {
+			break;
+		}
+	}
+	return cur;
+}
+
+public string besidePart(string left, string right) {
+	if (left.isEmpty) {
+		return right;
+	}
+	if (right.isEmpty) {
+		return left;
+	}
+	u8 l = left.byteAt(left.length - 1);
+	u8 r = right.byteAt(0);
+	bool gap = l == ',' || (ASCII.isAlphaNum(l) && ASCII.isAlphaNum(r));
+	return gap ? f"{left} {right}" : f"{left}{right}";
+}
+
+public class Language {
+	public const SchemaMeta meta;
+	public string name = "";
+	public string top = "";
+	public Vector<string> kinds = [];
+	public Map<string, string> lowers = {};
+	public Map<string, TypeInfo> types = {};
+	public Map<string, TypeInfo> generic = {};
+	public Map<string, string> aliases = {};
+	public Map<string, string> aliasNames = {};
+	public Map<string, string> aliasWhere = {};
+	public Map<string, string> prelude = {};
+	public Map<string, TypeInfo> preludeGeneric = {};
+	public Map<string, Set<string>> preludeIs = {};
+	public Map<string, Feature> spelled = {};
+	public Map<string, Declaration> surfaces = {};
+	public Vector<Declaration> conventionsRaw = [];
+	public Vector<Feature> features = [];
+	public Map<string, Feature> byName = {};
+	public Map<string, TargetFile> targets = {};
+	public Vector<string> symbols = [];
+	public LexTable? lexTable = null;
+	public Set<string> lists = Set<string>();
+	public Set<string> keywords = Set<string>();
+	public Set<string> categories = Set<string>();
+	public Set<string> countedCategories = Set<string>();
+	public Set<string> heapCategories = Set<string>();
+	public Set<string> flattens = Set<string>();
+	public Map<string, Feature> setters = {};
+	public Map<string, Feature> operators = {};
+	public Map<string, string> operatorCategories = {};
+	public Map<string, KeySpec> keys = {};
+	public Map<i64, PatternOperatorInfo> patternOperators = {};
+	public Map<string, PatternOperatorInfo> setterOperators = {};
+	public Set<string> opFeats = Set<string>();
+	public Feature? methodCall = null;
+	public Feature? namedArgument = null;
+	public Feature? defaultArgument = null;
+	public Feature? unreachable = null;
+	public Feature? handler = null;
+	public string errorEffect = "";
+	public Set<string> structural = Set<string>();
+	public Set<string> variantKinds = Set<string>();
+	public Set<string> effectKinds = Set<string>();
+	public Set<string> restrictions = Set<string>();
+	public Set<string> producedKinds = Set<string>();
+	public string voidType = "";
+	public Feature? cell = null;
+	public Feature? mutatingFeat = null;
+	public Feature? blockLambda = null;
+	public Feature? exprStmt = null;
+	public Feature? returnStmt = null;
+	public string? statementKind = null;
+	public Feature? blockFeat = null;
+	public string closureCategory = "";
+	public Set<string> typeKinds = Set<string>();
+	public Vector<(Vector<string>, string)> forbidLabels = [];
+	public Vector<(Vector<string>, string)> advice = [];
+	public Feature? weakDeclare = null;
+	public Vector<string> weakEffects = [];
+	public Set<string> boxEffects = Set<string>();
+	public Set<string> tasks = Set<string>();
+	public Vector<Set<string>> endsLater = [];
+	public Set<string> waits = Set<string>();
+	public Set<string> texts = Set<string>();
+	public Map<string, Feature> tables = {};
+	public Vector<Feature> narrowed = [];
+	public Vector<Feature> implicit = [];
+	public Feature? temporary = null;
+	public Feature? reads = null;
+	public Feature? member = null;
+	public Feature? sequence = null;
+	public Set<string> wraps = Set<string>();
+	public Vector<(string, Set<string>)> leftOut = [];
+	public Map<string, string> fieldAccessors = {};
+	public Vector<string> limitedCategories = [];
+	public string limitedZero = "";
+	// Populated once Grammar & Lowering.prepare run
+	public Grammar? grammar = null;
+	public string? constructed = null;
+	public AstNode? defaultConstructor = null;
+	public i64? fromFields = null;
+	public i64? inlineMember = null;
+	public Map<string, AstNode> defaults = {};
+	public Vector<Vector<string>> patternPrelude = [];
+	public Vector<Vector<string>> patternMembers = [];
+	public Set<i64> patternNamed = Set<i64>();
+	public Set<i64> patternLibrary = Set<i64>();
+	public Vector<Vector<Vector<GuardItem>>> patternHeads = [];
+	public Vector<Vector<(i64, string, i64)>> mentioned = [];
+	public Map<string, AstNode> bodyTree = {};
+	public Map<string, Vector<AstNode>> bodyTrees = {};
+	public Map<string, Vector<StepSpec>> bodySteps = {};
+	public Map<string, string> spellings = {};
+	public Vector<(Vector<string>, string)> rules = [];
+
+	public Language(SchemaMeta meta) {
+		self.meta = meta;
+	}
+
+	public bool typed(string? typeName, Map<string, string?> generics) {
+		if (typeName == null || typeName.isEmpty) {
+			return false;
+		}
+		var (head, args) = splitType(typeName);
+		if (args.isEmpty) {
+			return self.types.has(head) || self.aliases.has(head) || generics.has(head) || (self.prelude.has(head) && !self.preludeGeneric.has(head));
+		}
+		TypeInfo? gen = self.generic[head] || self.preludeGeneric[head];
+		if (gen == null) {
+			return false;
+		}
+		bool arity = gen.variadic != null ? args.length >= gen.generics.length - 1 : args.length == gen.generics.length;
+		if (!arity) {
+			return false;
+		}
+		for each in args {
+			if (!self.typed(each, generics)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	public string? qualify(string? typeName) {
+		if (typeName == null || self.prelude.isEmpty) {
+			return typeName;
+		}
+		return renameTypeNames(typeName, self.prelude);
+	}
+
+	public string flat(string typeName) {
+		string t = workedOut(typeName);
+		if (!t.contains("<")) {
+			return t;
+		}
+		bool anyFlat = false;
+		for (i64 i = 0; i < self.flattens.length; i += 1) {
+			if (t.contains(self.flattens.get(i))) {
+				anyFlat = true;
+				break;
+			}
+		}
+		if (!anyFlat) {
+			return t;
+		}
+		var (head, args) = splitType(t);
+		Vector<string> flatArgs = [];
+		for each in args {
+			flatArgs.push(self.flat(each));
+		}
+		if (self.flattens.has(head) && !flatArgs.isEmpty) {
+			var (innerHead, _) = splitType(flatArgs[0]);
+			if (innerHead == head) {
+				return flatArgs[0];
+			}
+		}
+		return f"{head}<{string.join(flatArgs, ",")}>";
+	}
+
+	public string present(string? typeName) {
+		if (typeName == null) {
+			return "";
+		}
+		var (head, args) = splitType(typeName);
+		return (self.flattens.has(head) && !args.isEmpty) ? args[0] : typeName;
+	}
+
+	public bool converts(Feature feature) {
+		if (feature.cast) {
+			return true;
+		}
+		for f in self.narrowed {
+			if (f.name == feature.name) {
+				return true;
+			}
+		}
+		for f in self.implicit {
+			if (f.name == feature.name) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public string spell(string typeName, bool full = false) {
+		string key = f"{full ? "1" : "0"}|{typeName}";
+		string? cached = self.spellings[key];
+		if (cached != null) {
+			return cached;
+		}
+		string made = self.spelledOut(typeName, full);
+		self.spellings[key] = made;
+		return made;
+	}
+
+	private string spelledOut(string rawType, bool full) {
+		var (forbids, baseType) = splitQualifiers(self.stepsSpelled(rawType));
+		string prefix = self.spellForbids(forbids);
+		string? alias = self.aliasNames[baseType];
+		if (alias != null) {
+			return prefix + alias;
+		}
+		var (head, args) = splitType(baseType);
+		Feature? feat = self.spelled[head] || self.spelled[""];
+		if (feat == null || args.isEmpty) {
+			string shown = full ? head : lastDotPart(head);
+			if (shown.startsWith("$")) {
+				shown = shown.sliceFrom(1);
+			}
+			return prefix + shown;
+		}
+		if (feat.right) {
+			string tail = "";
+			string cur = baseType;
+			while (true) {
+				var (ch, cargs) = splitType(cur);
+				if (ch != head || cargs.length < 2) {
+					break;
+				}
+				cur = cargs[0];
+				string length = cargs[1];
+				StringBuilder sb = StringBuilder();
+				for (i64 pi = 1; pi < feat.parts.length; pi += 1) {
+					PatternPart pp = feat.parts[pi];
+					sb.append(pp.kind == PART_LITERAL ? pp.literal : self.spell(length));
+				}
+				tail = tail + sb.toString();
+			}
+			return prefix + self.spell(cur, full) + tail;
+		}
+		string? fof = feat.of;
+		if (fof == null) {
+			return prefix + baseType;
+		}
+		var (genericName, names) = splitType(fof);
+		i64 minNeed = names.length - (feat.variadic != null ? 1 : 0);
+		if (args.length < minNeed) {
+			Vector<string> spArgs = [];
+			for a in args {
+				spArgs.push(self.spell(a, full));
+			}
+			return f"{prefix}{head}<{string.join(spArgs, ", ")}>";
+		}
+		Map<string, Vector<string>> ofMap = {};
+		ofMap[genericName] = [head];
+		for (i64 i = 0; i < names.length; i += 1) {
+			if (i == names.length - 1) {
+				ofMap[names[i]] = args.sliceFrom(i);
+			} else {
+				ofMap[names[i]] = [args[i]];
+			}
+		}
+		string made = "";
+		for part in feat.parts {
+			string text = part.literal;
+			if (part.kind != PART_LITERAL) {
+				Vector<PatternPart> elems = part.kind == PART_REPEAT ? part.inner : [part];
+				Vector<Vector<string>> columns = [];
+				i64 rowCount = 0;
+				for each in elems {
+					if (each.kind == PART_LITERAL) {
+						Vector<string> col = [];
+						for (i64 r = 0; r < args.length; r += 1) {
+							col.push(each.literal);
+						}
+						columns.push(col);
+					} else {
+						string? pof = feat.parameters[each.paramIndex].of;
+						Vector<string> col = [];
+						if (pof != null) {
+							Vector<string>? vals = ofMap[pof];
+							if (vals != null) {
+								for one in vals {
+									col.push(self.spell(one, full));
+								}
+							}
+						}
+						rowCount = col.length;
+						columns.push(col);
+					}
+				}
+				Vector<string> rows = [];
+				for (i64 r = 0; r < rowCount; r += 1) {
+					string row = "";
+					for col in columns {
+						if (r < col.length) {
+							row = besidePart(row, col[r]);
+						}
+					}
+					rows.push(row);
+				}
+				if (part.kind == PART_ONE) {
+					text = rows.isEmpty ? "" : rows[0];
+				} else {
+					string sep = part.separator != null ? f"{part.separator} " : "";
+					text = string.join(rows, sep);
+				}
+			}
+			made = besidePart(made, text);
+		}
+		return prefix + made;
+	}
+
+	private string stepsSpelled(string text) {
+		string cur = text;
+		while (true) {
+			i64 at = cur.indexOf("@");
+			bool changed = false;
+			while (at >= 0) {
+				i64 lp = cur.indexOf("(", at + 1);
+				if (lp > at + 1) {
+					string op = cur.slice(at + 1, lp);
+					if (isIdentifier(op)) {
+						i64 semi = cur.indexOf(";", lp + 1);
+						i64 rp = semi >= 0 ? cur.indexOf(")", semi + 1) : -1;
+						if (semi > lp + 1 && rp > semi + 1) {
+							string lhs = cur.slice(lp + 1, semi);
+							string rhs = cur.slice(semi + 1, rp);
+							if (!lhs.contains("(") && !lhs.contains(")") && !rhs.contains("(") && !rhs.contains(")")) {
+								string lbl = op;
+								for f in self.features {
+									if (f.bounds == op) {
+										lbl = f.label;
+										break;
+									}
+								}
+								string a = stripLeadingDollar(lastDotPart(lhs));
+								string b = stripLeadingDollar(lastDotPart(rhs));
+								bool inside = at > 0 && (cur.byteAt(at - 1) == ';' || cur.byteAt(at - 1) == '(');
+								string made = f"{a} {lbl} {b}";
+								string wrapped = inside ? f"[{made}]" : made;
+								cur = f"{cur.slice(0, at)}{wrapped}{cur.sliceFrom(rp + 1)}";
+								changed = true;
+								break;
+							}
+						}
+					}
+				}
+				at = cur.indexOf("@", at + 1);
+			}
+			if (!changed) {
+				break;
+			}
+		}
+		return cur.replace("[", "(").replace("]", ")");
+	}
+
+	private string spellForbids(Vector<string> forbids) {
+		if (forbids.isEmpty) {
+			return "";
+		}
+		Set<string> left = Set<string>();
+		for f in forbids {
+			left.add(f);
+		}
+		Vector<(Vector<string>, string)> all = self.forbidLabels.clone();
+		all.extend(self.rules);
+		all.sortBy((a, b) => {
+			var (ta, la) = a;
+			var (tb, lb) = b;
+			if (ta.length != tb.length) {
+				return tb.length - ta.length;
+			}
+			return la < lb ? -1 : (la == lb ? 0 : 1);
+		});
+		Vector<string> labels = [];
+		for pair in all {
+			var (tags, label) = pair;
+			if (tags.isEmpty) {
+				continue;
+			}
+			bool allIn = true;
+			for t in tags {
+				if (!left.has(t)) {
+					allIn = false;
+					break;
+				}
+			}
+			if (allIn) {
+				labels.push(label);
+				for t in tags {
+					left.remove(t);
+				}
+			}
+		}
+		Vector<string> rem = left.toVector();
+		rem.sort();
+		for tag in rem {
+			labels.push(f"@{lastDotPart(tag)}");
+		}
+		StringBuilder sb = StringBuilder();
+		for lbl in labels {
+			sb.append(lbl);
+			sb.append(" ");
+		}
+		return sb.toString();
+	}
+
+	public void declare(Declaration decl, string? targetOwner) {
+		string kw = decl.keyword;
+		string name = decl.name;
+		if (targetOwner != null) {
+			TargetFile? tf = self.targets[targetOwner];
+			if (tf != null) {
+				Map<string, Vector<Declaration>>? group = tf.templates[kw];
+				if (group != null) {
+					self.meta.check(decl.annotations, "template");
+					Vector<Declaration>? others = group[name];
+					if (others == null) {
+						group[name] = [decl];
+					} else {
+						others.push(decl);
+					}
+					return;
+				}
+			}
+		}
+		self.meta.check(decl.annotations, kw);
+		if (kw == "target") {
+			TargetFile? tf = self.targets[name];
+			if (tf != null) {
+				tf.target = decl;
+			}
+		} else if (kw == "language" && self.name.isEmpty) {
+			self.name = name;
+			Vector<Annotation> roots = decl.all("root");
+			self.top = !roots.isEmpty && !roots[0].values.isEmpty ? annValueText(roots[0].values[0]) : "";
+			for each in decl.all("list") {
+				self.lists.add(each.text());
+			}
+		} else if (kw == "node" && !self.kinds.contains(name) && name != VALUE_KIND) {
+			self.kinds.push(name);
+			Vector<Annotation> red = decl.all("reducesTo");
+			if (!red.isEmpty && !red[0].values.isEmpty) {
+				self.lowers[name] = annValueText(red[0].values[0]);
+			}
+		} else if (kw == "type" && !self.types.has(name) && !self.generic.has(name) && !self.prelude.has(name) && !self.aliases.has(name)) {
+			self.declareType(decl);
+		} else if (kw == "surface") {
+			self.surfaces[name] = decl;
+		} else if (kw == "convention" || kw == "syntax" || kw == "typeMap" || kw == "handle" || kw == "rule") {
+			self.conventionsRaw.push(decl);
+		} else if (kw == "language" || kw == "node" || kw == "type") {
+			throw LanguageError(f"{decl.where}: '{name}' is already declared");
+		} else {
+			throw LanguageError(f"{decl.where}: a language's files don't declare a `{kw}`");
+		}
+	}
+
+	private void declareType(Declaration decl) {
+		string name = decl.name;
+		Vector<Annotation> aliasAnns = decl.all("alias");
+		if (!aliasAnns.isEmpty) {
+			string target = aliasAnns[0].text().replace(" ", "");
+			self.aliases[name] = target;
+			if (!self.aliasNames.has(target)) {
+				self.aliasNames[target] = name;
+			}
+			self.aliasWhere[name] = decl.where;
+			return;
+		}
+		Set<string> cats = Set<string>();
+		string? firstCat = null;
+		for a in decl.all("is") {
+			for v in a.values {
+				string c = annValueText(v);
+				if (firstCat == null) {
+					firstCat = c;
+				}
+				cats.add(c);
+			}
+		}
+		Vector<Annotation> preludeAnns = decl.all("prelude");
+		if (!preludeAnns.isEmpty) {
+			string full = annValueText(preludeAnns[0].values[0]);
+			self.prelude[name] = full;
+			self.preludeIs[full] = cats;
+			if (!decl.generics.isEmpty) {
+				TypeInfo pg = TypeInfo(name, cats);
+				pg.generics = decl.generics;
+				pg.variadic = decl.variadic;
+				self.preludeGeneric[name] = pg;
+			}
+			return;
+		}
+		NumBound? lo = null;
+		NumBound? hi = null;
+		Vector<Annotation> rngAnns = decl.all("range");
+		if (!rngAnns.isEmpty && rngAnns[0].values.length >= 2) {
+			switch (rngAnns[0].values[0]) {
+				case AnnValue.Number(n):
+					lo = n;
+				default:
+					break;
+			}
+			switch (rngAnns[0].values[1]) {
+				case AnnValue.Number(n):
+					hi = n;
+				default:
+					break;
+			}
+		}
+		i64? prec = null;
+		Vector<Annotation> precAnns = decl.all("precision");
+		if (!precAnns.isEmpty && !precAnns[0].values.isEmpty) {
+			switch (precAnns[0].values[0]) {
+				case AnnValue.Number(n):
+					prec = n.asI64();
+				default:
+					break;
+			}
+		}
+		TypeInfo made = TypeInfo(name, cats, lo, hi, prec);
+		made.generics = decl.generics;
+		made.variadic = decl.variadic;
+		made.category = firstCat;
+		made.flattens = !decl.all("flattens").isEmpty;
+		made.isNative = !decl.all("native").isEmpty;
+		Vector<Annotation> compAnns = decl.all("components");
+		if (!compAnns.isEmpty && !compAnns[0].values.isEmpty) {
+			switch (compAnns[0].values[0]) {
+				case AnnValue.Number(n):
+					made.components = n.asI64() || 0;
+				default:
+					break;
+			}
+		}
+		Vector<Annotation> rcAnns = decl.all("referenceCounted");
+		if (!rcAnns.isEmpty) {
+			for v in rcAnns[0].values {
+				made.counted.push(annValueText(v));
+			}
+			made.heap = made.counted.isEmpty;
+			made.referenceCounted = made.heap;
+		}
+		for va in decl.all("void") {
+			if (!va.values.isEmpty) {
+				made.valueless = annValueText(va.values[0]);
+			}
+			made.allowsVoid = va.namedText("allow");
+			made.isVoid = va.values.isEmpty && va.named.isEmpty;
+		}
+		for la in decl.all("layout") {
+			made.hasLayout = true;
+			if (!la.values.isEmpty) {
+				switch (la.values[0]) {
+					case AnnValue.Number(n):
+						made.layoutSizeNum = n.asI64() || 0;
+						made.layoutSize = "";
+					default:
+						made.layoutSize = annValueText(la.values[0]);
+				}
+			}
+			if (la.values.length >= 2) {
+				switch (la.values[1]) {
+					case AnnValue.Number(n):
+						made.layoutAlign = n.asI64() || 1;
+					default:
+						break;
+				}
+			}
+			made.layoutMost = la.number("most");
+			made.layoutLocal = la.number("local");
+		}
+		made.derives = parseDerives(decl.all("derives"));
+		if (made.generics.isEmpty) {
+			self.types[name] = made;
+		} else {
+			self.generic[name] = made;
+		}
+	}
+}
+
+public string lastDotPart(string name) {
+	i64 dot = name.lastIndexOf(".");
+	return dot >= 0 ? name.sliceFrom(dot + 1) : name;
+}
+
+public string stripLeadingDollar(string name) {
+	return name.startsWith("$") ? name.sliceFrom(1) : name;
+}

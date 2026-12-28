@@ -1,0 +1,303 @@
+//! Target template matching and native-supplied feature resolution (`templates.py` lines 255-400).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Slots;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+string fnSupplySignature(FnSig fn) {
+	StringBuilder sb = StringBuilder();
+	sb.append(string.join(fn.nativeNames, ","));
+	sb.append("\u{1}");
+	sb.append(string.join(fn.parameters, ","));
+	sb.append("\u{1}");
+	for (i64 i = 0; i < fn.generics.length; i += 1) {
+		if (i > 0) {
+			sb.append(",");
+		}
+		sb.append(fn.generics.keyAt(i));
+		sb.append("=");
+		sb.append(fn.generics.valueAt(i) || "");
+	}
+	return sb.toString();
+}
+
+public Feature? suppliedFeature(Target target, FnSig fn) {
+	string fullName = f"{fn.module}.{fn.name}";
+	Vector<Declaration>? written = target.natives[fullName];
+	if (written == null || written.isEmpty) {
+		return null;
+	}
+	string sig = fnSupplySignature(fn);
+	var existing = target.supplies[fullName];
+	bool needsBuild = true;
+	if (existing != null) {
+		var (prevSig, _, _) = existing;
+		if (prevSig == sig) {
+			needsBuild = false;
+		}
+	}
+	if (needsBuild) {
+		Vector<Parameter> params = [];
+		i64 count = fn.nativeNames.length < fn.parameters.length ? fn.nativeNames.length : fn.parameters.length;
+		for (i64 i = 0; i < count; i += 1) {
+			Parameter p = Parameter(fn.nativeNames[i], fn.parameters[i], null, []);
+			p.takes = "value";
+			params.push(p);
+		}
+		Map<string, string?> gens = {};
+		for (i64 i = 0; i < fn.generics.length; i += 1) {
+			string g = fn.generics.keyAt(i);
+			if (g.startsWith("$")) {
+				g = g.sliceFrom(1);
+			}
+			gens[g] = fn.generics.valueAt(i);
+		}
+		Feature feat = Feature(fullName, fn.result || "", null, gens, params, [], null, written[0].where);
+		target.emits[fullName] = target.compileTemplates(fullName, gens, params, false, false, written);
+		target.supplies[fullName] = (sig, feat, !fn.forbids.isEmpty);
+	}
+	var res = target.supplies[fullName];
+	if (res != null) {
+		var (_, feat, _) = res;
+		return feat;
+	}
+	return null;
+}
+
+public bool targetSupplyForbids(Target target, string fullName) {
+	var res = target.supplies[fullName];
+	if (res != null) {
+		var (_, _, hasForbids) = res;
+		return hasForbids;
+	}
+	return false;
+}
+
+public bool emitTakesResolved(Emit emit, string generic, ResolvedType? type) {
+	Vector<Vector<string>>? groups = emit.whenConds[generic];
+	if (groups == null) {
+		return true;
+	}
+	if (type == null) {
+		return false;
+	}
+	for w in groups {
+		bool matched = false;
+		for item in w {
+			if (type.name == item || type.categories.has(item) || (type.referenceCounted && item == COUNTED_WORD)) {
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool emitTakesPack(Emit emit, string generic, Vector<ResolvedType?> pack) {
+	Vector<Vector<string>>? groups = emit.whenConds[generic];
+	if (groups == null) {
+		return true;
+	}
+	for each in pack {
+		if (emitTakesResolved(emit, generic, each)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool emitSuits(Emit emit, TypeTable types, Function<string?(string)> bound, Function<i64(string)>? numberFn = null) {
+	for (i64 i = 0; i < emit.whenConds.length; i += 1) {
+		string each = emit.whenConds.keyAt(i);
+		string? b = bound(each);
+		ResolvedType? rt = b != null ? types.get(b) : null;
+		if (!emitTakesResolved(emit, each, rt)) {
+			return false;
+		}
+	}
+	for (i64 i = 0; i < emit.least.length; i += 1) {
+		string each = emit.least.keyAt(i);
+		i64 least = emit.least.valueAt(i);
+		i64 val = 0;
+		if (emit.generics.has(each)) {
+			string? b = bound(each);
+			if (b != null) {
+				var (sz, _) = typeLayout(types, b);
+				val = sz;
+			}
+		} else if (numberFn != null) {
+			val = numberFn(each);
+		} else {
+			val = i64(parseNumberLiteral(each).mag);
+		}
+		if (val < least) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public Emit targetFirst(Target target, Vector<Emit> emits, Function<bool(Emit)> takes, Word word, Function<string()> what) {
+	for each in emits {
+		if (takes(each)) {
+			if (each.partial) {
+				throw CheckError(word, "E0143", f"target '{target.name}' doesn't support {what()}");
+			}
+			return each;
+		}
+	}
+	throw CheckError(word, "E0143", f"target '{target.name}' doesn't support {what()}");
+}
+
+public Emit targetEmit(Target target, Core core, TypeTable types) {
+	Emit? cached = core.cachedEmit;
+	if (cached != null) {
+		return cached;
+	}
+	Vector<Emit> emits = target.emits[core.feature.name] || [];
+	bool hasEmits = !emits.isEmpty;
+	Emit chosen = targetFirst(
+		target,
+		emits,
+		(Emit em) => {
+			if (em.mutating && !isMutating(core)) {
+				return false;
+			}
+			return emitSuits(
+				em,
+				types,
+				(string each) => {
+					var (_, res) = core.resolve(target.language, each);
+					return res;
+				},
+				(string each) => {
+					i64? idx = core.feature.byName[each];
+					Vector<CoreVal> vals = core.values || [];
+					if (idx != null && idx < vals.length) {
+						Word? w = asWord(vals[idx]);
+						if (w != null) {
+							return i64(parseNumberLiteral(w.text).mag);
+						}
+					}
+					return 0;
+				},
+			);
+		},
+		core.word,
+		() => hasEmits ? f"'{core.feature.label}' for these types" : f"'{core.feature.label}'",
+	);
+	core.cachedEmit = chosen;
+	return chosen;
+}
+
+public Vector<Emit> targetLarge(Target target) {
+	Vector<Emit> out = [];
+	for name in target.sized {
+		Vector<Emit>? ems = target.emits[name];
+		if (ems != null) {
+			for each in ems {
+				if (!each.least.isEmpty && each.named.has("address")) {
+					out.push(each);
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<Emit> targetStored(Target target) {
+	Vector<Emit> out = [];
+	for name in target.kept {
+		Vector<Emit>? ems = target.emits[name];
+		Feature? feat = target.language.byName[name];
+		if (ems != null && feat != null) {
+			for each in ems {
+				if (!each.partial && each.named.has("init") && each.whenConds.length == 1 && each.whenConds.keyAt(0) == feat.result) {
+					out.push(each);
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public Emit? targetByAddress(Target target, TypeTable types, string typeName) {
+	for each in targetLarge(target) {
+		if (emitSuits(each, types, (string unused) => typeName)) {
+			return each;
+		}
+	}
+	return null;
+}
+
+public Emit targetTypeEmit(Target target, ResolvedType type, TypeTable types, Word word) {
+	Vector<Emit> emits = [];
+	Function<bool(Emit)> check = (Emit unused) => false;
+	string? instOf = type.instanceOf;
+	TypeShape? sh = type.shape;
+	string? featName = type.feature;
+	if (instOf == null && sh != null && featName != null && target.emits.has(featName)) {
+		Feature? f = target.language.byName[featName];
+		Map<string, ResolvedType?> bound = {};
+		if (f != null) {
+			for p in f.parameters {
+				string? pof = p.of;
+				if (pof != null && (p.has("declares") || p.has("underlying"))) {
+					if (p.has("declares")) {
+						bound[pof] = type;
+					} else {
+						string? ul = sh.underlying;
+						bound[pof] = ul != null ? types.get(ul) : null;
+					}
+				}
+			}
+		}
+		emits = target.emits[featName] || [];
+		check = (Emit e) => {
+			for (i64 i = 0; i < e.whenConds.length; i += 1) {
+				string g = e.whenConds.keyAt(i);
+				ResolvedType? bt = bound.has(g) ? bound[g] : type;
+				if (!emitTakesResolved(e, g, bt)) {
+					return false;
+				}
+			}
+			return true;
+		};
+	} else if (instOf != null && target.generic.has(instOf)) {
+		emits = target.generic[instOf] || [];
+		check = (Emit e) => {
+			for (i64 i = 0; i < e.whenConds.length; i += 1) {
+				string g = e.whenConds.keyAt(i);
+				if (type.packArguments.has(g)) {
+					Vector<ResolvedType?> pack = [];
+					for x in type.packArguments[g] || [] {
+						pack.push(types.get(x));
+					}
+					if (!emitTakesPack(e, g, pack)) {
+						return false;
+					}
+				} else {
+					string? a = type.arguments[g];
+					ResolvedType? rt = a != null ? types.get(a) : null;
+					if (!emitTakesResolved(e, g, rt)) {
+						return false;
+					}
+				}
+			}
+			return true;
+		};
+	}
+	return targetFirst(target, emits, check, word, () => f"type '{target.language.spell(type.name)}'");
+}

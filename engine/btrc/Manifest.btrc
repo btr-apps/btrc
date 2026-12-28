@@ -1,0 +1,508 @@
+//! Package manifest reader, stdlib discovery, platform module filtering, and module scope table.
+//! Mirrors `manifest.py`, `packages.py`, `modules.py`, and `stages.py` package discovery.
+
+import Library.Core.Data.TOML;
+import Library.System.{Directory, File, Path};
+import Btrcc.BtrdModel;
+import Btrcc.Languages;
+import Btrcc.Meta;
+
+public class PackageDep {
+	public const string name;
+	public const string folder;
+	public const string where;
+
+	public PackageDep(string name, string folder, string where) {
+		self.name = name;
+		self.folder = folder;
+		self.where = where;
+	}
+}
+
+public class PlatformModuleRule {
+	public const string? moduleName;
+	public const string? file;
+	public const Vector<string> files;
+	public const Set<string> osSet;
+
+	public PlatformModuleRule(string? moduleName, string? file, Vector<string> files, Set<string> osSet) {
+		self.moduleName = moduleName;
+		self.file = file;
+		self.files = files;
+		self.osSet = osSet;
+	}
+}
+
+public class PackageInfo {
+	public const string root;
+	public const string name;
+	public const bool prelude;
+	public const bool isNative;
+	public const Vector<PackageDep> uses;
+	public const Vector<PlatformModuleRule> platformRules;
+	public Vector<(string, string)> modules = []; // (absPath, moduleName)
+	public Map<string, string> otherOs = {}; // moduleName -> os list reason
+
+	public PackageInfo(string root, string name, bool prelude, bool isNative, Vector<PackageDep> uses, Vector<PlatformModuleRule> platformRules) {
+		self.root = root;
+		self.name = name;
+		self.prelude = prelude;
+		self.isNative = isNative;
+		self.uses = uses;
+		self.platformRules = platformRules;
+	}
+}
+
+public class ModuleScope {
+	public const Vector<string> visible;
+	public const Vector<(i64, i64, string)> unknown;
+	public const Vector<string> inside;
+
+	public ModuleScope(Vector<string> visible, Vector<(i64, i64, string)> unknown, Vector<string> inside) {
+		self.visible = visible;
+		self.unknown = unknown;
+		self.inside = inside;
+	}
+}
+
+public class ModuleTable {
+	public const string rootPackage;
+	public const Vector<string> roots = [];
+	public const Map<string, PackageInfo> packages = {};
+	public const Map<string, string> modules = {}; // path -> moduleName
+	public const Map<string, string> names = {}; // moduleName -> path
+	public const Map<string, string> owner = {}; // path -> packageRoot
+	public const Map<string, Vector<string>> uses = {}; // packageRoot -> [depRoot]
+	public const Map<string, Vector<string>> inside = {}; // outerPath -> [childLast]
+	public const Map<string, string> languagePrelude = {}; // "Library.Core.Vector.Vector" -> path
+	public const Map<string, Vector<string>> implicit = {}; // packageRoot -> [preludeModPath]
+	public const Map<string, Vector<string>> generated = {}; // path -> [sharedModules]
+	public const Vector<string> diagnostics = [];
+
+	public ModuleTable(string rootPackage) {
+		self.rootPackage = rootPackage;
+	}
+
+	public string? moduleOf(string path) {
+		return self.modules[path];
+	}
+
+	public string? pathOf(string modName) {
+		return self.names[modName];
+	}
+
+	public bool isNative(string path) {
+		string? pkgRoot = self.owner[path];
+		if (pkgRoot == null) {
+			return false;
+		}
+		PackageInfo? pkg = self.packages[pkgRoot];
+		return pkg != null && pkg.isNative;
+	}
+
+	public string packageName(string path) {
+		string? pkgRoot = self.owner[path];
+		if (pkgRoot == null) {
+			return "";
+		}
+		PackageInfo? pkg = self.packages[pkgRoot];
+		return pkg != null ? pkg.name : "";
+	}
+
+	public bool isPreludePkg(string pkgRoot) {
+		PackageInfo? pkg = self.packages[pkgRoot];
+		return pkg != null && pkg.prelude;
+	}
+
+	public ModuleScope scopeFor(string path, Vector<(string, i64, i64)> imports) {
+		string own = self.owner[path] || "";
+		Vector<string> visible = [];
+		Set<string> seen = Set<string>();
+		seen.add(path);
+		Vector<string>? impList = self.implicit[own];
+		if (impList != null) {
+			for p in impList {
+				if (!seen.has(p)) {
+					seen.add(p);
+					visible.push(p);
+				}
+			}
+		}
+		Set<string> allowedRoots = Set<string>();
+		allowedRoots.add(own);
+		Vector<string>? depRoots = self.uses[own];
+		if (depRoots != null) {
+			for r in depRoots {
+				allowedRoots.add(r);
+			}
+		}
+		Vector<(i64, i64, string)> missing = [];
+		for imp in imports {
+			var (name, line, col) = imp;
+			string? other = self.names[name];
+			if (other != null) {
+				string otherOwn = self.owner[other] || "";
+				if (allowedRoots.has(otherOwn)) {
+					if (!seen.has(other)) {
+						seen.add(other);
+						visible.push(other);
+					}
+					continue;
+				}
+			}
+			missing.push((line, col, f"there's no module '{name}'"));
+		}
+		Vector<string> inList = self.inside[path] || [];
+		return ModuleScope(visible, missing, inList);
+	}
+}
+
+string normalizePath(string p) {
+	try {
+		return File.realPath(p);
+	} catch (Error err) {
+		return Path.normalize(p);
+	}
+}
+
+void collectTomlFiles(string dir, Vector<string> out) {
+	Vector<DirEntry> entries = Directory.list(dir);
+	entries.sortBy((DirEntry a, DirEntry b) => a.name < b.name ? -1 : (a.name == b.name ? 0 : 1));
+	for e in entries {
+		if (e.name == "build" || e.name.startsWith(".")) {
+			continue;
+		}
+		string full = Path.join(dir, e.name);
+		if (e.isDirectory) {
+			collectTomlFiles(full, out);
+		} else if (e.isFile && e.name == "btrc.toml") {
+			out.push(full);
+		}
+	}
+}
+
+/// Discovers stdlib packages under `<repoRoot>/stdlib` beside `specDir`.
+public Map<string, string> discoverStdlibPackages(string specDir) {
+	Map<string, string> found = {};
+	string stdlibDir = Path.join(Path.parent(normalizePath(specDir)), "stdlib");
+	if (!File.exists(stdlibDir)) {
+		return found;
+	}
+	Vector<string> manifests = [];
+	collectTomlFiles(stdlibDir, manifests);
+	for file in manifests {
+		try {
+			string text = File.readText(file);
+			Map<string, TOMLValue> root = TOML.parse(text);
+			TOMLValue? pkgVal = root["package"];
+			if (pkgVal != null) {
+				Map<string, TOMLValue>? pkg = TOML.asTable(pkgVal);
+				if (pkg != null) {
+					TOMLValue? nameVal = pkg["name"];
+					if (nameVal != null) {
+						string? pname = TOML.asString(nameVal);
+						if (pname != null && !pname.isEmpty) {
+							found[pname] = normalizePath(Path.parent(file));
+						}
+					}
+				}
+			}
+		} catch (Error err) {
+			// Skip unreadable/invalid stdlib manifests
+		}
+	}
+	return found;
+}
+
+string activeOsForTarget(Language lang, string targetName) {
+	if (targetName == "macos" || targetName == "ios" || targetName == "ipados" || targetName == "linux" || targetName == "windows" || targetName == "android" || targetName == "web") {
+		return targetName;
+	}
+	string host = hostSystemName();
+	if (host == "Darwin") {
+		return "macos";
+	}
+	if (host == "Linux") {
+		return "linux";
+	}
+	if (host == "Windows") {
+		return "windows";
+	}
+	return "macos";
+}
+
+PackageInfo loadPackageManifest(string rootDir, Map<string, string> stdlib) {
+	string canonRoot = normalizePath(rootDir);
+	string manifestPath = Path.join(canonRoot, "btrc.toml");
+	if (!File.exists(manifestPath)) {
+		throw LanguageError(f"{manifestPath}: a package needs a btrc.toml");
+	}
+	string text = File.readText(manifestPath);
+	Map<string, TOMLValue> data = TOML.parse(text);
+	TOMLValue? pkgVal = data["package"];
+	Map<string, TOMLValue>? pkg = pkgVal != null ? TOML.asTable(pkgVal) : null;
+	if (pkg == null) {
+		throw LanguageError(f"{manifestPath}: missing [package] table");
+	}
+	TOMLValue? nameVal = pkg["name"];
+	string? pkgName = nameVal != null ? TOML.asString(nameVal) : null;
+	if (pkgName == null || pkgName.isEmpty) {
+		throw LanguageError(f"{manifestPath}: [package] needs a 'name'");
+	}
+	TOMLValue? preVal = pkg["prelude"];
+	bool prelude = preVal != null && TOML.asBool(preVal) == true;
+	TOMLValue? natVal = pkg["native"];
+	bool isNative = natVal != null && TOML.asBool(natVal) == true;
+	Vector<PackageDep> uses = [];
+	TOMLValue? stdVal = pkg["stdlib"];
+	if (stdVal != null) {
+		Vector<TOMLValue>? stdArr = TOML.asArray(stdVal);
+		if (stdArr != null) {
+			for item in stdArr {
+				string? depName = TOML.asString(item);
+				if (depName != null) {
+					string? depDir = stdlib[depName];
+					if (depDir == null) {
+						throw LanguageError(f"{manifestPath}: no package '{depName}' comes with btrc");
+					}
+					uses.push(PackageDep(depName, depDir, manifestPath));
+				}
+			}
+		}
+	}
+	TOMLValue? depsVal = data["dependencies"];
+	if (depsVal != null) {
+		Map<string, TOMLValue>? depsTbl = TOML.asTable(depsVal);
+		if (depsTbl != null) {
+			for (i64 i = 0; i < depsTbl.length; i += 1) {
+				string depName = depsTbl.keyAt(i);
+				Map<string, TOMLValue>? spec = TOML.asTable(depsTbl.valueAt(i));
+				if (spec != null) {
+					TOMLValue? pathVal = spec["path"];
+					string? relPath = pathVal != null ? TOML.asString(pathVal) : null;
+					if (relPath != null) {
+						string resolved = normalizePath(Path.join(canonRoot, relPath));
+						uses.push(PackageDep(depName, resolved, manifestPath));
+					}
+				}
+			}
+		}
+	}
+	Vector<PlatformModuleRule> platformRules = [];
+	TOMLValue? platVal = data["platform"];
+	if (platVal != null) {
+		Map<string, TOMLValue>? platTbl = TOML.asTable(platVal);
+		if (platTbl != null) {
+			TOMLValue? modsVal = platTbl["modules"];
+			Vector<TOMLValue>? modsArr = modsVal != null ? TOML.asArray(modsVal) : null;
+			if (modsArr != null) {
+				for entryVal in modsArr {
+					Map<string, TOMLValue>? entry = TOML.asTable(entryVal);
+					if (entry == null) {
+						continue;
+					}
+					Set<string> osSet = Set<string>();
+					TOMLValue? osVal = entry["os"];
+					Vector<TOMLValue>? osArr = osVal != null ? TOML.asArray(osVal) : null;
+					if (osArr != null) {
+						for o in osArr {
+							string? osName = TOML.asString(o);
+							if (osName != null) {
+								osSet.add(osName);
+							}
+						}
+					}
+					TOMLValue? modVal = entry["module"];
+					string? modName = modVal != null ? TOML.asString(modVal) : null;
+					TOMLValue? fileVal = entry["file"];
+					string? fileName = fileVal != null ? TOML.asString(fileVal) : null;
+					Vector<string> files = [];
+					TOMLValue? filesVal = entry["modules"];
+					Vector<TOMLValue>? filesArr = filesVal != null ? TOML.asArray(filesVal) : null;
+					if (filesArr != null) {
+						for fv in filesArr {
+							string? fn = TOML.asString(fv);
+							if (fn != null) {
+								files.push(fn);
+							}
+						}
+					}
+					platformRules.push(PlatformModuleRule(modName, fileName, files, osSet));
+				}
+			}
+		}
+	}
+	return PackageInfo(canonRoot, pkgName, prelude, isNative, uses, platformRules);
+}
+
+void collectSourceFiles(string rootDir, string curDir, string suffix, Vector<string> out) {
+	Vector<DirEntry> entries = Directory.list(curDir);
+	entries.sortBy((DirEntry a, DirEntry b) => a.name < b.name ? -1 : (a.name == b.name ? 0 : 1));
+	for e in entries {
+		if (e.name == "build" || e.name.startsWith(".")) {
+			continue;
+		}
+		string full = Path.join(curDir, e.name);
+		if (e.isDirectory) {
+			// A nested folder with its own btrc.toml is another package.
+			if (!File.exists(Path.join(full, "btrc.toml"))) {
+				collectSourceFiles(rootDir, full, suffix, out);
+			}
+		} else if (e.isFile && e.name.endsWith(suffix)) {
+			out.push(full);
+		}
+	}
+}
+
+void populatePackageModules(PackageInfo pkg, string suffix, string activeOs) {
+	Map<string, string?> platformMapped = {}; // relPosixPath -> overrideModuleName (or "" to exclude)
+	for rule in pkg.platformRules {
+		bool active = rule.osSet.isEmpty || rule.osSet.has(activeOs);
+		string? rFile = rule.file;
+		string? rMod = rule.moduleName;
+		if (rFile != null) {
+			if (active && rMod != null) {
+				platformMapped[rFile] = rMod;
+			} else if (!platformMapped.has(rFile)) {
+				platformMapped[rFile] = "";
+			}
+		}
+		for mf in rule.files {
+			if (active) {
+				platformMapped[mf] = null; // keep default module name
+			} else if (!platformMapped.has(mf)) {
+				platformMapped[mf] = "";
+			}
+		}
+	}
+	Vector<string> files = [];
+	collectSourceFiles(pkg.root, pkg.root, suffix, files);
+	for filePath in files {
+		string rel = filePath.sliceFrom(pkg.root.length + 1);
+		string relPosix = rel.replace("\\", "/");
+		if (platformMapped.has(relPosix)) {
+			string? mapped = platformMapped[relPosix];
+			if (mapped != null) {
+				if (mapped.isEmpty) {
+					continue; // excluded on this OS
+				}
+				pkg.modules.push((filePath, mapped));
+				continue;
+			}
+		}
+		string withoutExt = relPosix.slice(0, relPosix.length - suffix.length);
+		string dotted = withoutExt.replace("/", ".");
+		string modName = f"{pkg.name}.{dotted}";
+		pkg.modules.push((filePath, modName));
+	}
+}
+
+/// Loads the package dependency graph and builds the complete module table for `rootPackageDir`.
+public ModuleTable loadModuleTable(Language lang, string specDir, string rootPackageDir, string targetName) {
+	Map<string, string> stdlib = discoverStdlibPackages(specDir);
+	string canonRoot = normalizePath(rootPackageDir);
+	string suffix = f".{lang.name}";
+	string activeOs = activeOsForTarget(lang, targetName);
+	ModuleTable table = ModuleTable(canonRoot);
+	Vector<string> queue = [canonRoot];
+	Set<string> visited = Set<string>();
+	visited.add(canonRoot);
+	i64 qi = 0;
+	while (qi < queue.length) {
+		string cur = queue[qi];
+		qi += 1;
+		PackageInfo pkg = loadPackageManifest(cur, stdlib);
+		populatePackageModules(pkg, suffix, activeOs);
+		table.packages[cur] = pkg;
+		Vector<string> depRoots = [];
+		for dep in pkg.uses {
+			depRoots.push(dep.folder);
+			if (!visited.has(dep.folder)) {
+				visited.add(dep.folder);
+				queue.push(dep.folder);
+			}
+		}
+		table.uses[cur] = depRoots;
+	}
+	// Dependencies before root package (matching `stages.py` `roots = [*uses][1:] + [package]`).
+	for (i64 i = 1; i < queue.length; i += 1) {
+		table.roots.push(queue[i]);
+	}
+	table.roots.push(canonRoot);
+	for root in table.roots {
+		PackageInfo? pkg = table.packages[root];
+		if (pkg == null) {
+			continue;
+		}
+		for pair in pkg.modules {
+			var (mpath, mname) = pair;
+			if (table.names.has(mname)) {
+				table.diagnostics.push(f"two modules are named '{mname}'");
+				continue;
+			}
+			table.modules[mpath] = mname;
+			table.names[mname] = mpath;
+			table.owner[mpath] = root;
+		}
+	}
+	for (i64 i = 0; i < table.names.length; i += 1) {
+		string mname = table.names.keyAt(i);
+		i64 dot = mname.lastIndexOf(".");
+		if (dot > 0) {
+			string outer = mname.slice(0, dot);
+			string last = mname.sliceFrom(dot + 1);
+			string? outerPath = table.names[outer];
+			if (outerPath != null) {
+				Vector<string>? curIn = table.inside[outerPath];
+				if (curIn == null) {
+					table.inside[outerPath] = [last];
+				} else {
+					curIn.push(last);
+				}
+			}
+		}
+	}
+	// Language @prelude types -> module path
+	for (i64 i = 0; i < lang.prelude.length; i += 1) {
+		string fullName = lang.prelude.valueAt(i);
+		i64 dot = fullName.lastIndexOf(".");
+		if (dot > 0) {
+			string modName = fullName.slice(0, dot);
+			string? mp = table.names[modName];
+			if (mp != null) {
+				table.languagePrelude[fullName] = mp;
+			}
+		}
+	}
+	// Top-level modules of @prelude packages are implicitly imported by dependents.
+	Map<string, Vector<string>> preludes = {};
+	for root in table.roots {
+		PackageInfo? pkg = table.packages[root];
+		Vector<string> plist = [];
+		if (pkg != null && pkg.prelude) {
+			for pair in pkg.modules {
+				var (mpath, _) = pair;
+				if (table.modules.has(mpath) && Path.parent(mpath) == root) {
+					plist.push(mpath);
+				}
+			}
+		}
+		preludes[root] = plist;
+	}
+	for root in table.roots {
+		Vector<string> imp = [];
+		Vector<string>? deps = table.uses[root];
+		if (deps != null) {
+			for dep in deps {
+				Vector<string>? pl = preludes[dep];
+				if (pl != null) {
+					for p in pl {
+						imp.push(p);
+					}
+				}
+			}
+		}
+		table.implicit[root] = imp;
+	}
+	return table;
+}

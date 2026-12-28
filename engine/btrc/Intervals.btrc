@@ -1,0 +1,921 @@
+//! Integer intervals, constant folding, expression keys, and refinement (`intervals.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Inequalities;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.TypeTable;
+
+public string flipCmp(string op) {
+	if (op == "lt") {
+		return "ge";
+	}
+	if (op == "ge") {
+		return "lt";
+	}
+	if (op == "le") {
+		return "gt";
+	}
+	if (op == "gt") {
+		return "le";
+	}
+	if (op == "eq") {
+		return "ne";
+	}
+	if (op == "ne") {
+		return "eq";
+	}
+	return "";
+}
+
+public string swapCmp(string op) {
+	if (op == "lt") {
+		return "gt";
+	}
+	if (op == "gt") {
+		return "lt";
+	}
+	if (op == "le") {
+		return "ge";
+	}
+	if (op == "ge") {
+		return "le";
+	}
+	if (op == "eq") {
+		return "eq";
+	}
+	if (op == "ne") {
+		return "ne";
+	}
+	return "";
+}
+
+public string localKey(Local loc) {
+	return f"L:{loc.uid}";
+}
+
+public string tupleKey(string kind, string base, string name) {
+	return f"T:{kind}\u{1}{base}\u{1}{name}";
+}
+
+public bool isTupleKey(string k) {
+	return k.startsWith("T:");
+}
+
+public (string, string, string) parseTupleKey(string k) {
+	string body = k.sliceFrom(2);
+	i64 s1 = body.indexOf("\u{1}");
+	if (s1 < 0) {
+		return ("", "", "");
+	}
+	string kind = body.slice(0, s1);
+	i64 s2 = body.lastIndexOf("\u{1}");
+	if (s2 <= s1) {
+		return (kind, body.sliceFrom(s1 + 1), "");
+	}
+	return (kind, body.slice(s1 + 1, s2), body.sliceFrom(s2 + 1));
+}
+
+public Core? convertedCore(Core core) {
+	Vector<CoreVal> vals = core.values || [];
+	if (core.feature.parameters.length == 2 && core.feature.parameters[0].takes == "TypeName" && core.feature.parameters[1].takes == "value" && vals.length >= 2) {
+		return asCore(vals[1]);
+	}
+	return null;
+}
+
+public Core unwrapExpr(Core coreArg) {
+	Core core = coreArg;
+	while (core.values != null && !(core.values || []).isEmpty && !core.feature.ownsResult) {
+		Annotation? imp = core.feature.annotation("coercion");
+		Vector<CoreVal> vals = core.values || [];
+		Core? inner = asCore(vals[0]);
+		Core? same = convertedCore(core);
+		if (same != null && same.typeName == core.typeName) {
+			core = same;
+		} else if (vals.length <= 1 && inner != null && (core.feature.cast || (imp != null && imp.words().has("lossless")))) {
+			core = inner;
+		} else {
+			break;
+		}
+	}
+	return core;
+}
+
+public BigI? constIntOf(TypeTable types, Core coreArg) {
+	Core core = unwrapExpr(coreArg);
+	Vector<CoreVal> vals = core.values || [];
+	if (vals.length != 1 || core.typeName == null) {
+		return null;
+	}
+	ResolvedType? rt = types.get(core.typeName);
+	if (rt == null || rt.mantissa != null) {
+		return null;
+	}
+	Parameter p = core.feature.parameters[0];
+	Word? w = asWord(vals[0]);
+	if ((p.takes == "Number" || p.takes == "Character") && w != null && isDecimalDigits(w.text)) {
+		NumBound nb = parseNumberLiteral(w.text, p.has("negative"));
+		return BigI.fromBound(nb);
+	}
+	Local? loc = asLocal(vals[0]);
+	if (loc != null) {
+		loc.asked = true;
+		i64? ci = loc.constInt;
+		if (ci != null) {
+			return BigI.fromInt(ci);
+		}
+	}
+	return null;
+}
+
+public (string, Vector<CoreVal>) stepOf(Core node) {
+	CallParts? parts = callParts(node);
+	Vector<CoreVal> vals = node.values || [];
+	if (parts != null) {
+		for v in vals {
+			Word? w = asWord(v);
+			if (w != null && w.expansion.feature != null) {
+				Feature? sf = w.expansion.feature;
+				if (sf != null) {
+					return (sf.bounds, parts.args);
+				}
+			}
+		}
+	}
+	return (node.feature.bounds, vals);
+}
+
+public Core literalCore(Checker checker, Core value, BigI num) {
+	bool isNeg = num.neg;
+	Feature? found = null;
+	for each in checker.language.features {
+		if (each.generics.has(each.result) && each.parameters.length == 1) {
+			Parameter p = each.parameters[0];
+			if (p.takes == "Number" && p.has("negative") == isNeg) {
+				found = each;
+				break;
+			}
+		}
+	}
+	Feature feat = found != null ? found : value.feature;
+	Core made = checker.newCore(feat, [CoreVal.WordVal(Word(num.absVal().decimalStr(), value.word.token, value.word.expansion))], value.word);
+	string tn = value.typeName || "";
+	made.typeName = tn;
+	made.types[feat.result] = tn;
+	return made;
+}
+
+public (BigI, BigI)? typeIv(TypeTable types, string? tyName) {
+	if (tyName == null || tyName.isEmpty) {
+		return null;
+	}
+	ResolvedType? ty = types.get(tyName);
+	if (ty == null || ty.lowest == null || ty.highest == null || ty.mantissa != null) {
+		return null;
+	}
+	NumBound? lo = ty.lowest;
+	NumBound? hi = ty.highest;
+	if (lo == null || hi == null) {
+		return null;
+	}
+	return (BigI.fromBound(lo), BigI.fromBound(hi));
+}
+
+BigI? evalStepOp(string role, BigI a, BigI b) {
+	if (role == "plus") {
+		return bigAdd(a, b);
+	}
+	if (role == "minus") {
+		return bigSub(a, b);
+	}
+	if (role == "times") {
+		return bigMul(a, b);
+	}
+	if (role == "dividedBy") {
+		if (b.isZero() || b.hi != 0) {
+			return null;
+		}
+		var (q, _) = bigDivModUnsigned(a.hi, a.lo, b.lo);
+		return a.neg != b.neg ? q.negated() : q;
+	}
+	if (role == "remainder") {
+		if (b.isZero() || b.hi != 0) {
+			return null;
+		}
+		var (_, rem) = bigDivModUnsigned(a.hi, a.lo, b.lo);
+		return BigI(a.neg && rem != 0, 0, rem);
+	}
+	if (role == "leftShift") {
+		if (a.neg || b.neg || b.hi != 0 || b.lo >= 63 || a.hi != 0) {
+			return null;
+		}
+		return BigI.fromUnsigned(a.lo << b.lo);
+	}
+	if (role == "rightShift") {
+		if (a.neg || b.neg || b.hi != 0 || b.lo >= 63 || a.hi != 0) {
+			return null;
+		}
+		return BigI.fromUnsigned(a.lo >> b.lo);
+	}
+	return null;
+}
+
+public BigI? exactInt(TypeTable types, Core nodeArg) {
+	BigI? found = constIntOf(types, nodeArg);
+	if (found != null) {
+		return found;
+	}
+	var within = typeIv(types, nodeArg.typeName);
+	if (within == null) {
+		return null;
+	}
+	var (wLo, wHi) = within;
+	Core node = unwrapExpr(nodeArg);
+	var (role, given) = stepOf(node);
+	if (given.length != 2) {
+		return null;
+	}
+	Core? c0 = asCore(given[0]);
+	Core? c1 = asCore(given[1]);
+	if (c0 == null || c1 == null) {
+		return null;
+	}
+	BigI? v0 = exactInt(types, c0);
+	BigI? v1 = exactInt(types, c1);
+	if (v0 == null || v1 == null) {
+		return null;
+	}
+	BigI? res = evalStepOp(role, v0, v1);
+	if (res != null && res.ge(wLo) && res.le(wHi)) {
+		return res;
+	}
+	return null;
+}
+
+public (i64?, i64?) guardsOf(Feature feat) {
+	i64? tIdx = null;
+	i64? fIdx = null;
+	for (i64 i = 0; i < feat.parameters.length; i += 1) {
+		bool? g = feat.parameters[i].guard;
+		if (g == true && tIdx == null) {
+			tIdx = i;
+		} else if (g == false && fIdx == null) {
+			fIdx = i;
+		}
+	}
+	return (tIdx, fIdx);
+}
+
+public Map<string, bool> fixedFieldsOfType(TypeTable types, ResolvedType type) {
+	var (head, _) = splitType(type.name);
+	if (!types.starting.isEmpty && head == types.starting) {
+		return {};
+	}
+	TypeShape? sh = type.shape;
+	return sh != null ? sh.fixed : {};
+}
+
+public bool steadyType(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	if (rt == null) {
+		return true;
+	}
+	if (rt.categories.has(PLACE_CAT)) {
+		return false;
+	}
+	if (rt.isUser && !rt.heap) {
+		TypeShape? sh = rt.shape;
+		if (sh == null || !sh.immutable) {
+			return false;
+		}
+		for lf in sh.layoutFields {
+			var (_, ft) = lf;
+			if (!steadyType(types, rt.of(ft))) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (rt.heap || rt.isNative) {
+		return true;
+	}
+	if (rt.isAbstract) {
+		return false;
+	}
+	for (i64 i = 0; i < rt.arguments.length; i += 1) {
+		if (!steadyType(types, rt.arguments.valueAt(i))) {
+			return false;
+		}
+	}
+	for (i64 i = 0; i < rt.packArguments.length; i += 1) {
+		for each in rt.packArguments.valueAt(i) {
+			if (!steadyType(types, each)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+public string? getterKey(TypeTable types, FnSig fn, string base, string name) {
+	ResolvedType? found = ownerOfFn(types, fn);
+	if (found != null && found.fields.has(name)) {
+		string k = fixedFieldsOfType(types, found).has(name) ? "fixed" : "stored";
+		return tupleKey(k, base, name);
+	}
+	if (found != null) {
+		var (head, _) = splitType(found.name);
+		if (head != types.starting) {
+			Vector<FnSig>? fns = found.functions[name];
+			if (fns != null) {
+				for each in fns {
+					if (each.accessor == "get" && each.gives) {
+						return tupleKey("fixed", base, name);
+					}
+				}
+			}
+		}
+	}
+	TypeShape? fsh = found != null ? found.shape : null;
+	bool isNative = fsh != null && fsh.isNative;
+	if (isNative && found != null && !fn.isVirtual) {
+		for (i64 i = 0; i < found.functions.length; i += 1) {
+			for one in found.functions.valueAt(i) {
+				for pr in one.proven {
+					var (_, prBound, _) = pr;
+					if (prBound == name) {
+						return tupleKey("prop", base, name);
+					}
+				}
+			}
+		}
+	}
+	if (isNative && fn.resultRange != null) {
+		return null;
+	}
+	return tupleKey("computed", base, name);
+}
+
+public (i64, i64?)? constRangeOf(ResolvedType type, string name) {
+	TypeShape? sh = type.shape;
+	if (sh == null) {
+		return null;
+	}
+	return sh.consts[name];
+}
+
+public string? exprKey(TypeTable types, CoreVal node) {
+	Local? loc = asLocal(node);
+	if (loc != null) {
+		if (loc.byRef) {
+			return tupleKey("stored", localKey(loc), "");
+		}
+		return (loc.module == null && !loc.boxed && !loc.weak) ? localKey(loc) : null;
+	}
+	Core? c = asCore(node);
+	if (c == null || c.values == null) {
+		return null;
+	}
+	Core cur = unwrapExpr(c);
+	Local? vloc = variableOf(cur);
+	if (vloc != null) {
+		return exprKey(types, CoreVal.LocalVal(vloc));
+	}
+	for nf in types.language.narrowed {
+		if (nf.name == cur.feature.name) {
+			Vector<CoreVal> cv = cur.values || [];
+			return !cv.isEmpty ? exprKey(types, cv[0]) : null;
+		}
+	}
+	Vector<CoreVal> cvals = cur.values || [];
+	if (cvals.length == 1 && !cur.feature.parameters.isEmpty && cur.feature.parameters[0].takes == "Number") {
+		Word? w = asWord(cvals[0]);
+		if (w != null && !isDecimalDigits(w.text)) {
+			return f"S:{w.text}";
+		}
+	}
+	CallParts? parts = callParts(cur);
+	if (parts != null) {
+		if (parts.fn.accessor == "get" && parts.args.isEmpty && parts.receiver != null) {
+			string? base = exprKey(types, parts.receiver || CoreVal.NoneVal);
+			if (base != null) {
+				i64 dot = parts.fn.name.lastIndexOf(".");
+				string sn = dot >= 0 ? parts.fn.name.sliceFrom(dot + 1) : parts.fn.name;
+				return getterKey(types, parts.fn, base, sn);
+			}
+		}
+		return null;
+	}
+	var (found, fname) = fieldPair(cur);
+	if (found == null || isWeakExpr(types, cur)) {
+		return null;
+	}
+	string? base = exprKey(types, CoreVal.Node(found));
+	if (base == null || found.typeName == null || cur.typeName == null) {
+		return null;
+	}
+	ResolvedType? ftype = types.get(found.typeName);
+	ResolvedType? kind = types.get(cur.typeName);
+	if (ftype == null || kind == null) {
+		return null;
+	}
+	Map<string, bool> ff = fixedFieldsOfType(types, ftype);
+	bool? whole = ff[fname];
+	bool fixed = whole != null && (kind.heap || ((whole == true || kind.isUser) && steadyType(types, kind.name)));
+	return tupleKey(fixed ? "fixed" : "stored", base, fname);
+}
+
+public bool isRootedIn(string key, Set<string> bases) {
+	string cur = key;
+	while (true) {
+		if (bases.has(cur)) {
+			return true;
+		}
+		if (!isTupleKey(cur)) {
+			return false;
+		}
+		var (_, b, _) = parseTupleKey(cur);
+		cur = b;
+	}
+}
+
+public bool isAmongFields(string key, Set<string>? names) {
+	string cur = key;
+	while (isTupleKey(cur)) {
+		var (kind, base, name) = parseTupleKey(cur);
+		if (names == null && kind != "fixed") {
+			return true;
+		}
+		if (kind == "computed") {
+			return true;
+		}
+		if (kind == "stored" && names != null && names.has(name)) {
+			return true;
+		}
+		cur = base;
+	}
+	return false;
+}
+
+public string? placeKey(TypeTable types, CoreVal value) {
+	string? key = exprKey(types, value);
+	if (key != null && isTupleKey(key)) {
+		var (kind, base, name) = parseTupleKey(key);
+		if (kind == "fixed") {
+			Core? vc = asCore(value);
+			if (vc != null) {
+				var (found, fname) = fieldPair(unwrapExpr(vc));
+				if (found != null && found.typeName != null) {
+					ResolvedType? ftype = types.get(found.typeName);
+					TypeShape? sh = ftype != null ? ftype.shape : null;
+					if (sh != null && sh.asked.contains(fname)) {
+						return tupleKey("stored", base, name);
+					}
+				}
+			}
+		}
+	}
+	return key;
+}
+
+Local? placeRootLocal(TypeTable types, CoreVal node) {
+	Local? loc = asLocal(node);
+	if (loc != null) {
+		return loc;
+	}
+	Core? c = asCore(node);
+	if (c == null || c.values == null) {
+		return null;
+	}
+	Core cur = unwrapExpr(c);
+	Local? vloc = variableOf(cur);
+	if (vloc != null) {
+		return vloc;
+	}
+	Vector<CoreVal> cv = cur.values || [];
+	for nf in types.language.narrowed {
+		if (nf.name == cur.feature.name) {
+			return !cv.isEmpty ? placeRootLocal(types, cv[0]) : null;
+		}
+	}
+	CallParts? parts = callParts(cur);
+	if (parts != null && parts.fn.accessor == "get" && parts.args.isEmpty && parts.receiver != null) {
+		return placeRootLocal(types, parts.receiver || CoreVal.NoneVal);
+	}
+	var (found, _) = fieldPair(cur);
+	return found != null ? placeRootLocal(types, CoreVal.Node(found)) : null;
+}
+
+public bool lastsInPlace(TypeTable types, CoreVal value, Set<Local> assigned, Set<string>? names = null) {
+	string? key = placeKey(types, value);
+	if (key == null) {
+		return false;
+	}
+	string root = key;
+	while (isTupleKey(root)) {
+		var (_, b, _) = parseTupleKey(root);
+		root = b;
+	}
+	if (!root.startsWith("L:")) {
+		return false;
+	}
+	Local? rootLoc = placeRootLocal(types, value);
+	if (rootLoc == null || rootLoc.byRef) {
+		return false;
+	}
+	for loc in assigned.toVector() {
+		if (localKey(loc) == root) {
+			return false;
+		}
+	}
+	if (isAmongFields(key, names)) {
+		return false;
+	}
+	for n in everyNodesVal(value) {
+		if (calledFn(n) != null) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public void forgetEnv(IntEnv env, Set<string>? names) {
+	if (names == null || !names.isEmpty) {
+		env.drop((string k) => isAmongFields(k, names));
+	}
+}
+
+public Set<Local> assignedNode(Core node) {
+	Set<Local> out = Set<Local>();
+	Vector<CoreVal> vals = node.values || [];
+	for pair in node.feature.assigns {
+		var (place, _) = pair;
+		if (place < vals.length) {
+			Local? l = asLocal(vals[place]);
+			if (l != null) {
+				out.add(l);
+			} else {
+				Core? c = asCore(vals[place]);
+				if (c != null) {
+					Local? vl = variableOf(c, true);
+					if (vl != null) {
+						out.add(vl);
+					}
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public Set<Local> movedLocals(TypeTable types, Core node) {
+	Set<Local> out = assignedNode(node);
+	for l in mutatedLocals(types, [node]) {
+		out.add(l);
+	}
+	for each in handedExclusive(node) {
+		Local? l = variableOf(itselfExpr(types.language, each));
+		if (l != null) {
+			out.add(l);
+		}
+	}
+	return out;
+}
+
+public Set<Local> assignedLocals(CoreVal code, TypeTable? types = null) {
+	Set<Local> out = Set<Local>();
+	for each in everyNodesVal(code) {
+		Set<Local> sub = types != null ? movedLocals(types, each) : assignedNode(each);
+		for l in sub.toVector() {
+			out.add(l);
+		}
+	}
+	return out;
+}
+
+public Set<string> localKeySet(Set<Local> locs) {
+	Set<string> out = Set<string>();
+	for l in locs.toVector() {
+		out.add(localKey(l));
+	}
+	return out;
+}
+
+public IntSum limitedSum(Core node, IntEnv env, BigI low, BigI high, Vector<IntSum?> limits) {
+	bool anyVar = false;
+	for lim in limits {
+		if (lim != null && !lim.terms.isEmpty) {
+			anyVar = true;
+			break;
+		}
+	}
+	if (!anyVar) {
+		return sumNumber(low, high);
+	}
+	string key = tupleKey("fixed", f"C:{node.id}", "");
+	env.drop((string k) => k == key);
+	env.iv[key] = (low, high);
+	IntSum made = sumOnly(key);
+	for lim in limits {
+		if (lim != null) {
+			env.learn(sumPlus(made, lim, BigI.fromInt(-1)));
+		}
+	}
+	return made;
+}
+
+public IntEnv settledEnv(TypeTable types, IntEnv env, CoreVal code) {
+	Vector<Core> moving = [];
+	for n in everyNodesVal(code) {
+		if (runsOtherCode(types, n)) {
+			moving.push(n);
+		} else {
+			Set<string>? af = assignedFields(types, n);
+			if (af == null || !af.isEmpty) {
+				moving.push(n);
+			}
+		}
+	}
+	if (moving.isEmpty) {
+		return env;
+	}
+	if (moving.length == 1) {
+		string? own = exprKey(types, CoreVal.Node(moving[0]));
+		if (own != null) {
+			bool allOk = true;
+			for n in everyNodesVal(code) {
+				string? k = exprKey(types, CoreVal.Node(n));
+				if (k != null && isTupleKey(k)) {
+					Set<string> bs = Set<string>();
+					bs.add(k);
+					if (!isRootedIn(own, bs)) {
+						allOk = false;
+						break;
+					}
+				}
+			}
+			if (allOk) {
+				return env;
+			}
+		}
+	}
+	IntEnv out = env.copy();
+	out.settled = false;
+	return out;
+}
+
+public IntSum? formSum(TypeTable types, Core node, IntEnv env) {
+	if (node.values == null) {
+		return null;
+	}
+	BigI? c = constIntOf(types, node);
+	if (c != null) {
+		return sumNumber(c);
+	}
+	Core cur = unwrapExpr(node);
+	var tivOpt = typeIv(types, cur.typeName);
+	if (tivOpt == null) {
+		return null;
+	}
+	var (tlo, thi) = tivOpt;
+	Vector<CoreVal> cvals = cur.values || [];
+	i64? condSlot = cur.feature.condition;
+	if (condSlot != null && condSlot < cur.feature.order.length) {
+		Core? cond = asCore(cvals[cur.feature.order[condSlot]]);
+		var (ti, fi) = guardsOf(cur.feature);
+		if (cond != null && ti != null && fi != null && ti < cvals.length && fi < cvals.length) {
+			Core? tc = asCore(cvals[ti]);
+			Core? fc = asCore(cvals[fi]);
+			if (tc != null && fc != null) {
+				var s1 = evalIv(types, tc, refineEnv(types, env, cond, true));
+				var s2 = evalIv(types, fc, refineEnv(types, env, cond, false));
+				if (s1 != null && s2 != null) {
+					var (s10, s11) = s1;
+					var (s20, s21) = s2;
+					return sumNumber(bigMin(s10, s20), bigMax(s11, s21));
+				}
+			}
+		}
+		return sumNumber(tlo, thi);
+	}
+	var (obj, fname) = fieldPair(cur);
+	CallParts? parts = callParts(cur);
+	(i64, i64?)? rr = null;
+	if (parts != null) {
+		rr = parts.fn.resultRange;
+	} else if (obj != null && obj.typeName != null) {
+		ResolvedType? holder = types.get(obj.typeName);
+		if (holder != null && fixedFieldsOfType(types, holder).has(fname)) {
+			rr = constRangeOf(holder, fname);
+		}
+	}
+	if (rr != null) {
+		var (rr0, rr1) = rr;
+		BigI rlo = BigI.fromInt(rr0);
+		BigI rhi = rr1 != null ? BigI.fromInt(rr1 || 0) : thi;
+		tlo = bigMax(tlo, rlo);
+		thi = bigMin(thi, rhi);
+	}
+	string? k = exprKey(types, CoreVal.Node(cur));
+	if (k != null && (env.settled || !isAmongFields(k, null))) {
+		env.types[k] = k.startsWith("S:") ? (BigI.one(), thi) : (tlo, thi);
+		return sumOnly(k);
+	}
+	var (role, given) = stepOf(cur);
+	Core? inner = convertedCore(cur);
+	IntSum? made = null;
+	if (inner != null) {
+		made = formSum(types, inner, env) || sumNumber(tlo, thi);
+	} else if (given.length == 2 && (role == "plus" || role == "minus" || role == "times" || role == "dividedBy" || role == "remainder" || role == "bitAnd" || role == "rightShift")) {
+		Core? g0 = asCore(given[0]);
+		Core? g1 = asCore(given[1]);
+		IntSum? a = g0 != null ? formSum(types, g0, env) : null;
+		IntSum? b = g1 != null ? formSum(types, g1, env) : null;
+		if (a == null || b == null) {
+			return sumNumber(tlo, thi);
+		}
+		var (la0, la1) = env.endsOf(a);
+		var (lb0, lb1) = env.endsOf(b);
+		if (role == "plus" || role == "minus") {
+			made = sumPlus(a, b, role == "plus" ? BigI.one() : BigI.fromInt(-1));
+		} else if (role == "times") {
+			if (a.low.eq(a.high) && b.low.eq(b.high)) {
+				made = sumTimes(a, b);
+			} else {
+				BigI p1 = bigMul(la0, lb0);
+				BigI p2 = bigMul(la0, lb1);
+				BigI p3 = bigMul(la1, lb0);
+				BigI p4 = bigMul(la1, lb1);
+				made = sumNumber(bigMin(bigMin(p1, p2), bigMin(p3, p4)), bigMax(bigMax(p1, p2), bigMax(p3, p4)));
+			}
+		} else if (role == "rightShift") {
+			i64 bitLen = bigBitLength(bigSub(thi, tlo));
+			i64 cnt = (lb0.ge(BigI.zero()) && lb0.eq(lb1) && lb0.lt(BigI.fromInt(bitLen))) ? lb0.toIntClamped() : 0;
+			BigI rlo = cnt > 0 ? bigRShift(la0, cnt) : bigMin(la0, BigI.zero());
+			BigI rhi = cnt > 0 ? bigRShift(la1, cnt) : bigMax(la1, BigI.zero());
+			made = limitedSum(cur, env, rlo, rhi, [la0.ge(BigI.zero()) ? a : null]);
+		} else if (role == "dividedBy") {
+			if (lb0.ge(BigI.zero()) && lb0.hi == 0) {
+				u64 by = lb0.lo > 1 ? lb0.lo : 1;
+				BigI negMin = bigMin(la0, BigI.zero()).negated();
+				var (qLo, _) = bigDivModUnsigned(negMin.hi, negMin.lo, by);
+				BigI posMax = bigMax(la1, BigI.zero());
+				var (qHi, _) = bigDivModUnsigned(posMax.hi, posMax.lo, by);
+				made = limitedSum(cur, env, qLo.negated(), qHi, [la0.ge(BigI.zero()) ? a : null]);
+			} else {
+				made = sumNumber(tlo, thi);
+			}
+		} else if (role == "remainder") {
+			BigI m1 = bigSub(lb0.absVal(), BigI.one());
+			BigI m2 = bigSub(lb1.absVal(), BigI.one());
+			BigI most = bigMax(BigI.zero(), bigMax(m1, m2));
+			BigI rlo = bigMax(bigMin(la0, BigI.zero()), most.negated());
+			BigI rhi = bigMin(bigMax(la1, BigI.zero()), most);
+			made = limitedSum(cur, env, rlo, rhi, [la0.ge(BigI.zero()) ? a : null, lb0.ge(BigI.zero()) ? sumPlus(b, sumNumber(BigI.one()), BigI.fromInt(-1)) : null]);
+		} else {
+			Vector<IntSum?> sides = [];
+			BigI minHi = thi;
+			bool anySide = false;
+			if (la0.ge(BigI.zero())) {
+				sides.push(a);
+				minHi = la1;
+				anySide = true;
+			}
+			if (lb0.ge(BigI.zero())) {
+				sides.push(b);
+				minHi = anySide ? bigMin(minHi, lb1) : lb1;
+				anySide = true;
+			}
+			made = anySide ? limitedSum(cur, env, BigI.zero(), minHi, sides) : sumNumber(tlo, thi);
+		}
+	} else {
+		return sumNumber(tlo, thi);
+	}
+	if (made == null) {
+		return sumNumber(tlo, thi);
+	}
+	var (mlo, mhi) = env.endsOf(made);
+	return (tlo.le(mlo) && mhi.le(thi)) ? made : sumNumber(tlo, thi);
+}
+
+public (BigI, BigI)? evalIv(TypeTable types, Core node, IntEnv env) {
+	IntSum? made = formSum(types, node, settledEnv(types, env, CoreVal.Node(node)));
+	return made != null ? env.endsOf(made) : null;
+}
+
+public bool notEqIv(TypeTable types, Core node, i64 target, IntEnv env) {
+	IntSum? made = formSum(types, node, env);
+	return made != null && env.nonzero(sumPlus(made, sumInt(target), BigI.fromInt(-1)));
+}
+
+public (BigI, BigI, BigI, BigI) againstIv(TypeTable types, Core index, IntSum length, IntEnv env) {
+	IntSum at = formSum(types, index, env) || sumNumber(BigI.unknownLo(), BigI.unknownHi());
+	var (a0, a1) = env.endsOf(at);
+	var (b0, b1) = env.endsOf(sumPlus(at, length, BigI.fromInt(-1)));
+	return (a0, a1, b0, b1);
+}
+
+public (string, IntSum)? comparedIv(TypeTable types, Core node, string op, IntEnv env) {
+	Vector<CoreVal> vals = node.values || [];
+	if (vals.length < 2) {
+		return null;
+	}
+	IntEnv senv = settledEnv(types, env, CoreVal.List(vals));
+	Core? c0 = asCore(vals[0]);
+	Core? c1 = asCore(vals[1]);
+	IntSum? a = c0 != null ? formSum(types, c0, senv) : null;
+	IntSum? b = c1 != null ? formSum(types, c1, senv) : null;
+	if (a == null || b == null) {
+		return null;
+	}
+	if (op == "gt" || op == "ge") {
+		return (swapCmp(op), sumPlus(b, a, BigI.fromInt(-1)));
+	}
+	return (op, sumPlus(a, b, BigI.fromInt(-1)));
+}
+
+public IntEnv refineEnv(TypeTable types, IntEnv env, Core cond, bool truth) {
+	IntEnv out = refinedEnv(types, env, cond, truth);
+	if (endsObjects(types, CoreVal.Node(cond))) {
+		forgetEnv(out, null);
+	}
+	return out;
+}
+
+IntEnv refinedEnv(TypeTable types, IntEnv env, Core cond, bool truth) {
+	if (cond.values == null) {
+		return env.copy();
+	}
+	Vector<CoreVal> vals = cond.values || [];
+	if (cond.feature.logic == "negation" && !vals.isEmpty) {
+		Core? inner = asCore(vals[0]);
+		return inner != null ? refineEnv(types, env, inner, !truth) : env.copy();
+	}
+	if (!cond.feature.logic.isEmpty && vals.isEmpty) {
+		IntEnv out = env.copy();
+		if (!alwaysTruth(cond, truth)) {
+			out.impossible = true;
+		}
+		return out;
+	}
+	if (!cond.feature.logic.isEmpty && vals.length >= 2) {
+		Core? first = asCore(vals[0]);
+		Core? second = asCore(vals[1]);
+		if (first == null || second == null) {
+			return env.copy();
+		}
+		bool last = cond.feature.logic == "conjunction";
+		IntEnv out = refineEnv(types, env, first, last);
+		Set<string> a2 = localKeySet(assignedLocals(CoreVal.Node(second), types));
+		out.drop((string k) => isRootedIn(k, a2));
+		forgetEnv(out, changesOf(types, CoreVal.Node(second)));
+		out = refineEnv(types, out, second, truth);
+		return truth == last ? out : joinEnvs([refineEnv(types, env, first, truth), out]);
+	}
+	IntEnv out = env.copy();
+	string op = cond.feature.bounds;
+	string flipped = flipCmp(op);
+	if (flipped.isEmpty) {
+		return out;
+	}
+	var made = comparedIv(types, cond, truth ? op : flipped, out);
+	if (made == null) {
+		return out;
+	}
+	var (cmpOp, sum) = made;
+	var (low, high) = out.endsOf(sum);
+	IntSum other = sumPlus(sumNumber(BigI.zero()), sum, BigI.fromInt(-1));
+	if (cmpOp == "ne") {
+		if (low.isZero() && high.isZero()) {
+			out.impossible = true;
+		}
+		if (out.highest(sum).isZero()) {
+			out.learn(sumPlus(sum, sumNumber(BigI.one()), BigI.one()));
+		}
+		if (out.highest(other).isZero()) {
+			out.learn(sumPlus(other, sumNumber(BigI.one()), BigI.one()));
+		}
+		if (!sum.terms.isEmpty && sum.low.eq(sum.high)) {
+			out.unequal.push(sum);
+		}
+		return out;
+	}
+	BigI checkLo = cmpOp == "lt" ? bigAdd(low, BigI.one()) : low;
+	if (checkLo.gt(BigI.zero()) || (cmpOp == "eq" && out.nonzero(sum))) {
+		out.impossible = true;
+	}
+	out.learn(sumPlus(sum, sumNumber(cmpOp == "lt" ? BigI.one() : BigI.zero()), BigI.one()));
+	if (cmpOp == "eq") {
+		out.learn(other);
+	}
+	return out;
+}

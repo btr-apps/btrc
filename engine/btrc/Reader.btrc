@@ -1,0 +1,549 @@
+//! `.btrd` spec file reader and pattern/type helpers, mirroring `engine/python/btrc/reader.py`.
+
+import Library.Core.Bytes.ASCII;
+import Library.System.File;
+import Btrcc.BtrdModel;
+import Btrcc.Lexer;
+
+Vector<string> btrdSymbols() {
+	string raw = "!#$%&()*+,-./:;<=>?@[]^`{|}~";
+	Vector<string> syms = [];
+	for (i64 i = 0; i < raw.length; i += 1) {
+		syms.push(string.fromByte(raw.byteAt(i)));
+	}
+	return syms;
+}
+
+class BtrdReader {
+	private const string source;
+	private const string file;
+	private const Tokens tokens;
+	private i64 position = 0;
+	private i64 curLine = 1;
+	private i64 curAt = 0;
+
+	BtrdReader(string source, string file) {
+		self.source = source;
+		self.file = file;
+		try {
+			self.tokens = lexSource(source, btrdSymbols());
+		} catch (LexError err) {
+			var (line, _) = tokenLocation(source, err.offset);
+			throw LanguageError(f"{file}:{line}: {err.message()}");
+		}
+	}
+
+	private string where() {
+		i64 offset = self.tokens.starts[self.position];
+		if (offset >= self.curAt) {
+			for (i64 i = self.curAt; i < offset; i += 1) {
+				if (self.source.byteAt(i) == '\n') {
+					self.curLine += 1;
+				}
+			}
+			self.curAt = offset;
+		} else {
+			i64 lines = 1;
+			for (i64 i = 0; i < offset; i += 1) {
+				if (self.source.byteAt(i) == '\n') {
+					lines += 1;
+				}
+			}
+			self.curLine = lines;
+			self.curAt = offset;
+		}
+		return f"{self.file}:{self.curLine}";
+	}
+
+	private LanguageError fail(string expected) {
+		return LanguageError(f"{self.where()}: expected {expected}, found {self.tokens.quoted(self.position)}");
+	}
+
+	private bool skip(string sym) {
+		if (self.tokens.kinds[self.position] == TOK_SYMBOL && self.tokens.words[self.position] == sym) {
+			self.position += 1;
+			return true;
+		}
+		return false;
+	}
+
+	private void expect(string sym) {
+		if (!self.skip(sym)) {
+			throw self.fail(f"'{sym}'");
+		}
+	}
+
+	private string take(i32 kind, string expected) {
+		if (self.tokens.kinds[self.position] != kind) {
+			throw self.fail(expected);
+		}
+		string word = self.tokens.words[self.position];
+		self.position += 1;
+		return word;
+	}
+
+	Vector<BtrdItem> declarations() {
+		Vector<BtrdItem> found = [];
+		while (self.tokens.kinds[self.position] != TOK_END) {
+			string where = self.where();
+			Vector<Annotation> anns = self.annotations();
+			var (first, of) = self.readKind("a declaration");
+			string name = self.take(TOK_NAME, "a name");
+			while (self.skip(".")) {
+				name = f"{name}.{self.take(TOK_NAME, "a name")}";
+			}
+			var (generics, variadic) = self.readGenerics();
+			bool ended = self.skip(";");
+			if (ended && (of != null || (generics.length > 0 && first != "type" && first != "helper") || (variadic != null && first != "type"))) {
+				throw LanguageError(f"{where}: only a type or helper takes type parameters, after its name");
+			}
+			if (!ended && name.contains(".")) {
+				throw self.fail("';'");
+			}
+			if (ended) {
+				found.push(BtrdItem.Decl(Declaration(first, name, anns, where, generics, variadic)));
+			} else {
+				found.push(BtrdItem.Feat(self.readFeature(first, of, name, generics, anns, where, variadic)));
+			}
+		}
+		return found;
+	}
+
+	private (Map<string, string?>, string?) readGenerics() {
+		Map<string, string?> found = {};
+		string? variadic = null;
+		if (self.skip("<")) {
+			while (found.isEmpty || self.skip(",")) {
+				if (variadic != null) {
+					throw LanguageError(f"{self.where()}: a variadic type parameter must be last");
+				}
+				string generic = self.take(TOK_NAME, "a type parameter");
+				string? cat = self.skip(":") ? self.take(TOK_NAME, "a category") : null;
+				found[generic] = cat;
+				if (self.skip(".")) {
+					self.expect(".");
+					self.expect(".");
+					variadic = generic;
+				}
+			}
+			self.expect(">");
+		}
+		return (found, variadic);
+	}
+
+	private (string, string?) readKind(string expected) {
+		string name = self.take(TOK_NAME, expected);
+		if (!self.skip("<")) {
+			return (name, null);
+		}
+		Vector<string> inside = [];
+		while (inside.isEmpty || self.skip(",")) {
+			var (head, of) = self.readKind("a type");
+			if (of == null && self.skip(".")) {
+				self.expect(".");
+				self.expect(".");
+			}
+			inside.push(of != null ? f"{head}<{of}>" : head);
+		}
+		self.expect(">");
+		return (name, string.join(inside, ","));
+	}
+
+	private Vector<Annotation> annotations() {
+		Vector<Annotation> found = [];
+		while (self.skip("@")) {
+			string w = self.where();
+			string name = self.take(TOK_NAME, "an annotation's name");
+			Annotation ann = Annotation(name, w);
+			found.push(ann);
+			if (!self.skip("(")) {
+				continue;
+			}
+			while (!self.skip(")")) {
+				AnnValue val = self.readValue();
+				bool wasNamed = false;
+				switch (val) {
+					case AnnValue.Bare(k):
+						if (self.skip("=")) {
+							ann.named[k] = self.readValue();
+							wasNamed = true;
+						}
+					default:
+						break;
+				}
+				if (!wasNamed) {
+					ann.values.push(val);
+				}
+				if (!self.skip(",")) {
+					self.expect(")");
+					break;
+				}
+			}
+		}
+		return found;
+	}
+
+	private AnnValue readValue() {
+		if (self.skip("-")) {
+			return AnnValue.Number(parseNumberLiteral(self.take(TOK_NUMBER, "a number"), true));
+		}
+		i32 kind = self.tokens.kinds[self.position];
+		if (kind != TOK_STRING && kind != TOK_NUMBER && kind != TOK_NAME) {
+			throw self.fail("a string, a number or a name");
+		}
+		string text = self.take(kind, "");
+		while (kind == TOK_NAME && self.skip(".")) {
+			text = f"{text}.{self.take(TOK_NAME, "a name")}";
+		}
+		if (kind == TOK_STRING) {
+			return AnnValue.Text(unescapeText(text));
+		}
+		if (kind == TOK_NUMBER) {
+			return AnnValue.Number(parseNumberLiteral(text));
+		}
+		return AnnValue.Bare(text);
+	}
+
+	private Feature readFeature(string result, string? of, string name, Map<string, string?> generics, Vector<Annotation> anns, string where, string? variadic) {
+		Vector<Parameter> params = [];
+		string? body = null;
+		self.expect("(");
+		while (!self.skip(")")) {
+			Vector<Annotation> own = self.annotations();
+			var (kind, inside) = self.readKind("a parameter's kind");
+			string pName = self.take(TOK_NAME, "a parameter's name");
+			params.push(Parameter(pName, kind, inside, own));
+			if (!self.skip(",")) {
+				self.expect(")");
+				break;
+			}
+		}
+		if (!self.skip(";")) {
+			self.expect("{");
+			i64 start = self.tokens.starts[self.position];
+			i64 depth = 1;
+			while (depth > 0) {
+				if (self.tokens.kinds[self.position] == TOK_END) {
+					throw self.fail("'}'");
+				}
+				if (self.skip("{")) {
+					depth += 1;
+				} else if (self.skip("}")) {
+					depth -= 1;
+				} else {
+					self.position += 1;
+				}
+			}
+			body = self.source.slice(start, self.tokens.starts[self.position - 1]);
+		}
+		return Feature(name, result, of, generics, params, anns, body, where, variadic);
+	}
+}
+
+public Vector<BtrdItem> readBtrdSource(string source, string file) {
+	return BtrdReader(source, file).declarations();
+}
+
+public Vector<BtrdItem> readBtrdFile(string path, string file) {
+	try {
+		return readBtrdSource(File.readText(path), file);
+	} catch (PlatformError err) {
+		throw LanguageError(f"{file}: there's no such file");
+	}
+}
+
+/// Splits leading `@tag1@tag2!Base` effect qualifiers from a type string.
+public (Vector<string>, string) splitQualifiers(string typeName) {
+	if (typeName.startsWith("@")) {
+		i64 bang = typeName.indexOf("!");
+		if (bang >= 0) {
+			string prefix = typeName.slice(0, bang);
+			string base = typeName.sliceFrom(bang + 1);
+			Vector<string> tags = [];
+			for part in prefix.split("@") {
+				if (!part.isEmpty) {
+					tags.push(part);
+				}
+			}
+			return (tags, base);
+		}
+	}
+	return ([], typeName);
+}
+
+public string qualifyType(Vector<string> forbids, string base) {
+	if (forbids.isEmpty) {
+		return base;
+	}
+	Set<string> uniq = Set<string>();
+	for t in forbids {
+		uniq.add(t);
+	}
+	Vector<string> sorted = uniq.toVector();
+	sorted.sort();
+	StringBuilder sb = StringBuilder();
+	for t in sorted {
+		sb.append("@");
+		sb.append(t);
+	}
+	sb.append("!");
+	sb.append(base);
+	return sb.toString();
+}
+
+public string articleA(string word) {
+	if (word.isEmpty) {
+		return "a ";
+	}
+	bool keepCase = word.length > 1 && word.byteAt(0) >= 'A' && word.byteAt(0) <= 'Z' && word.byteAt(1) >= 'A' && word.byteAt(1) <= 'Z';
+	string shown = keepCase ? word : word.toLowerASCII();
+	u8 first = shown.byteAt(0);
+	bool vowel = first == 'a' || first == 'e' || first == 'i' || first == 'o' || first == 'u' || first == 'A' || first == 'E' || first == 'I' || first == 'O' || first == 'U';
+	return vowel ? f"an {shown}" : f"a {shown}";
+}
+
+/// Splits `Head<Arg1,Arg2>` into `(head, args)`.
+public (string, Vector<string>) splitType(string typeName) {
+	if (!typeName.endsWith(">")) {
+		return (typeName, []);
+	}
+	i64 lt = typeName.indexOf("<");
+	if (lt < 0) {
+		return (typeName, []);
+	}
+	string head = typeName.slice(0, lt);
+	string inside = typeName.slice(lt + 1, typeName.length - 1);
+	if (inside.isEmpty) {
+		return (head, []);
+	}
+	Vector<string> args = [];
+	i64 depth = 0;
+	i64 start = 0;
+	for (i64 i = 0; i < inside.length; i += 1) {
+		u8 ch = inside.byteAt(i);
+		if (ch == '<') {
+			depth += 1;
+		} else if (ch == '>') {
+			depth -= 1;
+		} else if (ch == ',' && depth == 0) {
+			args.push(inside.slice(start, i));
+			start = i + 1;
+		}
+	}
+	args.push(inside.sliceFrom(start));
+	return (head, args);
+}
+
+public Vector<i64> partParameters(PatternPart part) {
+	if (part.kind == PART_REPEAT) {
+		Vector<i64> out = [];
+		for each in part.inner {
+			if (each.kind != PART_LITERAL) {
+				out.push(each.paramIndex);
+			}
+		}
+		return out;
+	}
+	return part.kind != PART_LITERAL ? [part.paramIndex] : [];
+}
+
+public Vector<string> partLiterals(Vector<PatternPart> parts) {
+	Vector<string> found = [];
+	for part in parts {
+		if (part.kind == PART_REPEAT) {
+			for each in part.inner {
+				if (each.kind == PART_LITERAL) {
+					found.push(each.literal);
+				}
+			}
+		}
+		if (part.kind == PART_LITERAL) {
+			found.push(part.literal);
+		} else if (part.kind == PART_SEVERAL || part.kind == PART_REPEAT) {
+			string? sep = part.separator;
+			if (sep != null) {
+				found.push(sep);
+			}
+		}
+	}
+	return found;
+}
+
+/// Tokenizes a feature pattern string exactly like `reader.PATTERN`.
+Vector<string> scanPatternWords(string pattern) {
+	Vector<string> words = [];
+	i64 i = 0;
+	i64 n = pattern.length;
+	while (i < n) {
+		u8 ch = pattern.byteAt(i);
+		if (ASCII.isSpace(ch)) {
+			i += 1;
+			continue;
+		}
+		if (isIdentStart(ch)) {
+			i64 end = i + 1;
+			while (end < n && isIdentContinue(pattern.byteAt(end))) {
+				end += 1;
+			}
+			if (end < n && pattern.byteAt(end) == '"') {
+				end += 1;
+			}
+			words.push(pattern.slice(i, end));
+			i = end;
+			continue;
+		}
+		if (ch == '@' && i + 1 < n && isIdentStart(pattern.byteAt(i + 1))) {
+			i64 end = i + 2;
+			while (end < n && isIdentContinue(pattern.byteAt(end))) {
+				end += 1;
+			}
+			words.push(pattern.slice(i, end));
+			i = end;
+			continue;
+		}
+		if (i + 2 < n && ch == '.' && pattern.byteAt(i + 1) == '.' && pattern.byteAt(i + 2) == '.') {
+			words.push("...");
+			i += 3;
+			continue;
+		}
+		if (i + 1 < n && ((ch == '[' && pattern.byteAt(i + 1) == '[') || (ch == ']' && pattern.byteAt(i + 1) == ']'))) {
+			words.push(pattern.slice(i, i + 2));
+			i += 2;
+			continue;
+		}
+		if (ALONE_CHARS.contains(string.fromByte(ch))) {
+			words.push(string.fromByte(ch));
+			i += 1;
+			continue;
+		}
+		i64 end = i + 1;
+		while (end < n) {
+			u8 c = pattern.byteAt(end);
+			if (ASCII.isSpace(c) || isIdentContinue(c) || ALONE_CHARS.contains(string.fromByte(c))) {
+				break;
+			}
+			end += 1;
+		}
+		words.push(pattern.slice(i, end));
+		i = end;
+	}
+	return words;
+}
+
+PatternPart makeRepeatGroup(Vector<PatternPart> inner, string? sep, string where) {
+	bool hasOne = false;
+	for each in inner {
+		if (each.kind == PART_ONE) {
+			hasOne = true;
+		} else if (each.kind != PART_LITERAL) {
+			throw LanguageError(f"{where}: a repeating `[[...]]` group holds parameters and literals");
+		}
+	}
+	if (!hasOne) {
+		throw LanguageError(f"{where}: a repeating `[[...]]` group holds parameters and literals");
+	}
+	return PatternPart(PART_REPEAT, "", -1, sep, inner);
+}
+
+public void parseFeaturePattern(Feature feature, Annotation? syntax, Vector<string> names, string where) {
+	Vector<PatternPart> parts = feature.parts;
+	i64? opened = null;
+	Set<string> annParams = Set<string>();
+	for each in feature.parameters {
+		if (each.kind == "Annotation") {
+			annParams.add(f"@{each.name}");
+		}
+	}
+	Vector<string> words = [];
+	if (syntax != null) {
+		for w in scanPatternWords(syntax.text()) {
+			if (annParams.has(w)) {
+				words.push("@");
+				words.push(w.sliceFrom(1));
+			} else {
+				words.push(w);
+			}
+		}
+	}
+	i64 pos = 0;
+	while (pos < words.length) {
+		string word = words[pos];
+		if (word == "[[" || word == "]]") {
+			bool isOpen = word == "[[";
+			if (isOpen != (opened == null) || (opened != null && opened == parts.length)) {
+				throw LanguageError(f"{where}: `[[` and `]]` go around a part of the pattern that a program can leave out, and not inside one another");
+			}
+			if (isOpen) {
+				opened = parts.length;
+			} else if (opened != null) {
+				i64 openIdx = opened;
+				Vector<PatternPart> slice = parts.sliceFrom(openIdx);
+				if (pos + 1 < words.length && words[pos + 1] == "...") {
+					parts.truncate(openIdx);
+					parts.push(makeRepeatGroup(slice, null, where));
+					opened = null;
+					pos += 2;
+					continue;
+				}
+				if (pos + 2 < words.length && words[pos + 2] == "..." && words[pos + 1] != "[[" && words[pos + 1] != "]]" && !names.contains(words[pos + 1])) {
+					parts.truncate(openIdx);
+					parts.push(makeRepeatGroup(slice, words[pos + 1], where));
+					opened = null;
+					pos += 3;
+					continue;
+				}
+				feature.groups.push((openIdx, parts.length));
+				opened = null;
+			}
+		} else if (word != "...") {
+			i64 idx = names.indexOf(word);
+			parts.push(idx >= 0 ? PatternPart(PART_ONE, "", idx) : PatternPart(PART_LITERAL, word));
+		} else if (parts.length > 0 && parts[parts.length - 1].kind == PART_ONE) {
+			i64 pIdx = parts[parts.length - 1].paramIndex;
+			parts[parts.length - 1] = PatternPart(PART_SEVERAL, "", pIdx, null);
+		} else if (parts.length > 1 && parts[parts.length - 1].kind == PART_LITERAL && parts[parts.length - 2].kind == PART_ONE) {
+			string sep = parts[parts.length - 1].literal;
+			i64 pIdx = parts[parts.length - 2].paramIndex;
+			parts.pop();
+			parts[parts.length - 1] = PatternPart(PART_SEVERAL, "", pIdx, sep);
+		} else {
+			throw LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator");
+		}
+		pos += 1;
+	}
+	if (opened != null) {
+		throw LanguageError(f"{where}: `[[` has no `]]`");
+	}
+	for part in parts {
+		for idx in partParameters(part) {
+			feature.order.push(idx);
+		}
+	}
+	for (i64 p = 0; p < parts.length; p += 1) {
+		PatternPart part = parts[p];
+		if (part.kind == PART_SEVERAL || part.kind == PART_REPEAT || feature.optional(p)) {
+			for idx in partParameters(part) {
+				feature.repeats.add(idx);
+			}
+		}
+	}
+	Vector<string> literals = [];
+	for (i64 p = 0; p < parts.length; p += 1) {
+		if (parts[p].kind == PART_LITERAL && !feature.optional(p)) {
+			literals.push(parts[p].literal);
+		}
+	}
+	Vector<string> leading = [];
+	for part in parts {
+		if (part.kind != PART_LITERAL || (part.literal != "." && !ASCII.isAlpha(part.literal.byteAt(0)))) {
+			break;
+		}
+		leading.push(part.literal);
+	}
+	if (!leading.isEmpty) {
+		string joined = string.join(leading, " ").replace(" . ", ".").replace(" .", ".").replace(". ", ".");
+		feature.label = joined;
+	} else {
+		feature.label = literals.isEmpty ? feature.name : literals[0];
+	}
+}

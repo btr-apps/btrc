@@ -1,0 +1,289 @@
+//! Parse-time structural shorthand expansion (`lowering.py`: peel_wrappers, subst_tree, expand_structural).
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.LoweringPrep;
+
+public class WrapperFrame {
+	public const i64 pattern;
+	public const i64 at;
+	public const i64 first;
+	public const Vector<AstNode> siblings;
+	public const bool isAccess;
+	public const bool fnOnly;
+
+	public WrapperFrame(i64 pattern, i64 at, i64 first, Vector<AstNode> siblings, bool isAccess, bool fnOnly) {
+		self.pattern = pattern;
+		self.at = at;
+		self.first = first;
+		self.siblings = siblings;
+		self.isAccess = isAccess;
+		self.fnOnly = fnOnly;
+	}
+}
+
+public (Vector<WrapperFrame>, AstNode) peelWrappers(Language lang, AstNode node) {
+	Grammar? g = lang.grammar;
+	Vector<WrapperFrame> wrappers = [];
+	AstNode inner = node;
+	if (g == null) {
+		return (wrappers, inner);
+	}
+	while (inner.tag == AST_NODE) {
+		Feature feat = g.patterns[inner.pattern][0];
+		bool hasEffParam = false;
+		for (i64 i = 0; i + 1 < feat.parameters.length; i += 1) {
+			if (lang.effectKinds.has(feat.parameters[i].kind)) {
+				hasEffParam = true;
+				break;
+			}
+		}
+		bool isFnWrap = !feat.contract.isEmpty || feat.bounds == "min" || feat.bounds == "range" || !feat.proven.isEmpty || hasEffParam;
+		if (!feat.order.isEmpty && feat.parameters[feat.order[feat.order.length - 1]].kind == feat.kind && feat.body == null && (feat.order.length == 1 || isFnWrap)) {
+			bool isAcc = feat.annotation("public") != null || feat.annotation("private") != null;
+			Vector<AstNode> sibs = [];
+			for (i64 i = 0; i + 1 < inner.children.length; i += 1) {
+				sibs.push(inner.children[i]);
+			}
+			wrappers.push(WrapperFrame(inner.pattern, inner.at, inner.first, sibs, isAcc, isFnWrap));
+			inner = inner.children[inner.children.length - 1];
+			continue;
+		}
+		break;
+	}
+	return (wrappers, inner);
+}
+
+void collectRepeatingParams(AstNode each, Map<i64, AstNode> args, Set<i64> out) {
+	if (each.tag == AST_PARAMETER) {
+		AstNode? arg = args[each.paramIndex];
+		if (arg != null && arg.tag == AST_MANY) {
+			out.add(each.paramIndex);
+		}
+	} else if (each.tag == AST_NODE) {
+		for ch in each.children {
+			collectRepeatingParams(ch, args, out);
+		}
+	}
+}
+
+Vector<Map<i64, AstNode>?> expandSlots(AstNode node, Map<i64, AstNode>? args) {
+	if (args == null) {
+		return [null];
+	}
+	Set<i64> reps = Set<i64>();
+	collectRepeatingParams(node, args, reps);
+	if (reps.isEmpty) {
+		return [args];
+	}
+	Vector<i64> repList = reps.toVector();
+	i64 minLen = 0;
+	bool first = true;
+	for r in repList {
+		AstNode? a = args[r];
+		i64 len = a != null ? a.children.length : 0;
+		if (first || len < minLen) {
+			minLen = len;
+			first = false;
+		}
+	}
+	Vector<Map<i64, AstNode>?> out = [];
+	for (i64 idx = 0; idx < minLen; idx += 1) {
+		Map<i64, AstNode> one = {};
+		for (i64 ai = 0; ai < args.length; ai += 1) {
+			one[args.keyAt(ai)] = args.valueAt(ai);
+		}
+		for r in repList {
+			AstNode? a = args[r];
+			if (a != null) {
+				one[r] = a.children[idx];
+			}
+		}
+		out.push(one);
+	}
+	return out;
+}
+
+public AstNode substTree(Language lang, AstNode node, Map<i64, AstNode>? args, i64 at = 0, i64 first = 0, Map<string, string>? rename = null, bool asField = false) {
+	if (args != null && node.tag == AST_PARAMETER) {
+		AstNode? a = args[node.paramIndex];
+		if (a != null) {
+			return substTree(lang, a, null);
+		}
+	}
+	if (node.tag == AST_LEAF) {
+		if (args != null) {
+			string txt = node.text;
+			if (asField && rename != null) {
+				string? ren = rename[txt];
+				if (ren != null) {
+					txt = ren;
+				}
+			}
+			return AstNode.makeLeaf(at, txt);
+		}
+		return AstNode.makeLeaf(node.at, node.text);
+	}
+	if (node.tag == AST_MANY) {
+		Vector<AstNode> items = [];
+		for each in node.children {
+			if (args != null && each.tag == AST_PARAMETER) {
+				AstNode? arg = args[each.paramIndex];
+				if (arg != null && arg.tag == AST_MANY) {
+					for e in arg.children {
+						items.push(substTree(lang, e, null));
+					}
+					continue;
+				}
+			}
+			for one in expandSlots(each, args) {
+				items.push(substTree(lang, each, one, at, first, rename, asField));
+			}
+		}
+		return AstNode.makeMany(items);
+	}
+	if (node.tag != AST_NODE) {
+		if (node.tag == AST_PARAMETER) {
+			return AstNode.makeParameter(node.paramIndex, node.at);
+		}
+		return AstNode.makeMember(node.pattern, node.at, node.memberLabel, node.memberN);
+	}
+	Grammar? g = lang.grammar;
+	Vector<AstNode> kids = [];
+	for (i64 pos = 0; pos < node.children.length; pos += 1) {
+		bool childIsField = false;
+		if (g != null) {
+			Vector<Feature> ovs = g.patterns[node.pattern];
+			Vector<PatternOrder> ords = g.orders[node.pattern];
+			for (i64 oi = 0; oi < ovs.length; oi += 1) {
+				if (pos < ords[oi].slots.length) {
+					i64? pi = ords[oi].slots[pos];
+					if (pi != null && ovs[oi].parameters[pi].kind == "Field") {
+						childIsField = true;
+						break;
+					}
+				}
+			}
+		}
+		kids.push(substTree(lang, node.children[pos], args, at, first, rename, childIsField));
+	}
+	return AstNode.makeNode(node.pattern, args != null ? at : node.at, args != null ? first : node.first, kids);
+}
+
+public Vector<AstNode> expandItem(Language lang, AstNode node, string? owner) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return [node];
+	}
+	var (wrappers, inner) = peelWrappers(lang, node);
+	if (inner.tag != AST_NODE) {
+		return [node];
+	}
+	Feature feat = g.patterns[inner.pattern][0];
+	Vector<AstNode>? trees = lang.bodyTrees[feat.name];
+	if (trees == null) {
+		return [node];
+	}
+	Map<i64, AstNode> args = {};
+	AstNode? nameLeaf = null;
+	for (i64 ci = 0; ci < feat.order.length && ci < inner.children.length; ci += 1) {
+		i64 idx = feat.order[ci];
+		AstNode ch = inner.children[ci];
+		args[idx] = ch;
+		if (nameLeaf == null && feat.parameters[idx].kind == "Name" && ch.tag == AST_LEAF) {
+			nameLeaf = ch;
+		}
+	}
+	i64 at = nameLeaf != null ? nameLeaf.at : inner.at;
+	i64 first = !wrappers.isEmpty ? wrappers[0].first : inner.first;
+	string ownerPrefix = owner || "0";
+	string namePart = nameLeaf != null ? nameLeaf.text : feat.name;
+	Map<string, string> rename = {};
+	for (i64 fi = 0; fi < feat.literalFields.length; fi += 1) {
+		string lf = feat.literalFields.get(fi);
+		rename[lf] = f"{ownerPrefix}.{namePart}.{lf}";
+	}
+	Vector<AstNode> expanded = [];
+	for tree in trees {
+		AstNode made = substTree(lang, tree, args, at, first, rename);
+		var (madeWraps, madeInner) = peelWrappers(lang, made);
+		bool alreadyAcc = false;
+		for mw in madeWraps {
+			if (mw.isAccess) {
+				alreadyAcc = true;
+				break;
+			}
+		}
+		bool isField = !declaredFieldsOf(lang, [madeInner]).isEmpty;
+		for (i64 wi = wrappers.length - 1; wi >= 0; wi -= 1) {
+			WrapperFrame wf = wrappers[wi];
+			if (!(alreadyAcc && wf.isAccess) && !(isField && wf.fnOnly)) {
+				Vector<AstNode> kids = [];
+				for s in wf.siblings {
+					kids.push(substTree(lang, s, null));
+				}
+				kids.push(made);
+				made = AstNode.makeNode(wf.pattern, wf.at, first, kids);
+			}
+		}
+		for sub in expandItem(lang, made, owner) {
+			expanded.push(sub);
+		}
+	}
+	return expanded;
+}
+
+public Vector<AstNode> expandStructural(Language lang, AstNode node, string? owner = null) {
+	Grammar? g = lang.grammar;
+	Vector<AstNode> items = expandItem(lang, node, owner);
+	if (g == null) {
+		return items;
+	}
+	for item in items {
+		if (item.tag != AST_NODE) {
+			continue;
+		}
+		Feature feat = g.patterns[item.pattern][0];
+		bool hasNonBodyCode = false;
+		for p in feat.parameters {
+			if (p.takes == "code" && !p.has("body")) {
+				hasNonBodyCode = true;
+				break;
+			}
+		}
+		if (!hasNonBodyCode) {
+			continue;
+		}
+		string? nextOwner = owner;
+		for (i64 ci = 0; ci < feat.order.length && ci < item.children.length; ci += 1) {
+			Parameter p = feat.parameters[feat.order[ci]];
+			AstNode ch = item.children[ci];
+			if (p.has("declares") && p.kind == "TypeName" && ch.tag == AST_LEAF) {
+				nextOwner = ch.text;
+				break;
+			}
+		}
+		for (i64 pos = 0; pos < feat.order.length && pos < item.children.length; pos += 1) {
+			Parameter p = feat.parameters[feat.order[pos]];
+			AstNode ch = item.children[pos];
+			if (!p.has("body") && p.takes == "code") {
+				if (ch.tag == AST_MANY && lang.structural.has(p.kind)) {
+					Vector<AstNode> rebuilt = [];
+					for each in ch.children {
+						for out in expandStructural(lang, each, nextOwner) {
+							rebuilt.push(out);
+						}
+					}
+					ch.children = rebuilt;
+				} else if (ch.tag == AST_NODE) {
+					Vector<AstNode> rep = expandStructural(lang, ch, nextOwner);
+					if (rep.length == 1) {
+						item.children[pos] = rep[0];
+					}
+				}
+			}
+		}
+	}
+	return items;
+}

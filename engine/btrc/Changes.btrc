@@ -1,0 +1,560 @@
+//! Side-effect and field-mutation analysis (`changes.py` & `exclusive.py` helpers).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.TypeTable;
+
+public class CallParts {
+	public const i64 fnIndex;
+	public const FnSig fn;
+	public const CoreVal? receiver;
+	public const Vector<CoreVal> args;
+
+	public CallParts(i64 fnIndex, FnSig fn, CoreVal? receiver, Vector<CoreVal> args) {
+		self.fnIndex = fnIndex;
+		self.fn = fn;
+		self.receiver = receiver;
+		self.args = args;
+	}
+}
+
+public CallParts? callParts(Core node) {
+	Vector<CoreVal> vals = node.values || [];
+	i64 idx = -1;
+	FnSig? fn = null;
+	for ci in node.feature.calls {
+		if (ci < vals.length) {
+			FnSig? f = asFn(vals[ci]);
+			if (f != null) {
+				idx = ci;
+				fn = f;
+				break;
+			}
+		}
+	}
+	if (idx < 0 || fn == null || node.feature.defaultArgument) {
+		return null;
+	}
+	Vector<CoreVal> given = [];
+	Vector<CoreVal>? argList = null;
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "value" || (p.takes == "Variable" && !p.has("declares"))) {
+			given.push(vals[i]);
+		} else if (p.takes == "Arguments" && argList == null) {
+			argList = asList(vals[i]);
+		}
+	}
+	bool method = fn.isObject && !given.isEmpty;
+	CoreVal? recv = method ? given[0] : null;
+	Vector<CoreVal> args = [];
+	if (argList != null) {
+		args = argList;
+	} else {
+		for (i64 i = method ? 1 : 0; i < given.length; i += 1) {
+			args.push(given[i]);
+		}
+	}
+	return CallParts(idx, fn, recv, args);
+}
+
+public ResolvedType? ownerOfFn(TypeTable types, FnSig fn) {
+	if (fn.module.isEmpty) {
+		return null;
+	}
+	i64 dot = fn.name.lastIndexOf(".");
+	string prefix = dot >= 0 ? fn.name.slice(0, dot) : "";
+	if (prefix.isEmpty) {
+		return null;
+	}
+	string full = f"{fn.module}.{prefix}";
+	return types.generic[full] || types.get(full);
+}
+
+public bool isNumberType(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	if (rt == null) {
+		return false;
+	}
+	if (rt.referenceCounted || rt.heap || rt.isNative || rt.isAbstract) {
+		return false;
+	}
+	TypeShape? sh = rt.shape;
+	if (rt.isUser && (sh == null || sh.underlying == null)) {
+		return false;
+	}
+	for each in insideTypes(types, rt) {
+		if (!isNumberType(types, each)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool runsOtherCode(TypeTable types, Core node) {
+	Feature feat = node.feature;
+	Language lang = types.language;
+	Set<string> makes = Set<string>();
+	Feature? cell = lang.cell;
+	if (cell != null) {
+		for e in cell.effects {
+			makes.add(e);
+		}
+	}
+	if (feat.defaultArgument) {
+		Vector<CoreVal> vals = node.values || [];
+		FnSig? fn = !vals.isEmpty ? asFn(vals[0]) : null;
+		Word? idxW = vals.length > 1 ? asWord(vals[1]) : null;
+		if (fn != null && idxW != null) {
+			i64 idx = i64(parseNumberLiteral(idxW.text).mag);
+			return !fn.settled.contains(idx);
+		}
+		return true;
+	}
+	if (feat.callable == "apply") {
+		return true;
+	}
+	for e in feat.effects {
+		if (e != lang.errorEffect && !makes.has(e)) {
+			return true;
+		}
+	}
+	if (!methodsOf(types, node).isEmpty) {
+		return true;
+	}
+	if (feat.callable == "reference" || feat.callable == "bound" || feat.callable == "statements") {
+		return false;
+	}
+	CallParts? parts = callParts(node);
+	if (parts == null) {
+		return false;
+	}
+	FnSig fn = parts.fn;
+	ResolvedType? kind = ownerOfFn(types, fn);
+	i64 dot = fn.name.lastIndexOf(".");
+	string shortName = dot >= 0 ? fn.name.sliceFrom(dot + 1) : fn.name;
+	Set<string> forbids = Set<string>();
+	for fb in fn.forbids {
+		forbids.add(fb);
+	}
+	TypeShape? ksh = kind != null ? kind.shape : null;
+	bool isNative = ksh != null && ksh.isNative;
+	Vector<string> given = [];
+	for each in parts.args {
+		Core? c = asCore(each);
+		if (c != null && c.typeName != null) {
+			given.push(c.typeName || "");
+		} else {
+			Local? l = asLocal(each);
+			if (l != null) {
+				given.push(l.typeName);
+			}
+		}
+	}
+	if (!fn.isVirtual) {
+		bool makesCovered = !makes.isEmpty;
+		for (i64 mi = 0; mi < makes.length; mi += 1) {
+			if (!forbids.has(makes.get(mi))) {
+				makesCovered = false;
+				break;
+			}
+		}
+		if (fn.isObject && fn.accessor == "get" && parts.args.isEmpty && makesCovered && (fn.gives || (isNative && fn.resultRange != null))) {
+			return false;
+		}
+		if (isNative && kind != null) {
+			bool anyRc = false;
+			for gt in given {
+				ResolvedType? grt = types.get(gt);
+				if (grt != null && grt.referenceCounted) {
+					anyRc = true;
+					break;
+				}
+			}
+			if (!anyRc) {
+				for (i64 fi = 0; fi < kind.functions.length; fi += 1) {
+					for each in kind.functions.valueAt(fi) {
+						i64 d2 = each.name.lastIndexOf(".");
+						string sn2 = d2 >= 0 ? each.name.sliceFrom(d2 + 1) : each.name;
+						for pr in each.proven {
+							var (_, _, prFast) = pr;
+							if (shortName == prFast || shortName == sn2) {
+								return false;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if (fn.tag != null || fn.memberwise || fn.harmless) {
+		return false;
+	}
+	if (fn.hasNativeNames) {
+		if (!fn.effects.isEmpty) {
+			return true;
+		}
+		for gt in given {
+			if (countedType(types, gt)) {
+				return true;
+			}
+		}
+		for (i64 ti = 0; ti < node.types.length; ti += 1) {
+			if (countedType(types, node.types.valueAt(ti))) {
+				return true;
+			}
+		}
+		return false;
+	}
+	ResolvedType? own = null;
+	CoreVal? rv = parts.receiver;
+	if (rv != null) {
+		Core? rc = asCore(rv);
+		if (rc != null && rc.typeName != null) {
+			own = types.get(rc.typeName);
+		} else {
+			Local? rl = asLocal(rv);
+			if (rl != null) {
+				own = types.get(rl.typeName);
+			}
+		}
+	}
+	if ((!isNative && !fn.aloneKnown) || (fn.isMutating && isNative) || !fn.effects.isEmpty) {
+		return true;
+	}
+	bool makesCovered2 = !makes.isEmpty;
+	for (i64 mi = 0; mi < makes.length; mi += 1) {
+		if (!forbids.has(makes.get(mi))) {
+			makesCovered2 = false;
+			break;
+		}
+	}
+	if (!(fn.alonePlain || makesCovered2)) {
+		return true;
+	}
+	if (own != null && own.heap) {
+		return true;
+	}
+	for gt in given {
+		if (!isNumberType(types, gt)) {
+			return true;
+		}
+	}
+	if (own != null) {
+		for ins in insideTypes(types, own) {
+			if (!isNumberType(types, ins)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+public bool codeReplaces(TypeTable types, CoreVal code) {
+	for each in everyNodesVal(code) {
+		if (!each.feature.assigns.isEmpty || runsOtherCode(types, each)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public (string, Core)? holderOf(TypeTable types, Core core) {
+	Vector<CoreVal> vals = core.values || [];
+	if (core.feature.setterFor != null) {
+		Vector<CoreVal> rest = [];
+		for (i64 i = 1; i < vals.length; i += 1) {
+			rest.push(vals[i]);
+		}
+		return codeReplaces(types, CoreVal.List(rest)) ? ownerOf(types, core, 0) : null;
+	}
+	for pair in core.feature.assigns {
+		var (place, valIdx) = pair;
+		if (valIdx != null && valIdx < vals.length && codeReplaces(types, vals[valIdx])) {
+			var found = ownerOf(types, core, place, false);
+			if (found != null) {
+				return found;
+			}
+		}
+	}
+	return null;
+}
+
+public Vector<Core> stayingNodes(CoreVal code) {
+	Vector<Core> out = [];
+	switch (code) {
+		case CoreVal.List(items):
+			for each in items {
+				for n in stayingNodes(each) {
+					out.push(n);
+				}
+			}
+		case CoreVal.Node(c):
+			if (c.values == null) {
+				return out;
+			}
+			if (c.feature.hasHandles || c.feature.callable == "statements") {
+				return everyNodesVal(code);
+			}
+			out.push(c);
+			Vector<CoreVal> own = stepsOf(c);
+			bool left = !own.isEmpty && endsCode(CoreVal.List(own)) && !escapesCode(CoreVal.List(own));
+			Vector<CoreVal> vals = c.values || [];
+			for (i64 i = 0; i < vals.length; i += 1) {
+				if (left) {
+					Vector<CoreVal>? lst = asList(vals[i]);
+					if (lst != null && lst.length == own.length && !lst.isEmpty) {
+						Core? a0 = asCore(lst[0]);
+						Core? b0 = asCore(own[0]);
+						if (a0 != null && b0 != null && a0.id == b0.id) {
+							continue;
+						}
+					}
+				}
+				for n in stayingNodes(vals[i]) {
+					out.push(n);
+				}
+			}
+		default:
+			break;
+	}
+	return out;
+}
+
+public bool endsOne(TypeTable types, Core node, bool declares = false) {
+	bool calls = node.feature.callable == "apply" || !node.feature.calls.isEmpty;
+	Vector<CoreVal> vals = node.values || [];
+	for v in vals {
+		Vector<CoreVal> flat = asList(v) || [v];
+		for each in flat {
+			Core? c = asCore(each);
+			Local? l = asLocal(each);
+			string? tn = c != null ? c.typeName : (l != null ? l.typeName : null);
+			if (tn != null && !tn.isEmpty && !quietType(types, tn)) {
+				Local? loc = l != null ? l : (c != null ? variableOf(c) : null);
+				if (loc != null ? loc.boxed : (calls && codeReplaces(types, CoreVal.Node(node)))) {
+					return true;
+				}
+			}
+		}
+	}
+	var held = holderOf(types, node);
+	if (held != null) {
+		var (_, hc) = held;
+		string? htn = hc.typeName;
+		if (htn != null && !quietType(types, htn)) {
+			return true;
+		}
+	}
+	for each in endedValues(types, node) {
+		Core? ec = asCore(each);
+		Local? el = asLocal(each);
+		if (ec != null && ec.feature.annotation("coercion") != null && !ec.feature.ownsResult && !ec.feature.parameters.isEmpty && ec.feature.parameters[0].has("retains")) {
+			Vector<CoreVal> evals = ec.values || [];
+			if (!evals.isEmpty) {
+				Core? e0 = asCore(evals[0]);
+				if (e0 != null) {
+					Local? kept = variableOf(rcSource(types, e0));
+					if (kept != null && !kept.boxed && !kept.byRef && kept.module == null) {
+						continue;
+					}
+				}
+			}
+		}
+		Core? made = ec;
+		if (made == null) {
+			for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+				if (node.feature.parameters[i].has("retains")) {
+					Core? vc = asCore(vals[i]);
+					if (vc != null) {
+						made = rcSource(types, vc);
+						break;
+					}
+				}
+			}
+		}
+		FnSig? mfn = made != null ? calledFn(made) : null;
+		bool exact = mfn != null && mfn.isConstructor;
+		if (!(declares && el != null)) {
+			string? etn = exact && made != null ? made.typeName : (ec != null ? ec.typeName : (el != null ? el.typeName : null));
+			if (etn != null && !quietType(types, etn, exact)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+public bool endsObjects(TypeTable types, CoreVal code) {
+	Core? rootCore = asCore(code);
+	for each in stayingNodes(code) {
+		if (endsOne(types, each, rootCore != null && each.id == rootCore.id)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public Set<string> namedFields(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	Set<string> out = Set<string>();
+	if (rt == null || rt.heap || rt.isNative) {
+		return out;
+	}
+	if (rt.isUser) {
+		for (i64 i = 0; i < rt.fields.length; i += 1) {
+			out.add(rt.fields.keyAt(i));
+		}
+	}
+	for each in insideTypes(types, rt) {
+		Set<string> sub = namedFields(types, each);
+		for (i64 i = 0; i < sub.length; i += 1) {
+			out.add(sub.get(i));
+		}
+	}
+	return out;
+}
+
+public Set<string>? elementFields(TypeTable types, Core? placeArg) {
+	Set<string> names = Set<string>();
+	bool found = false;
+	Core? place = placeArg;
+	while (place != null && place.values != null && !(place.values || []).isEmpty) {
+		Vector<CoreVal> vals = place.values || [];
+		Core? first = asCore(vals[0]);
+		ResolvedType? ft = first != null && first.typeName != null ? types.get(first.typeName) : null;
+		if (place.feature.otherwise != null || (ft != null && ft.isNative)) {
+			found = true;
+		} else {
+			var (_, fname) = fieldPair(place);
+			names.add(fname);
+		}
+		place = projectedOf(types, place);
+	}
+	return found ? names : null;
+}
+
+public Set<string>? assignedFields(TypeTable types, Core node) {
+	CallParts? cp = callParts(node);
+	Set<string> names = Set<string>();
+	if (cp != null) {
+		if (cp.fn.isMutating) {
+			names.add("");
+		}
+		Vector<CoreVal> changed = cp.args.clone();
+		CoreVal? rv = cp.receiver;
+		if (cp.fn.isMutating && rv != null) {
+			changed.push(rv);
+		}
+		for each in changed {
+			Core? c = asCore(each);
+			Local? l = asLocal(each);
+			string? tn = c != null ? c.typeName : (l != null ? l.typeName : null);
+			if (tn != null) {
+				Set<string> nf = namedFields(types, tn);
+				for (i64 i = 0; i < nf.length; i += 1) {
+					names.add(nf.get(i));
+				}
+			}
+			if (c != null) {
+				Set<string>? ef = elementFields(types, c);
+				if (ef != null) {
+					for (i64 i = 0; i < ef.length; i += 1) {
+						names.add(ef.get(i));
+					}
+				}
+			}
+		}
+	}
+	i64? cnt = node.feature.counted;
+	Vector<CoreVal> vals = node.values || [];
+	if (cnt != null && cnt < vals.length) {
+		Core? cc = asCore(vals[cnt]);
+		if (cc != null) {
+			var (_, fnm) = fieldPair(cc);
+			names.add(fnm);
+		}
+	}
+	for pair in node.feature.assigns {
+		var (pi, _) = pair;
+		if (pi < vals.length) {
+			Core? place = asCore(vals[pi]);
+			if (place != null) {
+				Local? r = rootLocal(types, CoreVal.Node(place));
+				Set<string>? parts = (r == null || r.byRef) ? elementFields(types, place) : null;
+				if (parts != null) {
+					for (i64 i = 0; i < parts.length; i += 1) {
+						names.add(parts.get(i));
+					}
+					if (place.typeName != null) {
+						Set<string> nf = namedFields(types, place.typeName || "");
+						for (i64 i = 0; i < nf.length; i += 1) {
+							names.add(nf.get(i));
+						}
+					}
+				} else if (r == null || r.byRef) {
+					var (found, fname) = fieldPair(place);
+					ResolvedType? kind = place.typeName != null ? types.get(place.typeName) : null;
+					ResolvedType? ftype = found != null && found.typeName != null ? types.get(found.typeName) : null;
+					if (found == null || ftype == null || !ftype.heap || kind == null) {
+						return null;
+					}
+					if (!kind.heap && (kind.instanceOf != null || !valuePartsOf(kind).isEmpty)) {
+						return null;
+					}
+					for ch in types.chain(ftype.name) {
+						TypeShape? csh = ch.shape;
+						if (csh != null && csh.isNative) {
+							return null;
+						}
+					}
+					names.add(fname);
+				}
+				if (place.typeName != null && !quietType(types, place.typeName || "")) {
+					return null;
+				}
+			}
+		}
+	}
+	return names;
+}
+
+public Set<string>? changesOf(TypeTable types, CoreVal code, bool leaving = true) {
+	Set<string> names = Set<string>();
+	Core? rootCore = asCore(code);
+	Vector<Core> nodes = leaving ? everyNodesVal(code) : stayingNodes(code);
+	for node in nodes {
+		if (runsOtherCode(types, node)) {
+			return null;
+		}
+		Set<string>? made = assignedFields(types, node);
+		if (made == null || endsOne(types, node, rootCore != null && node.id == rootCore.id)) {
+			return null;
+		}
+		for (i64 i = 0; i < made.length; i += 1) {
+			names.add(made.get(i));
+		}
+	}
+	return names;
+}
+
+public Vector<Core> handedExclusive(Core node) {
+	FnSig? fn = calledFn(node);
+	if (fn == null || fn.exclusiveParams.isEmpty) {
+		return [];
+	}
+	Vector<Core> out = [];
+	Vector<Core> gs = getsArgs(node);
+	for (i64 i = 0; i < gs.length; i += 1) {
+		if (fn.exclusiveParams.contains(i)) {
+			out.push(gs[i]);
+		}
+	}
+	return out;
+}

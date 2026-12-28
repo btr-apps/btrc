@@ -1,0 +1,499 @@
+//! Typed-tree flow helpers (`flow_analysis.py`), value layout (`layout.py`), and release/ownership helpers (`releases.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Meta;
+import Btrcc.Reader;
+
+// =========================================================================
+// CoreVal extraction helpers
+// =========================================================================
+
+public Core? asCore(CoreVal v) {
+	switch (v) {
+		case CoreVal.Node(c):
+			return c;
+		default:
+			return null;
+	}
+}
+
+public Local? asLocal(CoreVal v) {
+	switch (v) {
+		case CoreVal.LocalVal(loc):
+			return loc;
+		default:
+			return null;
+	}
+}
+
+public Word? asWord(CoreVal v) {
+	switch (v) {
+		case CoreVal.WordVal(w):
+			return w;
+		default:
+			return null;
+	}
+}
+
+public FnSig? asFn(CoreVal v) {
+	switch (v) {
+		case CoreVal.FnVal(fn):
+			return fn;
+		default:
+			return null;
+	}
+}
+
+public Vector<CoreVal>? asList(CoreVal v) {
+	switch (v) {
+		case CoreVal.List(items):
+			return items;
+		default:
+			return null;
+	}
+}
+
+public (AstNode, Expansion)? asRaw(CoreVal v) {
+	switch (v) {
+		case CoreVal.Raw(ast, exp):
+			return (ast, exp);
+		default:
+			return null;
+	}
+}
+
+// =========================================================================
+// Flow analysis free helpers (`flow_analysis.py`)
+// =========================================================================
+
+public Local? variableOf(Core? core, bool includeWeak = false) {
+	if (core == null) {
+		return null;
+	}
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null || vals.length != 1 || core.feature.annotation("lvalue") == null) {
+		return null;
+	}
+	Local? loc = asLocal(vals[0]);
+	if (loc != null && (includeWeak || !loc.weak)) {
+		return loc;
+	}
+	return null;
+}
+
+public CoreVal? markedVal(Core node, string mark, string takes = "") {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return null;
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.has(mark) && (takes.isEmpty || p.takes == takes)) {
+			return vals[i];
+		}
+	}
+	return null;
+}
+
+public string? memberNameOf(Core node, string takes = "") {
+	CoreVal? v = markedVal(node, "memberOf", takes);
+	if (v == null) {
+		return null;
+	}
+	FnSig? fn = asFn(v);
+	if (fn != null) {
+		return lastDotPart(fn.name);
+	}
+	Word? w = asWord(v);
+	return w != null ? w.text : null;
+}
+
+public Vector<CoreVal> stepsOf(Core node) {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return [];
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "code" && !p.has("binds") && !p.has("matches")) {
+			Vector<CoreVal>? lst = asList(vals[i]);
+			if (lst != null) {
+				return lst;
+			}
+			return [vals[i]];
+		}
+	}
+	return [];
+}
+
+public Vector<Local> declaredLocals(Core node) {
+	Vector<Local> out = [];
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return out;
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		if (node.feature.parameters[i].has("declares")) {
+			Local? loc = asLocal(vals[i]);
+			if (loc != null) {
+				out.push(loc);
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<Local> givenLocals(Core fnNode) {
+	Vector<Local> out = [];
+	Vector<CoreVal>? vals = fnNode.values;
+	if (vals == null) {
+		return out;
+	}
+	for (i64 i = 0; i < fnNode.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = fnNode.feature.parameters[i];
+		if (p.takes != "code" || p.has("body")) {
+			continue;
+		}
+		Vector<CoreVal> items = asList(vals[i]) || [vals[i]];
+		for item in items {
+			Core? eachOpt = asCore(item);
+			if (eachOpt == null) {
+				continue;
+			}
+			Core each = eachOpt;
+			while (declaredLocals(each).isEmpty) {
+				Vector<CoreVal>? ev = each.values;
+				if (ev == null || ev.isEmpty) {
+					break;
+				}
+				Core? last = asCore(ev[ev.length - 1]);
+				if (last == null) {
+					break;
+				}
+				each = last;
+			}
+			for loc in declaredLocals(each) {
+				out.push(loc);
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<Core> everyNodesVal(CoreVal root, bool includeClosures = true) {
+	Vector<Core> found = [];
+	Vector<CoreVal> stack = [root];
+	while (!stack.isEmpty) {
+		CoreVal? popped = stack.pop();
+		if (popped == null) {
+			break;
+		}
+		switch (popped) {
+			case CoreVal.List(items):
+				for (i64 i = items.length - 1; i >= 0; i -= 1) {
+					stack.push(items[i]);
+				}
+			case CoreVal.Node(c):
+				Vector<CoreVal>? vals = c.values;
+				if (vals != null && (includeClosures || c.feature.callable != "statements")) {
+					found.push(c);
+					for (i64 i = vals.length - 1; i >= 0; i -= 1) {
+						stack.push(vals[i]);
+					}
+				}
+			default:
+				break;
+		}
+	}
+	return found;
+}
+
+public Vector<Core> everyNodes(Core root, bool includeClosures = true) {
+	return everyNodesVal(CoreVal.Node(root), includeClosures);
+}
+
+public Vector<Core> everyNodesList(Vector<CoreVal> list, bool includeClosures = true) {
+	return everyNodesVal(CoreVal.List(list), includeClosures);
+}
+
+public Vector<Local> reassignedLocalsVal(CoreVal code) {
+	Vector<Local> out = [];
+	for node in everyNodesVal(code) {
+		Vector<CoreVal>? vals = node.values;
+		if (vals == null) {
+			continue;
+		}
+		for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+			if (node.feature.parameters[i].has("lvalue")) {
+				Local? loc = asLocal(vals[i]) || variableOf(asCore(vals[i]), true);
+				if (loc != null && !out.contains(loc)) {
+					out.push(loc);
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public Word outermostWord(Word word) {
+	Word cur = word;
+	while (cur.expansion.feature != null) {
+		Word? outer = cur.expansion.word;
+		if (outer == null) {
+			break;
+		}
+		cur = outer;
+	}
+	return cur;
+}
+
+public i64 originToken(Word word) {
+	return outermostWord(word).token;
+}
+
+public Vector<(Parameter, Core)> operandsOf(Core node) {
+	Vector<(Parameter, Core)> out = [];
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return out;
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "value" || p.takes == "Arguments") {
+			Vector<CoreVal> items = asList(vals[i]) || [vals[i]];
+			for each in items {
+				Core? c = asCore(each);
+				if (c != null) {
+					out.push((p, c));
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<(Parameter, Core)> inOrderOperands(Core node) {
+	Vector<(Parameter, Core)> ops = operandsOf(node);
+	ops.sortBy((a, b) => {
+		var (_, ca) = a;
+		var (_, cb) = b;
+		i64 da = ca.feature.defaultArgument ? 1 : 0;
+		i64 db = cb.feature.defaultArgument ? 1 : 0;
+		if (da != db) {
+			return da - db;
+		}
+		return originToken(ca.word) - originToken(cb.word);
+	});
+	return ops;
+}
+
+public Core? withinNode(Core core, Function<bool(Parameter)> wanted) {
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null || core.feature.kind == VALUE_KIND) {
+		return null;
+	}
+	for p in core.feature.parameters {
+		if (wanted(p)) {
+			return core;
+		}
+	}
+	for v in vals {
+		Vector<CoreVal> items = asList(v) || [v];
+		for each in items {
+			Core? c = asCore(each);
+			if (c != null) {
+				Core? hit = withinNode(c, wanted);
+				if (hit != null) {
+					return hit;
+				}
+			}
+		}
+	}
+	return null;
+}
+
+public bool escapesCode(CoreVal code, bool breaks = true, bool continues = true) {
+	Vector<CoreVal> items = asList(code) || [code];
+	for item in items {
+		Core? c = asCore(item);
+		if (c == null) {
+			continue;
+		}
+		Vector<CoreVal>? vals = c.values;
+		if (vals == null) {
+			continue;
+		}
+		Annotation? lv = c.feature.annotation("exits");
+		if (lv != null) {
+			bool isCont = lv.words().has("loop");
+			if (isCont ? continues : breaks) {
+				return true;
+			}
+		}
+		for (i64 i = 0; i < c.feature.parameters.length && i < vals.length; i += 1) {
+			Parameter p = c.feature.parameters[i];
+			if (!p.has("loop") && escapesCode(vals[i], breaks && c.feature.scrutinee == null, continues)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+public bool alwaysTruth(Core cond, bool truth) {
+	string logic = cond.feature.logic;
+	Vector<CoreVal>? vals = cond.values;
+	if (vals == null) {
+		return false;
+	}
+	if (logic == "negation") {
+		Core? inner = vals.length > 0 ? asCore(vals[0]) : null;
+		return inner != null && alwaysTruth(inner, !truth);
+	}
+	if (logic.isEmpty) {
+		return false;
+	}
+	bool wantAll = logic == (truth ? "conjunction" : "disjunction");
+	if (wantAll) {
+		for v in vals {
+			Core? c = asCore(v);
+			if (c == null || !alwaysTruth(c, truth)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	for v in vals {
+		Core? c = asCore(v);
+		if (c != null && alwaysTruth(c, truth)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public Core? loopTestOf(Core loop) {
+	for pair in operandsOf(loop) {
+		var (p, c) = pair;
+		if (p.takes == "value" && p.guard == null) {
+			return c;
+		}
+	}
+	return null;
+}
+
+public bool endsCode(CoreVal code, string leaves = "") {
+	Vector<CoreVal>? lst = asList(code);
+	if (lst != null) {
+		for each in lst {
+			if (endsCode(each, leaves)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	Core? c = asCore(code);
+	if (c == null) {
+		return false;
+	}
+	Vector<CoreVal>? vals = c.values;
+	if (vals == null) {
+		return false;
+	}
+	if (!leaves.isEmpty) {
+		Annotation? lv = c.feature.annotation("exits");
+		if (lv != null && (leaves == "any" || lv.words().has("loop"))) {
+			return true;
+		}
+	}
+	if (c.feature.hasHandles) {
+		CoreVal gVal = vals[c.feature.handlesGuarded];
+		CoreVal hVal = vals[c.feature.handlesHandlers];
+		CoreVal cVal = vals[c.feature.handlesCleanup];
+		Vector<CoreVal>? cList = asList(cVal);
+		bool hasClean = cList != null ? !cList.isEmpty : asCore(cVal) != null;
+		if (hasClean && endsCode(cVal, leaves)) {
+			return true;
+		}
+		if (leaves != "any" && hasClean && escapesCode(cVal, true, leaves.isEmpty)) {
+			return false;
+		}
+		if (!endsCode(gVal, leaves)) {
+			return false;
+		}
+		Vector<CoreVal> hs = asList(hVal) || [hVal];
+		for h in hs {
+			if (!endsCode(h, leaves)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (c.feature.loops) {
+		Core? test = loopTestOf(c);
+		CoreVal? body = markedVal(c, "loop");
+		return test != null && alwaysTruth(test, true) && (body == null || !escapesCode(body, true, false));
+	}
+	Annotation? term = c.feature.annotation("terminates");
+	if (term == null) {
+		return false;
+	}
+	string? allParam = term.namedText("all");
+	if (allParam != null) {
+		i64? idx = c.feature.byName[allParam];
+		if (idx == null || idx >= vals.length) {
+			return false;
+		}
+		Vector<CoreVal>? items = asList(vals[idx]);
+		if (items == null || items.isEmpty) {
+			return false;
+		}
+		string innerLeaves = leaves == "any" ? "loop" : leaves;
+		for item in items {
+			if (!endsCode(item, innerLeaves)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	for v in term.values {
+		string pname = annValueText(v);
+		i64? idx = c.feature.byName[pname];
+		if (idx == null || idx >= vals.length || !endsCode(vals[idx], leaves)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool returnsNode(Language lang, Core core) {
+	Annotation? left = core.feature.annotation("terminates");
+	return left != null && left.values.isEmpty && left.named.isEmpty && !core.feature.effects.contains(lang.errorEffect);
+}
+
+public bool catchesAll(Language lang, Core node) {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null || !node.feature.hasHandles || node.feature.handlesEffect != lang.errorEffect) {
+		return false;
+	}
+	Vector<CoreVal> handlers = asList(vals[node.feature.handlesHandlers]) || [vals[node.feature.handlesHandlers]];
+	for hv in handlers {
+		Core? h = asCore(hv);
+		if (h == null) {
+			continue;
+		}
+		for p in h.feature.parameters {
+			string? sub = p.subtype;
+			if (sub != null) {
+				var (_, res) = h.resolve(lang, p.of);
+				if (res == sub) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}

@@ -1,0 +1,627 @@
+//! Declaration interface extraction, type-expression reading, mentions, and synthesized member generation.
+//! Mirrors `interface.py`, `type_names.py` (parse-time helpers), and `synthesized.py`.
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+
+public class FieldDecl {
+	public const string name;
+	public const string typeText;
+	public const string access;
+	public const bool uninitialized;
+	public const i64 token;
+	public const bool weak;
+	public const AstNode? typeTree;
+	public const AstNode? initTree;
+
+	public FieldDecl(string name, string typeText, string access, bool uninitialized, i64 token, bool weak, AstNode? typeTree = null, AstNode? initTree = null) {
+		self.name = name;
+		self.typeText = typeText;
+		self.access = access;
+		self.uninitialized = uninitialized;
+		self.token = token;
+		self.weak = weak;
+		self.typeTree = typeTree;
+		self.initTree = initTree;
+	}
+}
+
+public class StaticFieldDecl {
+	public const string name;
+	public const string typeText;
+	public const string access;
+	public const bool isConst;
+	public const i64 token;
+
+	public StaticFieldDecl(string name, string typeText, string access, bool isConst, i64 token) {
+		self.name = name;
+		self.typeText = typeText;
+		self.access = access;
+		self.isConst = isConst;
+		self.token = token;
+	}
+}
+
+public class RawVariant {
+	public const string name;
+	public const i64 token;
+	public const string? lit;
+	public const bool negative;
+	public const Vector<string>? fnParams;
+	public const Vector<string>? fnLabels;
+	public const Vector<i64>? fnDefaults;
+
+	public RawVariant(string name, i64 token, string? lit, bool negative, Vector<string>? fnParams = null, Vector<string>? fnLabels = null, Vector<i64>? fnDefaults = null) {
+		self.name = name;
+		self.token = token;
+		self.lit = lit;
+		self.negative = negative;
+		self.fnParams = fnParams;
+		self.fnLabels = fnLabels;
+		self.fnDefaults = fnDefaults;
+	}
+}
+
+public class VariantFnDecl {
+	public const string name;
+	public const Vector<string> parameters;
+	public const Vector<string> labels;
+	public const Vector<i64> defaults;
+	public const i64 tag;
+
+	public VariantFnDecl(string name, Vector<string> parameters, Vector<string> labels, Vector<i64> defaults, i64 tag) {
+		self.name = name;
+		self.parameters = parameters;
+		self.labels = labels;
+		self.defaults = defaults;
+		self.tag = tag;
+	}
+}
+
+public class DeclInterface {
+	public string? name = null;
+	public i64 token = 0;
+	public string label = "";
+	public string kind = "";
+	public string feature = "";
+	public string? result = null;
+	public bool entry = false;
+	public Vector<string> parameters = [];
+	public Vector<string> labels = [];
+	public Vector<i64> defaults = [];
+	public Vector<string?> defaultConstants = [];
+	public Map<i64, Vector<string>> placed = {}; // paramIdx -> [patternStr, leafTexts...]
+	public Vector<FieldDecl> fields = [];
+	public Vector<StaticFieldDecl> staticFields = [];
+	public Map<string, (string, string, string)> wholes = {}; // staticField -> (type, access, wholeExpr)
+	public string? whole = null;
+	public bool isObject = false;
+	public string access = "";
+	public Vector<(string, string?, i64)> rawGenerics = [];
+	public Vector<(string, string?)> generics = [];
+	public Vector<(string, string, i64)> rawConstraints = [];
+	public Vector<(string, string)> constraints = [];
+	public Vector<string> categories = [];
+	public i32 referenceCounted = 0; // -1 = false, 0 = none (value struct), 1 = true (heap)
+	public bool constructed = false;
+	public bool hasBody = false;
+	public bool isConstructor = false;
+	public bool isAbstract = false;
+	public bool overrides = false;
+	public bool isVirtual = false;
+	public bool isInline = false;
+	public bool isMutating = false;
+	public string accessor = "";
+	public bool closes = false;
+	public Vector<i64> closesParams = [];
+	public bool hasNativeNames = false;
+	public Vector<string> nativeNames = [];
+	public string? extendsType = null;
+	public string? underlying = null;
+	public Vector<string> implementsTypes = [];
+	public Vector<string> effects = [];
+	public Vector<string> forbids = [];
+	public Vector<string> promises = [];
+	public string? layoutName = null;
+	public i64 align = 0;
+	public Vector<string> traced = [];
+	public Vector<string> closing = [];
+	public Map<string, (i64, i64?)?> consts = {}; // const field name -> optional (min, max?)
+	public Vector<(i64, i64, i64?)> paramRanges = [];
+	public (i64, i64?)? resultRange = null;
+	public Vector<(string, string, string)> proven = [];
+	public Vector<i64> contractTokens = [];
+	public Vector<i64> lazy = [];
+	public Vector<i64> exclusiveParams = [];
+	public string exclusive = "";
+	public Vector<i64>? testLimits = null;
+	public (string, string)? exported = null;
+	public bool memberwise = false;
+	public bool derived = false;
+	public bool stored = false;
+	public string? backing = null;
+	public string? spareCategory = null;
+	public string? zeroCategory = null;
+	public i64? spare = null;
+	public Vector<RawVariant> rawVariants = [];
+	public Map<string, i64> variants = {};
+	public Vector<VariantFnDecl> variantFunctions = [];
+	public Vector<(i64, string)> errors = [];
+
+	public DeclInterface() {}
+}
+
+public Vector<(Parameter, AstNode)> childrenOf(Language lang, AstNode node) {
+	Vector<(Parameter, AstNode)> out = [];
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return out;
+	}
+	Feature f = g.patterns[node.pattern][0];
+	for (i64 i = 0; i < f.order.length && i < node.children.length; i += 1) {
+		out.push((f.parameters[f.order[i]], node.children[i]));
+	}
+	return out;
+}
+
+public Vector<AstNode> astNodes(AstNode child) {
+	return child.tag == AST_MANY ? child.children : [child];
+}
+
+public AstNode? byItself(Language lang, AstNode node) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return null;
+	}
+	Feature first = g.patterns[node.pattern][0];
+	if (first.kind == VALUE_KIND || first.annotation("variant") != null) {
+		return null;
+	}
+	Vector<(Parameter, AstNode)> kids = childrenOf(lang, node);
+	for pair in kids {
+		var (p, _) = pair;
+		if (p.has("body") || (p.has("declares") && p.kind == "Function")) {
+			return node;
+		}
+	}
+	for pair in kids {
+		var (p, ch) = pair;
+		if (p.takes != "value" && p.takes != TYPE_KIND) {
+			for each in astNodes(ch) {
+				if (each.tag == AST_NODE) {
+					AstNode? found = byItself(lang, each);
+					if (found != null) {
+						return found;
+					}
+				}
+			}
+		}
+	}
+	return null;
+}
+
+public void splitMembers(Language lang, AstNode node, string? owner, Vector<(AstNode, AstNode)> found) {
+	Vector<(Parameter, AstNode)> params = childrenOf(lang, node);
+	string? curOwner = owner;
+	for pair in params {
+		var (p, ch) = pair;
+		if (p.has("declares") && p.kind == "TypeName" && ch.tag == AST_LEAF) {
+			curOwner = ch.text;
+			break;
+		}
+	}
+	for (i64 pos = 0; pos < params.length; pos += 1) {
+		var (p, ch) = params[pos];
+		if (p.has("body") || p.takes == "value" || p.takes == TYPE_KIND) {
+			continue;
+		}
+		if (ch.tag == AST_MANY) {
+			for (i64 idx = 0; idx < ch.children.length; idx += 1) {
+				AstNode each = ch.children[idx];
+				AstNode? mem = (curOwner != null && each.tag == AST_NODE) ? byItself(lang, each) : null;
+				if (mem != null) {
+					AstNode stub = AstNode.makeMember(mem.pattern, each.at);
+					ch.children[idx] = stub;
+					found.push((each, stub));
+				} else if (each.tag == AST_NODE) {
+					splitMembers(lang, each, curOwner, found);
+				}
+			}
+		} else if (pos < node.children.length) {
+			AstNode each = node.children[pos];
+			AstNode? mem = (curOwner != null && each.tag == AST_NODE) ? byItself(lang, each) : null;
+			if (mem != null) {
+				AstNode stub = AstNode.makeMember(mem.pattern, each.at);
+				node.children[pos] = stub;
+				found.push((each, stub));
+			} else if (each.tag == AST_NODE) {
+				splitMembers(lang, each, curOwner, found);
+			}
+		}
+	}
+}
+
+public AstNode renumberAst(AstNode node, Function<i64(i64)> mapTok) {
+	if (node.tag == AST_NODE) {
+		node.at = mapTok(node.at);
+		node.first = mapTok(node.first);
+		for ch in node.children {
+			renumberAst(ch, mapTok);
+		}
+		return node;
+	}
+	if (node.tag == AST_MANY) {
+		for ch in node.children {
+			renumberAst(ch, mapTok);
+		}
+		return node;
+	}
+	node.at = mapTok(node.at);
+	return node;
+}
+
+public Vector<i64> collectTokenNumbers(AstNode node) {
+	Set<i64> seen = Set<i64>();
+	for n in astBelow(node) {
+		if (n.tag == AST_NODE) {
+			seen.add(n.at);
+			seen.add(n.first);
+		} else if (n.tag != AST_MANY) {
+			seen.add(n.at);
+		}
+	}
+	Vector<i64> out = seen.toVector();
+	out.sort();
+	return out;
+}
+
+public AstNode unplacedAst(AstNode tree, Function<i64(i64)>? placeFn = null) {
+	if (tree.tag == AST_LEAF) {
+		i64 tok = placeFn != null ? placeFn(tree.at) : 0;
+		return AstNode.makeLeaf(tok, tree.text);
+	}
+	if (tree.tag == AST_MANY) {
+		Vector<AstNode> items = [];
+		for ch in tree.children {
+			items.push(unplacedAst(ch, placeFn));
+		}
+		return AstNode.makeMany(items);
+	}
+	if (tree.tag == AST_NODE) {
+		Vector<AstNode> kids = [];
+		for ch in tree.children {
+			kids.push(unplacedAst(ch, placeFn));
+		}
+		i64 at = placeFn != null ? placeFn(tree.at) : 0;
+		i64 first = placeFn != null ? placeFn(tree.first) : 0;
+		return AstNode.makeNode(tree.pattern, at, first, kids);
+	}
+	return tree.cloneShallow();
+}
+
+public string collectEffectsAst(Language lang, AstNode node, Vector<string> effectsOut, Vector<string> forbidsOut) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return "";
+	}
+	Feature feat = g.patterns[node.pattern][0];
+	Vector<string> named = [];
+	Vector<(Parameter, AstNode)> kids = childrenOf(lang, node);
+	for pair in kids {
+		var (p, ch) = pair;
+		if (p.takes == "Annotation" && ch.tag == AST_LEAF) {
+			named.push(ch.text);
+		}
+	}
+	for f in feat.forbids {
+		if (!forbidsOut.contains(f)) {
+			forbidsOut.push(f);
+		}
+	}
+	for n in named {
+		string tag = f":{n}";
+		if (!forbidsOut.contains(tag)) {
+			forbidsOut.push(tag);
+		}
+	}
+	if (!feat.effects.isEmpty) {
+		Vector<string> sub = [];
+		for pair in kids {
+			var (p, ch) = pair;
+			if (p.takes == "code") {
+				for e in astNodes(ch) {
+					if (e.tag == AST_NODE && !g.patterns[e.pattern][0].effects.isEmpty) {
+						sub.push(g.patterns[e.pattern][0].label);
+					}
+				}
+			}
+		}
+		for eff in feat.effects {
+			if (!sub.isEmpty) {
+				for lbl in sub {
+					string tag = f"{eff}:{lbl}";
+					if (!effectsOut.contains(tag)) {
+						effectsOut.push(tag);
+					}
+				}
+			} else if (!effectsOut.contains(eff)) {
+				effectsOut.push(eff);
+			}
+		}
+	}
+	StringBuilder sb = StringBuilder();
+	sb.append(feat.label);
+	for n in named {
+		sb.append(n);
+	}
+	return sb.toString();
+}
+
+bool isStepRole(string role) {
+	return role == "plus" || role == "minus" || role == "times" || role == "dividedBy" || role == "remainder";
+}
+
+public string constantExpr(Language lang, AstNode node, Function<string(AstNode)>? leafFn = null) {
+	if (node.tag != AST_NODE) {
+		if (leafFn != null) {
+			return leafFn(node);
+		}
+		return node.text;
+	}
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return "";
+	}
+	Vector<Feature> features = g.patterns[node.pattern];
+	Feature f0 = features[0];
+	string role = "";
+	bool hasSame = false;
+	for f in features {
+		if (role.isEmpty && isStepRole(f.bounds)) {
+			role = f.bounds;
+		}
+		if (f.bounds == "same") {
+			hasSame = true;
+		}
+	}
+	if (!role.isEmpty || hasSame) {
+		Vector<string> ops = [];
+		for ch in node.children {
+			string v = constantExpr(lang, ch, leafFn);
+			if (v.isEmpty) {
+				return "";
+			}
+			ops.push(v);
+		}
+		if (!role.isEmpty && ops.length >= 2) {
+			return workedOut(f"@{role}({ops[0]};{ops[1]})");
+		}
+		return !ops.isEmpty ? ops[0] : "";
+	}
+	if (node.children.length == 1 && node.children[0].tag == AST_LEAF && !f0.order.isEmpty) {
+		string txt = node.children[0].text;
+		Parameter p0 = f0.parameters[f0.order[0]];
+		if (p0.kind == "Number") {
+			NumBound nb = parseNumberLiteral(txt);
+			if (!nb.isFloat) {
+				if (p0.has("negative")) {
+					return nb.isNeg ? f"{nb.mag}" : f"-{nb.mag}";
+				}
+				return nb.isNeg ? f"-{nb.mag}" : f"{nb.mag}";
+			}
+			return "";
+		}
+		if (p0.kind == "Character") {
+			string un = unescapeText(txt, '\'');
+			if (!un.isEmpty) {
+				// Decode first Unicode code point
+				i64 cp = i64(un.byteAt(0));
+				if ((cp & 0x80) != 0 && un.length >= 2) {
+					if ((cp & 0xE0) == 0xC0) {
+						cp = ((cp & 0x1F) << 6) | i64(un.byteAt(1) & 0x3F);
+					} else if ((cp & 0xF0) == 0xE0 && un.length >= 3) {
+						cp = ((cp & 0x0F) << 12) | (i64(un.byteAt(1) & 0x3F) << 6) | i64(un.byteAt(2) & 0x3F);
+					} else if ((cp & 0xF8) == 0xF0 && un.length >= 4) {
+						cp = ((cp & 0x07) << 18) | (i64(un.byteAt(1) & 0x3F) << 12) | (i64(un.byteAt(2) & 0x3F) << 6) | i64(un.byteAt(3) & 0x3F);
+					}
+				}
+				return f"{cp}";
+			}
+			return "";
+		}
+		if (p0.kind == "Variable") {
+			return leafFn != null ? leafFn(node.children[0]) : txt;
+		}
+		return "";
+	}
+	if (node.children.length == 2 && f0.order.length >= 2 && f0.parameters[f0.order[1]].kind == "Field" && node.children[1].tag == AST_LEAF) {
+		AstNode owner = (node.children[0].tag == AST_NODE && node.children[0].children.length == 1) ? node.children[0].children[0] : node.children[0];
+		if (owner.tag == AST_LEAF) {
+			AstNode combined = AstNode.makeLeaf(owner.at, f"{owner.text}.{node.children[1].text}");
+			return leafFn != null ? leafFn(combined) : combined.text;
+		}
+	}
+	return "";
+}
+
+public string quotedExpr(Language lang, AstNode node) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE || node.children.length != 1) {
+		return "";
+	}
+	Feature lit = g.patterns[node.pattern][0];
+	if (lit.parameters.isEmpty || lit.parameters[0].takes != "String") {
+		return "";
+	}
+	if (lang.texts.has(lit.result) && node.children[0].tag == AST_LEAF) {
+		return node.children[0].text;
+	}
+	return "";
+}
+
+public string writtenType(Language lang, AstNode node, Function<string(AstNode)>? leafFn = null, Function<string(AstNode)>? lengthFn = null) {
+	if (node.tag == AST_MANY) {
+		Vector<string> parts = [];
+		for each in node.children {
+			parts.push(writtenType(lang, each, leafFn, lengthFn));
+		}
+		return string.join(parts, ",");
+	}
+	if (node.tag != AST_NODE) {
+		string res = "";
+		if (node.tag == AST_LEAF && !node.text.isEmpty && node.text.byteAt(0) >= '0' && node.text.byteAt(0) <= '9') {
+			NumBound nb = parseNumberLiteral(node.text);
+			res = nb.isNeg ? f"-{nb.mag}" : f"{nb.mag}";
+		} else {
+			res = leafFn != null ? leafFn(node) : node.text;
+		}
+		return lang.aliases[res] || res;
+	}
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return "";
+	}
+	Feature feat = g.patterns[node.pattern][0];
+	string? featOf = feat.of;
+	if (featOf == null) {
+		for (i64 ci = 0; ci < feat.order.length && ci < node.children.length; ci += 1) {
+			if (feat.parameters[feat.order[ci]].kind == TYPE_KIND) {
+				return writtenType(lang, node.children[ci], leafFn, lengthFn);
+			}
+		}
+		return "";
+	}
+	if (feat.right) {
+		Vector<string> lengths = [];
+		AstNode cur = node;
+		while (cur.tag == AST_NODE && g.patterns[cur.pattern][0].right && cur.children.length >= 2) {
+			lengths.push(constantExpr(lang, cur.children[1], lengthFn));
+			cur = cur.children[0];
+		}
+		string made = writtenType(lang, cur, leafFn, lengthFn);
+		var (head, _) = splitType(featOf);
+		for len in lengths {
+			made = f"{head}<{made},{len}>";
+		}
+		return made;
+	}
+	Vector<Vector<string>> forbids = [];
+	if (!feat.forbids.isEmpty) {
+		forbids.push(feat.forbids.clone());
+	}
+	Map<string, string> found = {};
+	for (i64 ci = 0; ci < feat.order.length && ci < node.children.length; ci += 1) {
+		Parameter p = feat.parameters[feat.order[ci]];
+		AstNode ch = node.children[ci];
+		if (lang.effectKinds.has(p.kind)) {
+			for each in astNodes(ch) {
+				if (each.tag == AST_NODE) {
+					Vector<string> fs = [];
+					Vector<string> dummyEff = [];
+					collectEffectsAst(lang, each, dummyEff, fs);
+					forbids.push(fs);
+				}
+			}
+		} else {
+			string? pof = p.of;
+			if (pof != null) {
+				found[pof] = writtenType(lang, ch, leafFn, lengthFn);
+			}
+		}
+	}
+	var (rawHead, rawArgs) = splitType(featOf);
+	string head = renameTypeNames(rawHead, found);
+	Vector<string> args = [];
+	for a in rawArgs {
+		string renamed = renameTypeNames(a, found);
+		if (!renamed.isEmpty) {
+			args.push(renamed);
+		}
+	}
+	string joinedArgs = string.join(args, ",");
+	string rawMade = !args.isEmpty ? f"{head}<{joinedArgs}>" : head;
+	string made = lang.flat(rawMade);
+	var (already, base) = splitQualifiers(made);
+	bool hasEmptyForbid = false;
+	Vector<string> allForbids = already.clone();
+	for fs in forbids {
+		if (fs.isEmpty) {
+			hasEmptyForbid = true;
+		}
+		for f in fs {
+			allForbids.push(f);
+		}
+	}
+	if (hasEmptyForbid) {
+		return f"@!{base}";
+	}
+	return !forbids.isEmpty ? qualifyType(allForbids, base) : made;
+}
+
+public string? settledDefault(Language lang, AstNode node) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return null;
+	}
+	Feature first = g.patterns[node.pattern][0];
+	if (!first.callable.isEmpty || !first.effects.isEmpty) {
+		return null;
+	}
+	for ch in node.children {
+		if (ch.tag == AST_MANY) {
+			return null;
+		}
+	}
+	bool allScalar = true;
+	for p in first.parameters {
+		if (p.takes != "value" && p.takes != "Number" && p.takes != "Character" && p.takes != "String") {
+			allScalar = false;
+			break;
+		}
+	}
+	if (allScalar) {
+		if (node.children.length >= 2) {
+			return null;
+		}
+		for ch in node.children {
+			if (ch.tag != AST_LEAF) {
+				string? sub = settledDefault(lang, ch);
+				if (sub == null || !sub.isEmpty) {
+					return null;
+				}
+			}
+		}
+		return "";
+	}
+	Vector<AstNode> names = [];
+	for ch in node.children {
+		if (ch.tag == AST_LEAF) {
+			names.push(ch);
+		} else if (ch.tag == AST_NODE && ch.children.length == 1) {
+			names.push(ch.children[0]);
+		}
+	}
+	if (names.length == 2 && node.children.length == 2 && names[0].tag == AST_LEAF && names[1].tag == AST_LEAF) {
+		return f"{names[0].text}.{names[1].text}";
+	}
+	return null;
+}
+
+public bool isLiteralDefault(Language lang, AstNode node) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return false;
+	}
+	Feature first = g.patterns[node.pattern][0];
+	for p in first.parameters {
+		if (p.takes != "Number" && p.takes != "Character" && p.takes != "String") {
+			return false;
+		}
+	}
+	string? s = settledDefault(lang, node);
+	return s != null && s.isEmpty;
+}

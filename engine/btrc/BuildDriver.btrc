@@ -1,0 +1,521 @@
+//! Whole-program emission, transitive generic instance assembly, C rendering, and toolchain linking (`program.py`).
+
+import Library.System.{Directory, Env, File, Path, Process};
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.Effects;
+import Btrcc.Manifest;
+import Btrcc.ModuleParser;
+import Btrcc.Program;
+import Btrcc.Sections;
+import Btrcc.WriterBase;
+
+public bool forwardCanFail(Compiler c, string path, string label, i64 n, Vector<string> concreteTypes) {
+	CheckResult first = c.checkDecl(path, label, n, concreteTypes);
+	Set<string> seen = Set<string>();
+	Set<string> fails = cloneSet(first.emitOut.fails);
+	while (!fails.isEmpty && !fails.has("\u{1}0")) {
+		for (i64 i = 0; i < fails.length; i += 1) {
+			seen.add(fails.get(i));
+		}
+		Set<string> next = Set<string>();
+		for (i64 i = 0; i < fails.length; i += 1) {
+			string fk = fails.get(i);
+			i64 sep = fk.indexOf("\u{1}");
+			if (sep < 0) {
+				continue;
+			}
+			string flbl = fk.slice(0, sep);
+			i64 fn = i64(parseNumberLiteral(fk.sliceFrom(sep + 1)).mag);
+			CheckResult sub = c.checkDecl(path, flbl, fn, []);
+			for (i64 j = 0; j < sub.emitOut.fails.length; j += 1) {
+				string sf = sub.emitOut.fails.get(j);
+				if (!seen.has(sf)) {
+					next.add(sf);
+				}
+			}
+		}
+		fails = next;
+	}
+	return !fails.isEmpty;
+}
+
+public ForwardOut? resolvedForward(Compiler c, string path, string label, i64 n, Vector<string> concreteTypes) {
+	CheckResult cr = c.checkDecl(path, label, n, concreteTypes);
+	if (!cr.diagnostics.isEmpty) {
+		return null;
+	}
+	bool canFail = forwardCanFail(c, path, label, n, concreteTypes);
+	ForwardOut src = cr.emitOut.forward;
+	ForwardOut out = ForwardOut();
+	out.includes = src.includes;
+	out.uses = src.uses;
+	out.needs = src.needs;
+	out.layoutDep = src.layoutDep;
+	out.isInline = src.isInline;
+	for (i64 i = 0; i < src.sections.length; i += 1) {
+		string secName = src.sections.keyAt(i);
+		string rawText = resolveLinesInText(c, path, label, n, src.sections.valueAt(i));
+		out.sections[secName] = resolveForwardMarker(rawText, canFail);
+	}
+	return out;
+}
+
+public string renderModuleC(Compiler c, string modName, Vector<CheckResult> made, Vector<ForwardOut> forwardsArg, Vector<Map<string, string>> absent, Set<string> yesKeeps) {
+	// Stable sort forwards by `isInline` (`false` before `true`)
+	Vector<ForwardOut> forwards = [];
+	for f in forwardsArg {
+		if (!f.isInline) {
+			forwards.push(f);
+		}
+	}
+	for f in forwardsArg {
+		if (f.isInline) {
+			forwards.push(f);
+		}
+	}
+	Map<string, Vector<string>> sections = {};
+	for sec in c.target.sections {
+		Vector<SectionEntry> entries = [];
+		for each in made {
+			for item in each.emitOut.needs[sec] || [] {
+				entries.push(item);
+			}
+		}
+		for f in forwards {
+			for item in f.needs[sec] || [] {
+				entries.push(item);
+			}
+		}
+		for f in forwards {
+			string? stxt = f.sections[sec];
+			if (stxt != null) {
+				var ld = f.layoutDep;
+				if (ld != null) {
+					var (sym, deps) = ld;
+					entries.push(SectionEntry(stxt, sym, deps));
+				} else {
+					entries.push(SectionEntry(stxt));
+				}
+			}
+		}
+		for ab in absent {
+			string? atxt = ab[sec];
+			if (atxt != null) {
+				entries.push(SectionEntry(atxt));
+			}
+		}
+		sections[sec] = orderSection(entries);
+	}
+	Set<string> headerSet = Set<string>();
+	for each in made {
+		for h in each.emitOut.includes {
+			headerSet.add(h);
+		}
+	}
+	for f in forwards {
+		for h in f.includes {
+			headerSet.add(h);
+		}
+	}
+	Vector<string> headers = headerSet.toVector();
+	headers.sort();
+	Vector<string> defs = [];
+	for each in made {
+		if (!each.emitOut.definition.isEmpty) {
+			defs.push(each.emitOut.definition);
+		}
+	}
+	string raw = c.target.renderModule(modName, headers, sections, defs);
+	return answerQuestions(raw, yesKeeps);
+}
+
+public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
+	CompileOutput result = CompileOutput();
+	Vector<string> modules = c.discoverReachable();
+	// 1. Check all declarations of all reachable modules and collect direct uses + vtable entries
+	Map<string, Vector<(string, i64)>> modDecls = {};
+	Map<string, DeclUseKey> allInstances = {};
+	Vector<VtableEntryOut> allEntries = [];
+	Vector<DeclEffectSummary> allSummaries = [];
+	Set<string> allAsks = Set<string>();
+	for path in modules {
+		ParsedFile pf = c.parsePath(path);
+		for d in pf.diagnostics {
+			var (line, col, code, msg) = d;
+			result.diagnostics.push(f"{path}:{line}:{col}: error {code}: {msg}");
+		}
+		ModuleScope sc = c.scopeOf(path);
+		for u in sc.unknown {
+			var (line, col, msg) = u;
+			result.diagnostics.push(f"{path}:{line}:{col}: error E0112: {msg}");
+		}
+		if (!pf.diagnostics.isEmpty) {
+			continue;
+		}
+		Vector<(string, i64)> dlist = [];
+		for pd in pf.declarations {
+			dlist.push((pd.label, pd.n));
+			CheckResult cr = c.checkDecl(path, pd.label, pd.n, []);
+			for diag in cr.diagnostics {
+				var (tok, code, msg) = diag;
+				i64 ln = c.lineOfDeclToken(path, pd.label, pd.n, tok);
+				result.diagnostics.push(f"{path}:{ln}:1: error {code}: {msg}");
+			}
+			DeclEffectSummary? es = cr.effectSum;
+			if (es != null) {
+				allSummaries.push(es);
+			}
+			for (i64 ai = 0; ai < cr.emitOut.asks.length; ai += 1) {
+				allAsks.add(cr.emitOut.asks.get(ai));
+			}
+			for e in cr.emitOut.entries {
+				allEntries.push(e);
+			}
+			for u in cr.emitOut.uses {
+				if (!u.types.isEmpty) {
+					allInstances[u.keyString()] = u;
+				}
+			}
+		}
+		modDecls[path] = dlist;
+	}
+	if (!result.diagnostics.isEmpty) {
+		return result;
+	}
+	// 2. Transitively check generic instances + live vtable entries
+	Set<string> checkedInsts = Set<string>();
+	bool progress = true;
+	while (progress) {
+		progress = false;
+		Vector<DeclUseKey> keys = [];
+		for (i64 i = 0; i < allInstances.length; i += 1) {
+			string k = allInstances.keyAt(i);
+			if (!checkedInsts.has(k)) {
+				keys.push(allInstances.valueAt(i));
+			}
+		}
+		for uk in keys {
+			checkedInsts.add(uk.keyString());
+			progress = true;
+			string? ipath = c.table.names[uk.module];
+			if (ipath == null) {
+				continue;
+			}
+			CheckResult cr = c.checkDecl(ipath, uk.label, uk.n, uk.types);
+			for diag in cr.diagnostics {
+				var (tok, code, msg) = diag;
+				i64 ln = c.lineOfDeclToken(ipath, uk.label, uk.n, tok);
+				result.diagnostics.push(f"{ipath}:{ln}:1: error {code}: {msg}");
+			}
+			DeclEffectSummary? es = cr.effectSum;
+			if (es != null) {
+				allSummaries.push(es);
+			}
+			for (i64 ai = 0; ai < cr.emitOut.asks.length; ai += 1) {
+				allAsks.add(cr.emitOut.asks.get(ai));
+			}
+			for e in cr.emitOut.entries {
+				allEntries.push(e);
+			}
+			for u in cr.emitOut.uses {
+				if (!u.types.isEmpty && !allInstances.has(u.keyString())) {
+					allInstances[u.keyString()] = u;
+				}
+			}
+		}
+		for e in allEntries {
+			if (allInstances.has(e.targetFn.keyString())) {
+				continue;
+			}
+			for caller in e.callers {
+				if (allInstances.has(caller.keyString())) {
+					allInstances[e.targetFn.keyString()] = e.targetFn;
+					progress = true;
+					break;
+				}
+			}
+		}
+	}
+	if (!result.diagnostics.isEmpty || outDir == null) {
+		return result;
+	}
+	// 3. Whole-program keeps (`\1...\1`) resolution
+	Set<string> yesKeeps = !allAsks.isEmpty ? resolveKeeps(allSummaries, allAsks, c.language) : Set<string>();
+	Directory.createAll(outDir);
+	// 4. Emit per-module C files
+	for path in modules {
+		string mod = c.table.modules[path] || "";
+		Vector<(string, i64)> dlist = modDecls[path] || [];
+		if (dlist.isEmpty) {
+			continue;
+		}
+		Vector<CheckResult> made = [];
+		bool anyDef = false;
+		Vector<DeclUseKey> ownKeys = [];
+		for pair in dlist {
+			var (lbl, nn) = pair;
+			CheckResult cr = c.checkDecl(path, lbl, nn, []);
+			CheckResult copy = CheckResult();
+			copy.emitOut = cr.emitOut;
+			if (!cr.emitOut.definition.isEmpty) {
+				anyDef = true;
+				copy.emitOut.definition = resolveLinesInText(c, path, lbl, nn, cr.emitOut.definition);
+			}
+			made.push(copy);
+			ownKeys.push(DeclUseKey(mod, lbl, nn));
+		}
+		if (!anyDef) {
+			continue;
+		}
+		string text = assembleFile(c, mod, made, ownKeys, allInstances, yesKeeps);
+		string outPath = Path.join(outDir, f"{mod}.{c.target.extension}");
+		File.writeText(outPath, text);
+		result.emittedFiles.push(outPath);
+	}
+	// 5. Emit per-module generic instance files (`instances/<Module>.c`)
+	Map<string, Vector<DeclUseKey>> byMod = {};
+	for (i64 i = 0; i < allInstances.length; i += 1) {
+		DeclUseKey uk = allInstances.valueAt(i);
+		Vector<DeclUseKey>? lst = byMod[uk.module];
+		if (lst == null) {
+			byMod[uk.module] = [uk];
+		} else {
+			lst.push(uk);
+		}
+	}
+	if (!byMod.isEmpty) {
+		string instDir = Path.join(outDir, "instances");
+		Directory.createAll(instDir);
+		Vector<string> modNames = byMod.keys();
+		modNames.sort();
+		for mod in modNames {
+			string? mpath = c.table.names[mod];
+			if (mpath == null) {
+				continue;
+			}
+			Vector<DeclUseKey> mine = byMod[mod] || [];
+			mine.sortBy((DeclUseKey a, DeclUseKey b) => compareDeclKeys(a, b));
+			Vector<CheckResult> made = [];
+			for uk in mine {
+				CheckResult cr = c.checkDecl(mpath, uk.label, uk.n, uk.types);
+				CheckResult copy = CheckResult();
+				copy.emitOut = cr.emitOut;
+				if (!cr.emitOut.definition.isEmpty) {
+					copy.emitOut.definition = resolveLinesInText(c, mpath, uk.label, uk.n, cr.emitOut.definition);
+				}
+				made.push(copy);
+			}
+			string text = assembleFile(c, f"{mod} instances", made, mine, allInstances, yesKeeps);
+			string outPath = Path.join(instDir, f"{mod}.{c.target.extension}");
+			File.writeText(outPath, text);
+			result.emittedFiles.push(outPath);
+		}
+	}
+	return result;
+}
+
+string assembleFile(Compiler c, string label, Vector<CheckResult> made, Vector<DeclUseKey> ownKeys, Map<string, DeclUseKey> liveInstances, Set<string> yesKeeps) {
+	Vector<ForwardOut> forwards = [];
+	Set<string> seenKeys = Set<string>();
+	for ok in ownKeys {
+		seenKeys.add(ok.keyString());
+		string? p = c.table.names[ok.module];
+		if (p != null) {
+			ForwardOut? fw = resolvedForward(c, p, ok.label, ok.n, ok.types);
+			if (fw != null) {
+				forwards.push(fw);
+			}
+		}
+	}
+	Map<string, DeclUseKey> direct = {};
+	Vector<Map<string, string>> absent = [];
+	for each in made {
+		for u in each.emitOut.uses {
+			direct[u.keyString()] = u;
+		}
+		for ent in each.emitOut.entries {
+			if (liveInstances.has(ent.targetFn.keyString())) {
+				direct[ent.targetFn.keyString()] = ent.targetFn;
+			} else {
+				absent.push(ent.sections);
+			}
+		}
+	}
+	while (true) {
+		Vector<DeclUseKey> batch = [];
+		for (i64 i = 0; i < direct.length; i += 1) {
+			string k = direct.keyAt(i);
+			if (!seenKeys.has(k)) {
+				batch.push(direct.valueAt(i));
+			}
+		}
+		if (batch.isEmpty) {
+			break;
+		}
+		batch.sortBy((DeclUseKey a, DeclUseKey b) => compareFullDeclKeys(a, b));
+		for cur in batch {
+			seenKeys.add(cur.keyString());
+		}
+		Map<string, DeclUseKey> nextDirect = {};
+		for cur in batch {
+			string? p = c.table.names[cur.module];
+			if (p == null) {
+				continue;
+			}
+			ForwardOut? fw = resolvedForward(c, p, cur.label, cur.n, cur.types);
+			if (fw != null) {
+				forwards.push(fw);
+				for u in fw.uses {
+					nextDirect[u.keyString()] = u;
+				}
+			}
+		}
+		direct = nextDirect;
+	}
+	return renderModuleC(c, label, made, forwards, absent, yesKeeps);
+}
+
+public CompileOutput buildExecutable(Compiler c, string outDir) {
+	CompileOutput res = runEmitOrCheck(c, outDir);
+	if (!res.diagnostics.isEmpty || res.emittedFiles.isEmpty) {
+		return res;
+	}
+	string cc = Env.get("BTRC_CC") || "cc";
+	Vector<string> cflags = c.target.flagsOf("compile", c.profile);
+	Vector<string> lflags = c.target.flagsOf("link", c.profile);
+	string objDir = Path.join(outDir, "objects");
+	Directory.createAll(objDir);
+	Vector<string> objFiles = [];
+	for (i64 i = 0; i < res.emittedFiles.length; i += 1) {
+		string cfile = res.emittedFiles[i];
+		string ofile = Path.join(objDir, f"u{i}.o");
+		Vector<string> args = [];
+		for f in cflags {
+			args.push(f.replace("{directory}", outDir));
+		}
+		args.push("-c");
+		args.push(cfile);
+		args.push("-o");
+		args.push(ofile);
+		ProcessOutput po = Process.run(cc, args);
+		if (!po.isSuccess) {
+			res.diagnostics.push(f"C compiler failed on {cfile}:\n{po.stderr}");
+			return res;
+		}
+		objFiles.push(ofile);
+	}
+	bool hasEntry = false;
+	for path in c.discoverReachable() {
+		if (c.table.owner[path] == c.table.rootPackage) {
+			ParsedFile pf = c.parsePath(path);
+			for pd in pf.declarations {
+				if (pd.entry) {
+					hasEntry = true;
+					break;
+				}
+			}
+			if (hasEntry) {
+				break;
+			}
+		}
+	}
+	if (!hasEntry) {
+		return res;
+	}
+	PackageInfo? rootPkg = c.table.packages[c.table.rootPackage];
+	string binName = rootPkg != null ? rootPkg.name : "program";
+	string binDir = Path.join(outDir, "bin");
+	Directory.createAll(binDir);
+	string binPath = Path.join(binDir, binName);
+	Vector<string> linkArgs = objFiles.clone();
+	for f in lflags {
+		linkArgs.push(f.replace("{directory}", outDir).replace("{file}", binName));
+	}
+	linkArgs.push("-o");
+	linkArgs.push(binPath);
+	ProcessOutput lpo = Process.run(cc, linkArgs);
+	if (!lpo.isSuccess) {
+		res.diagnostics.push(f"C linker failed:\n{lpo.stderr}");
+		return res;
+	}
+	res.executable = binPath;
+	return res;
+}
+
+public string resolveLinesInText(Compiler c, string path, string label, i64 n, string text) {
+	if (text.indexOf("\u{0}") < 0) {
+		return text;
+	}
+	string rel = path.replace("\\", "\\\\").replace("\"", "\\\"");
+	string tpl = c.target.lineTemplate.replace("{file}", rel);
+	string runtime = c.emitLines ? c.target.lineTemplate.replace("{file}", "runtime").replace("{line}", "1") : "";
+	Vector<string> outLines = [];
+	string directive = runtime;
+	for lineText in text.split("\n") {
+		i64 lpos = lineText.indexOf("\u{0}L");
+		if (lpos >= 0) {
+			i64 end = lineText.indexOf("\u{0}", lpos + 2);
+			if (end >= 0) {
+				i64 tok = i64(parseNumberLiteral(lineText.slice(lpos + 2, end)).mag);
+				i64 ln = c.lineOfDeclToken(path, label, n, tok);
+				directive = tpl.replace("{line}", f"{ln}");
+				continue;
+			}
+		}
+		string resolved = replaceNumberMarkers(lineText, (i64 tok) => c.lineOfDeclToken(path, label, n, tok));
+		if (!directive.isEmpty && !lineText.trim().isEmpty) {
+			outLines.push(directive);
+		}
+		outLines.push(resolved);
+		if (lineText.trim().isEmpty) {
+			directive = runtime;
+		}
+	}
+	return string.join(outLines, "\n");
+}
+
+public i64 compareFullDeclKeys(DeclUseKey a, DeclUseKey b) {
+	if (a.module != b.module) {
+		return a.module < b.module ? -1 : 1;
+	}
+	return compareDeclKeys(a, b);
+}
+
+public i64 compareDeclKeys(DeclUseKey a, DeclUseKey b) {
+	if (a.label != b.label) {
+		return a.label < b.label ? -1 : 1;
+	}
+	if (a.n != b.n) {
+		return a.n - b.n;
+	}
+	i64 minLen = a.types.length < b.types.length ? a.types.length : b.types.length;
+	for (i64 i = 0; i < minLen; i += 1) {
+		if (a.types[i] != b.types[i]) {
+			return a.types[i] < b.types[i] ? -1 : 1;
+		}
+	}
+	return a.types.length - b.types.length;
+}
+
+string replaceNumberMarkers(string line, Function<i64(i64)> lineOfTok) {
+	if (line.indexOf("\u{0}N") < 0) {
+		return line;
+	}
+	StringBuilder sb = StringBuilder(line.length);
+	i64 i = 0;
+	while (i < line.length) {
+		if (line.byteAt(i) == 0 && i + 1 < line.length && line.byteAt(i + 1) == 'N') {
+			i64 end = line.indexOf("\u{0}", i + 2);
+			if (end >= 0) {
+				i64 tok = i64(parseNumberLiteral(line.slice(i + 2, end)).mag);
+				sb.append(f"{lineOfTok(tok)}");
+				i = end + 1;
+				continue;
+			}
+		}
+		sb.appendByte(line.byteAt(i));
+		i += 1;
+	}
+	return sb.toString();
+}

@@ -1,0 +1,842 @@
+//! Shorthand body preparation (`lowering.prepare`), language post-init tables (`languages.py`),
+//! and parse-time structural shorthand expansion (`expand_structural`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Parser;
+import Btrcc.Reader;
+
+public Vector<AstNode> bodyNodesOf(Language lang, Feature f) {
+	Vector<AstNode>? trees = lang.bodyTrees[f.name];
+	if (trees != null) {
+		return trees;
+	}
+	Vector<StepSpec>? steps = lang.bodySteps[f.name];
+	if (steps != null) {
+		Vector<AstNode> out = [];
+		for st in steps {
+			AstNode? wt = st.writtenType;
+			if (wt != null) {
+				out.push(wt);
+			}
+			out.push(st.valueNode);
+		}
+		return out;
+	}
+	AstNode? tree = lang.bodyTree[f.name];
+	if (tree != null) {
+		return [tree];
+	}
+	return [];
+}
+
+void collectParamUses(Language lang, AstNode node, bool several, bool assigned, bool guarded, Vector<(i64, bool, bool, bool)> out) {
+	if (node.tag == AST_PARAMETER) {
+		out.push((node.paramIndex, several, assigned, guarded));
+		return;
+	}
+	if (node.tag == AST_MANY) {
+		for each in node.children {
+			collectParamUses(lang, each, true, assigned, guarded, out);
+		}
+		return;
+	}
+	if (node.tag == AST_NODE) {
+		Grammar? g = lang.grammar;
+		if (g == null) {
+			return;
+		}
+		Feature f = g.patterns[node.pattern][0];
+		for (i64 ci = 0; ci < f.order.length && ci < node.children.length; ci += 1) {
+			Parameter p = f.parameters[f.order[ci]];
+			collectParamUses(lang, node.children[ci], false, assigned || p.has("lvalue"), guarded || p.guard != null, out);
+		}
+	}
+}
+
+public Set<string> declaredFieldsOf(Language lang, Vector<AstNode> trees) {
+	Set<string> out = Set<string>();
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return out;
+	}
+	for tree in trees {
+		for node in astBelow(tree) {
+			if (node.tag != AST_NODE) {
+				continue;
+			}
+			Feature f = g.patterns[node.pattern][0];
+			for (i64 ci = 0; ci < f.order.length && ci < node.children.length; ci += 1) {
+				AstNode ch = node.children[ci];
+				Parameter p = f.parameters[f.order[ci]];
+				if (ch.tag == AST_LEAF && p.has("declares") && p.kind == "Field") {
+					out.add(ch.text);
+				}
+			}
+		}
+	}
+	return out;
+}
+
+Vector<StepSpec> prepareSteps(Language lang, Feature feature, Tokens tokens, Map<string, ShorthandParam> params, ParseError firstErr, string where) {
+	Grammar? g = lang.grammar;
+	string? stmtKind = lang.statementKind;
+	if (g == null || stmtKind == null) {
+		throw LanguageError(f"{where}: cannot parse steps");
+	}
+	SourceParser parser = SourceParser(tokens, g, params);
+	Vector<AstNode> statements = [];
+	try {
+		while (tokens.kinds[parser.position] != TOK_END) {
+			statements.push(parser.parseNode(stmtKind));
+		}
+	} catch (ParseError err) {
+		ParseError? pf = parser.furthest;
+		ParseError best = (pf != null && pf.token > firstErr.token) ? pf : firstErr;
+		throw LanguageError(f"{where}: in its body, {best.formatMessage(tokens)}");
+	}
+	Vector<StepSpec> steps = [];
+	AstNode? lastResult = null;
+	for (i64 si = 0; si < statements.length; si += 1) {
+		AstNode st = statements[si];
+		Feature sf = g.patterns[st.pattern][0];
+		AstNode? resultNode = null;
+		AstNode? declaredNode = null;
+		AstNode? writtenNode = null;
+		Vector<AstNode> valueNodes = [];
+		for (i64 ci = 0; ci < sf.order.length && ci < st.children.length; ci += 1) {
+			Parameter p = sf.parameters[sf.order[ci]];
+			AstNode ch = st.children[ci];
+			if (p.has("result")) {
+				resultNode = ch;
+			}
+			if (p.has("declares") && p.takes == "Variable") {
+				declaredNode = ch;
+			}
+			if (p.takes == TYPE_KIND) {
+				writtenNode = ch;
+			}
+			if (p.takes == "value") {
+				valueNodes.push(ch);
+			}
+		}
+		if (resultNode != null) {
+			if (si < statements.length - 1) {
+				throw LanguageError(f"{where}: in its body, the final statement must come last");
+			}
+			lastResult = resultNode;
+			steps.push(StepSpec(null, resultNode, null, null));
+		} else if (declaredNode != null && valueNodes.length == 1) {
+			steps.push(StepSpec(writtenNode, valueNodes[0], declaredNode, null));
+		} else if (sf.order.length == 1 && valueNodes.length == 1 && sf.annotation("terminates") == null && sf.declares.isEmpty) {
+			Vector<(i64, bool, bool, bool)> used = [];
+			collectParamUses(lang, valueNodes[0], false, false, false, used);
+			Vector<i64> reps = [];
+			Set<i64> seenRep = Set<i64>();
+			for u in used {
+				var (idx, _, _, _) = u;
+				if (feature.repeats.has(idx) && feature.parameters[idx].takes != "Arguments" && feature.parameters[idx].takes != "TypeArguments" && !seenRep.has(idx)) {
+					seenRep.add(idx);
+					reps.push(idx);
+				}
+			}
+			steps.push(StepSpec(null, valueNodes[0], null, reps));
+		} else {
+			throw LanguageError(f"{where}: in its body, only a variable declaration, an expression statement and a final result are allowed");
+		}
+	}
+	if (steps.isEmpty || lastResult == null) {
+		throw LanguageError(f"{where}: its body must end with a final result");
+	}
+	return steps;
+}
+
+void checkUses(Language lang, Feature feature, string where) {
+	Vector<(i64, bool, bool, bool)> found = [];
+	Vector<StepSpec>? steps = lang.bodySteps[feature.name];
+	if (steps != null) {
+		for st in steps {
+			Vector<(i64, bool, bool, bool)> part = [];
+			collectParamUses(lang, st.valueNode, false, false, false, part);
+			if (st.repeats == null) {
+				for u in part {
+					var (idx, sev, _, _) = u;
+					if (feature.repeats.has(idx) && !sev) {
+						throw LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go");
+					}
+				}
+			}
+			found.extend(part);
+		}
+	} else {
+		for tree in bodyNodesOf(lang, feature) {
+			collectParamUses(lang, tree, false, false, false, found);
+		}
+	}
+	Map<i64, i64> counts = {};
+	for u in found {
+		var (idx, _, _, _) = u;
+		counts[idx] = (counts[idx] || 0) + 1;
+	}
+	bool hasNonPartsCode = false;
+	bool hasParts = false;
+	for p in feature.parameters {
+		if (p.takes == "code" && !p.has("parts")) {
+			hasNonPartsCode = true;
+		}
+		if (p.has("parts")) {
+			hasParts = true;
+		}
+	}
+	bool keeps = lang.temporary != null && feature.kind == VALUE_KIND && !hasNonPartsCode;
+	if (hasParts) {
+		for (i64 i = 0; i < feature.parameters.length; i += 1) {
+			Parameter p = feature.parameters[i];
+			if (p.has("lvalue") || (keeps && p.takes == "value")) {
+				counts[i] = (counts[i] || 0) + 2;
+			}
+		}
+	}
+	feature.repeated = [];
+	for (i64 i = 0; i < feature.parameters.length; i += 1) {
+		Parameter p = feature.parameters[i];
+		i64 cnt = counts[i] || 0;
+		bool kept = keeps && p.takes == "value" && p.guard == null && !feature.repeats.has(i);
+		bool again = cnt > 1 && (kept || p.has("lvalue"));
+		bool hasGuarded = false;
+		for u in found {
+			var (idx, _, _, g) = u;
+			if (idx == i && g) {
+				hasGuarded = true;
+				break;
+			}
+		}
+		if (again || (kept && !p.has("lvalue") && hasGuarded)) {
+			feature.repeated.push(i);
+		}
+	}
+}
+
+Map<string, AstNode> blankTrees(Language lang, string annName, i64 declaredCount = 0) {
+	Map<string, AstNode> found = {};
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return found;
+	}
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		Feature f = g.patterns[pat][0];
+		if (f.annotation(annName) == null) {
+			continue;
+		}
+		Vector<i64> named = [];
+		bool allDecl = true;
+		for idx in f.order {
+			if (!f.repeats.has(idx)) {
+				named.push(idx);
+				if (!f.parameters[idx].has("declares")) {
+					allDecl = false;
+				}
+			}
+		}
+		if (named.length == declaredCount && allDecl && !found.has(f.kind)) {
+			Vector<AstNode> kids = [];
+			for idx in f.order {
+				if (f.repeats.has(idx)) {
+					kids.push(AstNode.makeMany([]));
+				} else {
+					// Placeholder leaf with empty text; caller replaces with declared TypeName leaf
+					kids.push(AstNode.makeLeaf(0, ""));
+				}
+			}
+			found[f.kind] = AstNode.makeNode(pat, 0, 0, kids);
+		}
+	}
+	return found;
+}
+
+Vector<Vector<(i64, string, i64)>> computeMentioned(Language lang) {
+	Vector<Vector<(i64, string, i64)>> out = [];
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return out;
+	}
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		Vector<Feature> overloads = g.patterns[pat];
+		Vector<PatternOrder> orders = g.orders[pat];
+		Set<string> seenKey = Set<string>();
+		Vector<(i64, string, i64)> names = [];
+		for (i64 oi = 0; oi < overloads.length; oi += 1) {
+			Feature f = overloads[oi];
+			PatternOrder ord = orders[oi];
+			Map<string, string> inside = {};
+			Set<string> insideTargets = Set<string>();
+			for p in f.parameters {
+				Annotation? inAnn = p.annotation("inside");
+				if (inAnn != null && !inAnn.values.isEmpty) {
+					string tgt = annValueText(inAnn.values[0]);
+					inside[p.name] = tgt;
+					insideTargets.add(tgt);
+				}
+			}
+			Map<string, i64> places = {};
+			for (i64 pos = 0; pos < ord.slots.length; pos += 1) {
+				i64? idx = ord.slots[pos];
+				if (idx != null) {
+					places[f.parameters[idx].name] = pos;
+				}
+			}
+			for (i64 pi = 0; pi < places.length; pi += 1) {
+				string pname = places.keyAt(pi);
+				i64 pos = places.valueAt(pi);
+				i64? pIdx = ord.slots[pos];
+				if (pIdx == null) {
+					continue;
+				}
+				Parameter p = f.parameters[pIdx];
+				bool used = !p.has("declares") && !p.has("memberOf");
+				if (p.kind == "Module" && !insideTargets.has(pname)) {
+					string? inOf = inside[pname];
+					i64 outer = inOf != null ? (places[inOf] || -1) : -1;
+					string k = f"{pos}\u{1}Module\u{1}{outer}";
+					if (!seenKey.has(k)) {
+						seenKey.add(k);
+						names.push((pos, "Module", outer));
+					}
+				} else if (used) {
+					Vector<string> looked = [];
+					if (p.kind == "Function") {
+						looked = ["Function"];
+					} else if (p.kind == "TypeName") {
+						looked = ["TypeName", TYPE_KIND];
+					} else if (p.kind == "Variable") {
+						looked = ["TypeName"];
+					} else if (p.kind == "Annotation") {
+						looked = ["Annotation"];
+					}
+					for lk in looked {
+						string k = f"{pos}\u{1}{lk}\u{1}-1";
+						if (!seenKey.has(k)) {
+							seenKey.add(k);
+							names.push((pos, lk, -1));
+						}
+					}
+				} else if (p.has("memberOf") && (p.kind == "Field" || p.kind == "Function")) {
+					string k = f"{pos}\u{1}Member\u{1}-1";
+					if (!seenKey.has(k)) {
+						seenKey.add(k);
+						names.push((pos, "Member", -1));
+					}
+				}
+			}
+		}
+		Feature? readsFeat = lang.reads;
+		if (readsFeat != null && overloads[0].name == readsFeat.name) {
+			Vector<(i64, string, i64)> filtered = [];
+			for item in names {
+				var (_, kind, _) = item;
+				if (kind != TYPE_KIND) {
+					filtered.push(item);
+				}
+			}
+			names = filtered;
+		}
+		names.sortBy((a, b) => {
+			var (a0, a1, a2) = a;
+			var (b0, b1, b2) = b;
+			if (a0 != b0) {
+				return a0 - b0;
+			}
+			if (a1 != b1) {
+				return a1 < b1 ? -1 : 1;
+			}
+			return a2 - b2;
+		});
+		out.push(names);
+	}
+	return out;
+}
+
+void computeOverloadHeads(Language lang) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return;
+	}
+	Set<string> excluded = Set<string>();
+	bool openCoercion = false;
+	for f in lang.implicit {
+		var (h, _) = splitType(f.result);
+		excluded.add(h);
+		Annotation? co = f.annotation("coercion");
+		if (f.generics.has(f.result) && co != null && !co.words().has("lossless") && !co.words().has("subtype")) {
+			openCoercion = true;
+		}
+	}
+	for f in lang.narrowed {
+		if (!f.parameters.isEmpty) {
+			var (h, _) = splitType(f.parameters[0].kind);
+			excluded.add(h);
+		}
+	}
+	for f in lang.features {
+		if (!f.callable.isEmpty) {
+			var (h, _) = splitType(f.result);
+			excluded.add(h);
+		}
+	}
+	lang.patternHeads = [];
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		Vector<Feature> overloads = g.patterns[pat];
+		Vector<PatternOrder> orders = g.orders[pat];
+		if (openCoercion || overloads.length <= 2) {
+			lang.patternHeads.push([]);
+			continue;
+		}
+		Vector<Vector<GuardItem>> guards = [];
+		bool anyGuard = false;
+		for (i64 oi = 0; oi < overloads.length; oi += 1) {
+			Feature f = overloads[oi];
+			PatternOrder ord = orders[oi];
+			Vector<GuardItem> row = [];
+			for (i64 pos = 0; pos < ord.slots.length; pos += 1) {
+				i64? idx = ord.slots[pos];
+				if (idx != null && f.parameters[idx].takes == "value") {
+					var (h, _) = splitType(f.parameters[idx].kind);
+					TypeInfo? ginfo = lang.generic[h];
+					if (ginfo != null && !excluded.has(h)) {
+						row.push(GuardItem(pos, f"{h}<", ginfo.categories));
+						anyGuard = true;
+					}
+				}
+			}
+			guards.push(row);
+		}
+		lang.patternHeads.push(anyGuard ? guards : []);
+	}
+}
+
+void computePreludeUses(Language lang) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return;
+	}
+	Set<string> known = Set<string>();
+	for (i64 i = 0; i < lang.prelude.length; i += 1) {
+		known.add(lang.prelude.valueAt(i));
+	}
+	Map<string, Vector<i64>> namedPat = {};
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		string fname = g.patterns[pat][0].name;
+		Vector<i64>? list = namedPat[fname];
+		if (list == null) {
+			namedPat[fname] = [pat];
+		} else {
+			list.push(pat);
+		}
+	}
+	Map<string, Set<string>> required = {};
+	Map<string, Set<string>> possible = {};
+	Map<string, Set<string>> ops = {};
+	Map<string, Set<i64>> refs = {};
+	Map<string, Set<string>> maybe = {};
+	Set<string> namedFeat = Set<string>();
+	for f in lang.features {
+		if (f.namedArgument) {
+			namedFeat.add(f.name);
+		}
+		Set<string> sigDirect = Set<string>();
+		Vector<string> specs = [f.result];
+		for p in f.parameters {
+			specs.push(p.kind);
+			string? pof = p.of;
+			if (pof != null) {
+				specs.push(pof);
+			}
+			string? psub = p.subtype;
+			if (psub != null) {
+				specs.push(psub);
+			}
+		}
+		for sp in specs {
+			for tn in findTypeNames(sp) {
+				if (known.has(tn)) {
+					sigDirect.add(tn);
+				}
+			}
+		}
+		Vector<string> sigList = sigDirect.toVector();
+		sigList.sort();
+		f.sigPrelude = sigList;
+		Set<string> direct = Set<string>();
+		for s in sigList {
+			direct.add(s);
+		}
+		Set<i64> patterns = Set<i64>();
+		for tree in bodyNodesOf(lang, f) {
+			for node in astBelow(tree) {
+				if (node.tag == AST_NODE) {
+					patterns.add(node.pattern);
+				} else if (node.tag == AST_LEAF) {
+					string? pl = lang.prelude[node.text];
+					if (pl != null) {
+						direct.add(pl);
+					}
+				}
+			}
+		}
+		Set<string> mb = Set<string>();
+		string? oth = f.otherwise;
+		if (oth != null) {
+			mb.add(oth);
+		}
+		Feature? setter = lang.setters[f.name];
+		if (setter != null) {
+			string? sp = setter.part;
+			if (sp != null) {
+				mb.add(sp);
+			}
+			string? spc = setter.partCall;
+			if (spc != null) {
+				mb.add(spc);
+			}
+		}
+		maybe[f.name] = mb;
+		for (i64 mi = 0; mi < mb.length; mi += 1) {
+			Vector<i64>? ps = namedPat[mb.get(mi)];
+			if (ps != null) {
+				for p in ps {
+					patterns.add(p);
+				}
+			}
+		}
+		Set<string> directOps = Set<string>();
+		if (setter != null) {
+			PatternOperatorInfo? sop = lang.setterOperators[setter.name];
+			if (sop != null) {
+				directOps.add(sop.opName);
+			}
+		}
+		for (i64 pi = 0; pi < patterns.length; pi += 1) {
+			PatternOperatorInfo? pop = lang.patternOperators[patterns.get(pi)];
+			if (pop != null) {
+				directOps.add(pop.opName);
+			}
+		}
+		Set<string> possCopy = Set<string>();
+		for (i64 di = 0; di < direct.length; di += 1) {
+			possCopy.add(direct.get(di));
+		}
+		required[f.name] = direct;
+		possible[f.name] = possCopy;
+		ops[f.name] = directOps;
+		refs[f.name] = patterns;
+	}
+	bool changed = true;
+	while (changed) {
+		changed = false;
+		for f in lang.features {
+			Set<i64>? ps = refs[f.name];
+			Set<string>? reqF = required[f.name];
+			Set<string>? posF = possible[f.name];
+			Set<string>? opsF = ops[f.name];
+			Set<string>? mbF = maybe[f.name];
+			if (ps == null || reqF == null || posF == null || opsF == null || mbF == null) {
+				continue;
+			}
+			for (i64 pi = 0; pi < ps.length; pi += 1) {
+				i64 pat = ps.get(pi);
+				Vector<Feature> overloads = g.patterns[pat];
+				// Intersection for must
+				if (!lang.patternOperators.has(pat) && !mbF.has(overloads[0].name)) {
+					Set<string>? firstReq = required[overloads[0].name];
+					if (firstReq != null) {
+						for (i64 ri = 0; ri < firstReq.length; ri += 1) {
+							string item = firstReq.get(ri);
+							if (reqF.has(item)) {
+								continue;
+							}
+							bool inAll = true;
+							for (i64 oi = 1; oi < overloads.length; oi += 1) {
+								Set<string>? oReq = required[overloads[oi].name];
+								if (oReq == null || !oReq.has(item)) {
+									inAll = false;
+									break;
+								}
+							}
+							if (inAll) {
+								reqF.add(item);
+								changed = true;
+							}
+						}
+					}
+				}
+				for ov in overloads {
+					Set<string>? oPos = possible[ov.name];
+					if (oPos != null) {
+						for (i64 j = 0; j < oPos.length; j += 1) {
+							if (!posF.has(oPos.get(j))) {
+								posF.add(oPos.get(j));
+								changed = true;
+							}
+						}
+					}
+					Set<string>? oOps = ops[ov.name];
+					if (oOps != null) {
+						for (i64 j = 0; j < oOps.length; j += 1) {
+							if (!opsF.has(oOps.get(j))) {
+								opsF.add(oOps.get(j));
+								changed = true;
+							}
+						}
+					}
+					if (!namedFeat.has(f.name) && namedFeat.has(ov.name)) {
+						namedFeat.add(f.name);
+						changed = true;
+					}
+				}
+			}
+		}
+	}
+	for f in lang.features {
+		Set<string>? reqF = required[f.name];
+		if (reqF != null) {
+			Vector<string> rlist = reqF.toVector();
+			rlist.sort();
+			f.prelude = rlist;
+		}
+	}
+	lang.patternNamed = Set<i64>();
+	lang.patternLibrary = Set<i64>();
+	lang.patternMembers = [];
+	lang.patternPrelude = [];
+	Set<string> foreign = Set<string>();
+	for (i64 i = 0; i < lang.generic.length; i += 1) {
+		foreign.add(lang.generic.keyAt(i));
+	}
+	for (i64 i = 0; i < known.length; i += 1) {
+		foreign.add(known.get(i));
+	}
+	Set<string> numbers = Set<string>();
+	for (i64 i = 0; i < lang.types.length; i += 1) {
+		TypeInfo t = lang.types.valueAt(i);
+		if (!t.referenceCounted && !t.heap && !t.isNative && !t.isAbstract) {
+			for (i64 ci = 0; ci < t.categories.length; ci += 1) {
+				numbers.add(t.categories.get(ci));
+			}
+		}
+	}
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		Vector<Feature> overloads = g.patterns[pat];
+		for ov in overloads {
+			if (namedFeat.has(ov.name)) {
+				lang.patternNamed.add(pat);
+			}
+		}
+		bool isLib = false;
+		Set<string> mset = Set<string>();
+		PatternOperatorInfo? pop = lang.patternOperators[pat];
+		if (pop != null) {
+			mset.add(pop.opName);
+		}
+		Set<string> pset = Set<string>();
+		for ov in overloads {
+			Set<string>? ovPos = possible[ov.name];
+			if (ovPos != null) {
+				for (i64 j = 0; j < ovPos.length; j += 1) {
+					pset.add(ovPos.get(j));
+				}
+			}
+			Set<string>? ovOps = ops[ov.name];
+			if (ovOps != null) {
+				for (i64 j = 0; j < ovOps.length; j += 1) {
+					mset.add(ovOps.get(j));
+				}
+			}
+			bool resForeign = false;
+			for tn in findTypeNames(ov.result) {
+				if (foreign.has(tn)) {
+					resForeign = true;
+					break;
+				}
+			}
+			if ((ovPos != null && !ovPos.isEmpty) || resForeign) {
+				bool takesNum = true;
+				for p in ov.parameters {
+					if (p.takes == "Function" || p.has("memberOf")) {
+						takesNum = false;
+						break;
+					}
+					for tn in findTypeNames(p.kind) {
+						if (foreign.has(tn)) {
+							takesNum = false;
+							break;
+						}
+					}
+					string? pof = p.of;
+					if (takesNum && (p.takes == "Variable" || p.takes == "TypeName") && pof != null) {
+						for tn in findTypeNames(pof) {
+							if (foreign.has(tn)) {
+								takesNum = false;
+								break;
+							}
+						}
+					}
+					if (!takesNum) {
+						break;
+					}
+					string? catK = ov.generics[p.kind];
+					if (catK != null && !numbers.has(catK)) {
+						takesNum = false;
+						break;
+					}
+					if (pof != null) {
+						string? catO = ov.generics[pof];
+						if (catO != null && !numbers.has(catO)) {
+							takesNum = false;
+							break;
+						}
+					}
+				}
+				if (takesNum) {
+					isLib = true;
+				}
+			}
+		}
+		if (isLib) {
+			lang.patternLibrary.add(pat);
+		}
+		Vector<string> mvec = mset.toVector();
+		mvec.sort();
+		lang.patternMembers.push(mvec);
+		Vector<string> pvec = pset.toVector();
+		pvec.sort();
+		lang.patternPrelude.push(pvec);
+	}
+}
+
+/// Parses all `@reducible` shorthand bodies and builds `defaultConstructor`, `fromFields`, `inlineMember`,
+/// `defaults`, `mentioned`, `patternHeads`, and `patternPrelude` tables.
+public void prepareLanguage(Language lang) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		throw LanguageError("grammar not built before prepareLanguage");
+	}
+	LexTable lt = lang.lexTable || LexTable(lang.symbols);
+	Vector<Feature> shorthands = [];
+	for f in lang.features {
+		string? body = f.body;
+		if (body == null) {
+			continue;
+		}
+		shorthands.push(f);
+		string where = f"{f.where}: '{f.name}'";
+		Map<string, ShorthandParam> params = {};
+		for (i64 pi = 0; pi < f.parameters.length; pi += 1) {
+			Parameter p = f.parameters[pi];
+			string? lowerKind = lang.lowers[p.kind];
+			ParamShape sh = lowerKind != null ? ParamShape(SHAPE_CODE, lowerKind, 0) : paramShapeOf(lang, f, pi);
+			params[p.name] = ShorthandParam(pi, sh);
+		}
+		Tokens toks = lexWith(body, lt);
+		string bodyKind = lang.lowers[f.kind] || f.kind;
+		SourceParser sp = SourceParser(toks, g, params);
+		try {
+			if (lang.structural.has(bodyKind)) {
+				Vector<AstNode> trees = [];
+				while (toks.kinds[sp.position] != TOK_END) {
+					trees.push(sp.parseNode(bodyKind));
+				}
+				if (trees.isEmpty) {
+					throw LanguageError(f"{where}: its body can't be empty");
+				}
+				lang.bodyTrees[f.name] = trees;
+				f.literalFields = declaredFieldsOf(lang, trees);
+			} else {
+				AstNode tree = sp.parseNode(bodyKind);
+				if (toks.kinds[sp.position] != TOK_END) {
+					sp.fail("the end of the body", true);
+				}
+				lang.bodyTree[f.name] = tree;
+			}
+		} catch (ParseError err) {
+			ParseError firstErr = sp.furthest || err;
+			if (!(bodyKind == VALUE_KIND && lang.temporary != null && lang.sequence != null && lang.statementKind != null)) {
+				throw LanguageError(f"{where}: in its body, {firstErr.formatMessage(toks)}");
+			}
+			lang.bodySteps[f.name] = prepareSteps(lang, f, toks, params, firstErr, where);
+		}
+		checkUses(lang, f, where);
+	}
+	// Propagate `loops` from core looping features into shorthands whose bodies reach them.
+	Map<string, Vector<Feature>> users = {};
+	for f in shorthands {
+		for tree in bodyNodesOf(lang, f) {
+			for node in astBelow(tree) {
+				if (node.tag == AST_NODE) {
+					for ov in g.patterns[node.pattern] {
+						Vector<Feature>? list = users[ov.name];
+						if (list == null) {
+							users[ov.name] = [f];
+						} else {
+							list.push(f);
+						}
+					}
+				}
+			}
+		}
+	}
+	Set<string> looping = Set<string>();
+	Vector<string> queue = [];
+	for f in lang.features {
+		if (f.loops && f.body == null) {
+			looping.add(f.name);
+			queue.push(f.name);
+		}
+	}
+	i64 qi = 0;
+	while (qi < queue.length) {
+		string cur = queue[qi];
+		qi += 1;
+		Vector<Feature>? us = users[cur];
+		if (us != null) {
+			for u in us {
+				if (!looping.has(u.name)) {
+					looping.add(u.name);
+					queue.push(u.name);
+				}
+			}
+		}
+	}
+	for f in shorthands {
+		f.loops = looping.has(f.name);
+	}
+	Map<string, AstNode> constructors = blankTrees(lang, "constructor", 1);
+	if (constructors.length > 0) {
+		lang.constructed = constructors.keyAt(0);
+		lang.defaultConstructor = constructors.valueAt(0);
+	}
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		Feature f = g.patterns[pat][0];
+		if (lang.fromFields == null && f.annotation("constructor") != null && lang.bodyTrees.has(f.name)) {
+			lang.fromFields = pat;
+		}
+		string? consKind = lang.constructed;
+		if (lang.inlineMember == null && f.annotation("inline") != null && consKind != null && f.kind == consKind) {
+			lang.inlineMember = pat;
+		}
+	}
+	lang.defaults = blankTrees(lang, "default", 0);
+	for f in lang.features {
+		f.defaulted = [];
+		for (i64 pi = 0; pi < f.parameters.length; pi += 1) {
+			if (lang.defaults.has(f.parameters[pi].kind)) {
+				f.defaulted.push(pi);
+			}
+		}
+	}
+	lang.mentioned = computeMentioned(lang);
+	computeOverloadHeads(lang);
+	computePreludeUses(lang);
+}

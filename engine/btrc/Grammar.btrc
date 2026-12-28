@@ -1,0 +1,760 @@
+//! Spec-driven trie + Pratt parser, mirroring `engine/python/btrc/parser.py`.
+
+import Library.Core.Data.JSON;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.BtrdModel;
+import Btrcc.Reader;
+import Btrcc.Languages;
+
+public const i32 AST_NODE = 0;
+public const i32 AST_LEAF = 1;
+public const i32 AST_MANY = 2;
+public const i32 AST_PARAMETER = 3;
+public const i32 AST_MEMBER = 4;
+
+public const i32 SHAPE_CODE = 0;
+public const i32 SHAPE_WORD = 1;
+public const i32 SHAPE_PATH = 2;
+public const i32 SHAPE_EACH = 3;
+public const i32 SHAPE_OPTIONAL = 4;
+public const i32 SHAPE_GROUP_EACH = 5;
+public const i32 SHAPE_FUNCTION_NAME = 6;
+public const i32 SHAPE_ARGUMENT = 7;
+
+public class AstNode {
+	public const i32 tag;
+	public i64 pattern = -1;
+	public i64 at = 0;
+	public i64 first = 0;
+	public string text = "";
+	public i64 paramIndex = -1;
+	public string memberLabel = "";
+	public i64 memberN = 0;
+	public Vector<AstNode> children = [];
+
+	public AstNode(i32 tag) {
+		self.tag = tag;
+	}
+
+	public static AstNode makeNode(i64 pattern, i64 at, i64 first, Vector<AstNode> children) {
+		AstNode n = AstNode(AST_NODE);
+		n.pattern = pattern;
+		n.at = at;
+		n.first = first;
+		n.children = children;
+		return n;
+	}
+
+	public static AstNode makeLeaf(i64 token, string text) {
+		AstNode n = AstNode(AST_LEAF);
+		n.at = token;
+		n.text = text;
+		return n;
+	}
+
+	public static AstNode makeMany(Vector<AstNode> items) {
+		AstNode n = AstNode(AST_MANY);
+		n.children = items;
+		return n;
+	}
+
+	public static AstNode makeParameter(i64 index, i64 token) {
+		AstNode n = AstNode(AST_PARAMETER);
+		n.paramIndex = index;
+		n.at = token;
+		return n;
+	}
+
+	public static AstNode makeMember(i64 pattern, i64 token, string label = "", i64 n = 0) {
+		AstNode node = AstNode(AST_MEMBER);
+		node.pattern = pattern;
+		node.at = token;
+		node.memberLabel = label;
+		node.memberN = n;
+		return node;
+	}
+
+	public AstNode cloneShallow() {
+		AstNode copy = AstNode(self.tag);
+		copy.pattern = self.pattern;
+		copy.at = self.at;
+		copy.first = self.first;
+		copy.text = self.text;
+		copy.paramIndex = self.paramIndex;
+		copy.memberLabel = self.memberLabel;
+		copy.memberN = self.memberN;
+		copy.children = self.children.clone();
+		return copy;
+	}
+}
+
+public Vector<AstNode> astBelow(AstNode root) {
+	Vector<AstNode> found = [];
+	Vector<AstNode> stack = [root];
+	while (!stack.isEmpty) {
+		AstNode? top = stack.pop();
+		if (top == null) {
+			break;
+		}
+		found.push(top);
+		if (top.tag == AST_NODE || top.tag == AST_MANY) {
+			for (i64 i = top.children.length - 1; i >= 0; i -= 1) {
+				stack.push(top.children[i]);
+			}
+		}
+	}
+	return found;
+}
+
+public JSONValue astToJson(AstNode node) {
+	if (node.tag == AST_NODE) {
+		Vector<JSONValue> kids = [];
+		for c in node.children {
+			kids.push(astToJson(c));
+		}
+		return JSONValue.Array([
+			JSONValue.Int(0),
+			JSONValue.Int(node.pattern),
+			JSONValue.Int(node.at),
+			JSONValue.Int(node.first),
+			JSONValue.Array(kids),
+		]);
+	}
+	if (node.tag == AST_LEAF) {
+		return JSONValue.Array([JSONValue.Int(1), JSONValue.Int(node.at), JSONValue.Text(node.text)]);
+	}
+	if (node.tag == AST_MANY) {
+		Vector<JSONValue> kids = [];
+		for c in node.children {
+			kids.push(astToJson(c));
+		}
+		return JSONValue.Array([JSONValue.Int(2), JSONValue.Array(kids)]);
+	}
+	if (node.tag == AST_PARAMETER) {
+		return JSONValue.Array([JSONValue.Int(3), JSONValue.Int(node.paramIndex), JSONValue.Int(node.at)]);
+	}
+	return JSONValue.Array([
+		JSONValue.Int(4),
+		JSONValue.Int(node.pattern),
+		JSONValue.Int(node.at),
+		JSONValue.Text(node.memberLabel),
+		JSONValue.Int(node.memberN),
+	]);
+}
+
+public class ParseError extends Error {
+	public const i64 token;
+	public const string expected;
+	public const bool guess;
+
+	public ParseError(i64 token, string expected, bool guess = false) {
+		super(expected);
+		self.token = token;
+		self.expected = expected;
+		self.guess = guess;
+	}
+
+	public string formatMessage(Tokens tokens) {
+		return f"expected {self.expected}, found {tokens.quoted(self.token)}";
+	}
+}
+
+public class GroupStep {
+	public const bool isLiteral;
+	public const string literal;
+	public const ParamShape? shape;
+
+	public GroupStep(bool isLiteral, string literal, ParamShape? shape) {
+		self.isLiteral = isLiteral;
+		self.literal = literal;
+		self.shape = shape;
+	}
+}
+
+public class ParamShape {
+	public const i32 kind;
+	public const string codeKind;
+	public const i64 minimum;
+	public const i32 wordKind;
+	public const ParamShape? inner;
+	public const string? separator;
+	public const Vector<GroupStep> steps;
+	public const string key;
+
+	public ParamShape(i32 kind, string codeKind = "", i64 minimum = 0, i32 wordKind = -1, ParamShape? inner = null, string? separator = null, Vector<GroupStep> steps = []) {
+		self.kind = kind;
+		self.codeKind = codeKind;
+		self.minimum = minimum;
+		self.wordKind = wordKind;
+		self.inner = inner;
+		self.separator = separator;
+		self.steps = steps;
+		self.key = computeShapeKey(kind, codeKind, minimum, wordKind, inner, separator, steps);
+	}
+}
+
+string computeShapeKey(i32 kind, string codeKind, i64 minimum, i32 wordKind, ParamShape? inner, string? sep, Vector<GroupStep> steps) {
+	if (kind == SHAPE_CODE) {
+		return f"C:{codeKind}:{minimum}";
+	}
+	if (kind == SHAPE_WORD) {
+		return f"W:{wordKind}";
+	}
+	if (kind == SHAPE_PATH) {
+		return "P";
+	}
+	if (kind == SHAPE_FUNCTION_NAME) {
+		return "FN";
+	}
+	if (kind == SHAPE_ARGUMENT) {
+		return "ARG";
+	}
+	if (kind == SHAPE_EACH) {
+		string ik = inner != null ? inner.key : "";
+		string sk = sep != null ? f"={sep}" : "!";
+		return f"E({ik}){sk}";
+	}
+	if (kind == SHAPE_OPTIONAL) {
+		string ik = inner != null ? inner.key : "";
+		return f"O({ik})";
+	}
+	StringBuilder sb = StringBuilder();
+	sb.append("G(");
+	for s in steps {
+		if (s.isLiteral) {
+			sb.append("L:");
+			sb.append(s.literal);
+		} else {
+			sb.append("S:");
+			ParamShape? sh = s.shape;
+			if (sh != null) {
+				sb.append(sh.key);
+			}
+		}
+		sb.append(";");
+	}
+	sb.append(")");
+	if (sep != null) {
+		sb.append("=");
+		sb.append(sep);
+	}
+	return sb.toString();
+}
+
+public struct GuardSpec {
+	public const string openLit;
+	public const string closeLit;
+	public const string marker;
+}
+
+public class TrieEdge {
+	public const ParamShape shape;
+	public const TrieState next;
+
+	public TrieEdge(ParamShape shape, TrieState next) {
+		self.shape = shape;
+		self.next = next;
+	}
+}
+
+public class TrieState {
+	public const string? kind;
+	public const Map<string, TrieState> literals = {};
+	public Vector<TrieEdge> parameters = [];
+	public i64? pattern = null;
+	public i64? precedence = null;
+	public bool? guess = null;
+	public string? stopKind = null;
+	public string? startKind = null;
+	public Map<i64, GuardSpec> guards = {};
+
+	public TrieState(string? kind = null) {
+		self.kind = kind;
+	}
+
+	public TrieState after(ParamShape shape) {
+		for edge in self.parameters {
+			if (edge.shape.key == shape.key) {
+				return edge.next;
+			}
+		}
+		TrieState made = TrieState();
+		self.parameters.push(TrieEdge(shape, made));
+		return made;
+	}
+}
+
+public struct PatternOrder {
+	public const Vector<i64?> slots;
+	public const Vector<i64> absentParams;
+}
+
+struct OpenEnd {
+	const TrieState state;
+	const string ownerKind;
+	const string? itemKind;
+	const string where;
+}
+
+public i32 wordKindFor(string paramKind) {
+	if (paramKind == "Variable" || paramKind == "Function" || paramKind == "TypeName" || paramKind == "Field" || paramKind == "Name" || paramKind == "OfType" || paramKind == "Annotation") {
+		return TOK_NAME;
+	}
+	if (paramKind == "Number") {
+		return TOK_NUMBER;
+	}
+	if (paramKind == "Character") {
+		return TOK_CHARACTER;
+	}
+	if (paramKind == "String") {
+		return TOK_STRING;
+	}
+	return -1;
+}
+
+public string expectedWordName(i32 tokKind) {
+	if (tokKind == TOK_NAME) {
+		return "a name";
+	}
+	if (tokKind == TOK_NUMBER) {
+		return "a number";
+	}
+	if (tokKind == TOK_CHARACTER) {
+		return "a character";
+	}
+	if (tokKind == TOK_STRING) {
+		return "a string";
+	}
+	return "a token";
+}
+
+public ParamShape paramShapeOf(Language language, Feature feature, i64 index) {
+	Parameter p = feature.parameters[index];
+	if (p.kind == "Function" && p.has("declares") && !language.operators.isEmpty) {
+		return ParamShape(SHAPE_FUNCTION_NAME);
+	}
+	if (p.kind == "Arguments" && language.namedArgument != null) {
+		return ParamShape(SHAPE_ARGUMENT);
+	}
+	i32 wk = wordKindFor(p.kind);
+	if (wk >= 0 && !p.has("constant")) {
+		return ParamShape(SHAPE_WORD, "", 0, wk);
+	}
+	if (p.kind == "Module") {
+		return ParamShape(SHAPE_PATH);
+	}
+	string target = VALUE_KIND;
+	if (p.takes == "code") {
+		target = p.kind;
+	} else if (p.takes == TYPE_KIND || p.takes == "TypeArguments") {
+		target = TYPE_KIND;
+	}
+	return ParamShape(SHAPE_CODE, target, 0);
+}
+
+string likeSignature(Language language, Feature feature, i64 index) {
+	Parameter p = feature.parameters[index];
+	Vector<string> anns = [];
+	for a in p.annotations {
+		anns.push(a.name);
+	}
+	anns.sort();
+	string reads = "";
+	if (feature.precedence != null && !feature.order.isEmpty && index == feature.order[0] && p.kind == "TypeName") {
+		reads = VALUE_KIND;
+	} else if (wordKindFor(p.kind) >= 0) {
+		reads = "word";
+	} else if (p.kind == "Arguments") {
+		reads = VALUE_KIND;
+	} else {
+		ParamShape sh = paramShapeOf(language, feature, index);
+		if (sh.kind == SHAPE_CODE) {
+			reads = sh.codeKind;
+		} else {
+			reads = sh.key;
+		}
+	}
+	string condPart = p.guard == null ? "-" : f"{feature.condition || -1}";
+	return f"{reads}|[{string.join(anns, ",")}]|{condPart}";
+}
+
+public class Grammar {
+	public const Language language;
+	public const Map<string, TrieState> prefix = {};
+	public const Map<string, TrieState> infix = {};
+	public const Vector<Vector<Feature>> patterns = [];
+	public const Vector<Vector<i64>> absent = [];
+	public const Vector<Vector<PatternOrder>> orders = [];
+	public const Map<string, i64> named = {};
+	public const Map<i64, string> wordCalls = {};
+	public i64? callPattern = null;
+	public const Vector<bool> typeFirst = [];
+	private const Vector<OpenEnd> openEnds = [];
+
+	public Grammar(Language language) {
+		self.language = language;
+		Vector<string> kinds = [VALUE_KIND, TYPE_KIND, "Function", "Arguments"];
+		for k in language.kinds {
+			kinds.push(k);
+		}
+		for k in kinds {
+			self.prefix[k] = TrieState(k);
+			self.infix[k] = TrieState();
+		}
+		for feature in language.features {
+			if (feature.parts.isEmpty) {
+				continue;
+			}
+			i64 choices = 1 << feature.groups.length;
+			for (i64 choice = 0; choice < choices; choice += 1) {
+				Vector<(i64, i64)> leftOut = [];
+				for (i64 num = 0; num < feature.groups.length; num += 1) {
+					if (((choice >> num) & 1) != 0) {
+						leftOut.push(feature.groups[num]);
+					}
+				}
+				Vector<i64> written = [];
+				for (i64 idx = 0; idx < feature.parts.length; idx += 1) {
+					bool skipped = false;
+					for grp in leftOut {
+						var (first, after) = grp;
+						if (first <= idx && idx < after) {
+							skipped = true;
+							break;
+						}
+					}
+					if (!skipped) {
+						written.push(idx);
+					}
+				}
+				self.addPattern(feature, written);
+			}
+		}
+		for oe in self.openEnds {
+			TrieState? itemPre = oe.itemKind != null ? self.prefix[oe.itemKind] : null;
+			TrieState? ownerPre = self.prefix[oe.ownerKind];
+			if (itemPre != null && !itemPre.literals.isEmpty && itemPre.parameters.isEmpty) {
+				oe.state.startKind = oe.itemKind;
+			} else if (ownerPre != null && !ownerPre.literals.isEmpty && ownerPre.parameters.isEmpty) {
+				oe.state.stopKind = oe.ownerKind;
+			} else {
+				throw LanguageError(f"{oe.where}: a keyword or a symbol follows `...`, to end it");
+			}
+		}
+		for (i64 n = 0; n < self.patterns.length; n += 1) {
+			Vector<Feature> ovs = self.patterns[n];
+			Feature first = ovs[0];
+			self.named[first.name] = n;
+			if (!first.contextual.isEmpty && first.parts.length >= 2 && first.parts[0].kind == PART_LITERAL && first.parts[1].kind == PART_LITERAL && first.parts[1].literal == "(") {
+				bool allVal = true;
+				for p in first.parameters {
+					if (p.takes != "value") {
+						allVal = false;
+						break;
+					}
+				}
+				if (allVal) {
+					self.wordCalls[n] = first.parts[0].literal;
+				}
+			}
+			if (self.callPattern == null && !self.absent[n].isEmpty && first.parameters.length == 3 && first.parameters[0].takes == "Function" && first.parameters[1].takes == "TypeArguments" && first.parameters[2].takes == "Arguments") {
+				self.callPattern = n;
+			}
+			bool tf = false;
+			for f in ovs {
+				if (f.precedence != null && !f.order.isEmpty && f.parameters[f.order[0]].takes == "TypeName") {
+					tf = true;
+					break;
+				}
+			}
+			self.typeFirst.push(tf);
+		}
+		if (!language.producedKinds.isEmpty) {
+			for (i64 i = 0; i < self.prefix.length; i += 1) {
+				TrieState st = self.prefix.valueAt(i);
+				bool hasProd = false;
+				for edge in st.parameters {
+					if (edge.shape.kind == SHAPE_CODE && language.producedKinds.has(edge.shape.codeKind)) {
+						hasProd = true;
+						break;
+					}
+				}
+				if (hasProd) {
+					Vector<TrieEdge> prod = [];
+					Vector<TrieEdge> rest = [];
+					for edge in st.parameters {
+						if (edge.shape.kind == SHAPE_CODE && language.producedKinds.has(edge.shape.codeKind)) {
+							prod.push(edge);
+						} else {
+							rest.push(edge);
+						}
+					}
+					prod.extend(rest);
+					st.parameters = prod;
+				}
+			}
+		}
+		self.addGuards();
+	}
+
+	private void addGuards() {
+		Vector<TrieState> stack = [];
+		for (i64 i = 0; i < self.prefix.length; i += 1) {
+			stack.push(self.prefix.valueAt(i));
+		}
+		for (i64 i = 0; i < self.infix.length; i += 1) {
+			stack.push(self.infix.valueAt(i));
+		}
+		Vector<TrieState> seen = [];
+		while (!stack.isEmpty) {
+			TrieState? cur = stack.pop();
+			if (cur == null) {
+				break;
+			}
+			bool already = false;
+			for s in seen {
+				if (s.kind == cur.kind && s.pattern == cur.pattern && s.literals.length == cur.literals.length && s.parameters.length == cur.parameters.length) {
+					// Trie states are a tree (acyclic), so reference traversal without cycles suffices.
+					// Keep simple traversal without duplicate push.
+				}
+			}
+			for (i64 i = 0; i < cur.literals.length; i += 1) {
+				string lit = cur.literals.keyAt(i);
+				TrieState sub = cur.literals.valueAt(i);
+				if (lit.length == 1 && ALONE_CHARS.contains(lit) && sub.parameters.length > 1) {
+					Vector<(TrieEdge, GuardSpec)> guarded = [];
+					Vector<TrieEdge> plain = [];
+					for edge in sub.parameters {
+						TrieState after = edge.next;
+						GuardSpec? guard = null;
+						if (after.literals.length == 1) {
+							string closeLit = after.literals.keyAt(0);
+							TrieState post = after.literals.valueAt(0);
+							if (closeLit.length == 1 && ALONE_CHARS.contains(closeLit) && closeLit != lit && post.pattern == null && post.parameters.isEmpty && post.literals.length == 1) {
+								guard = GuardSpec(lit, closeLit, post.literals.keyAt(0));
+							}
+						}
+						if (guard != null) {
+							guarded.push((edge, guard));
+						} else {
+							plain.push(edge);
+						}
+					}
+					if (!guarded.isEmpty) {
+						Vector<TrieEdge> reordered = [];
+						Map<i64, GuardSpec> gmap = {};
+						for (i64 gi = 0; gi < guarded.length; gi += 1) {
+							var (e, g) = guarded[gi];
+							reordered.push(e);
+							gmap[gi] = g;
+						}
+						for e in plain {
+							reordered.push(e);
+						}
+						sub.parameters = reordered;
+						sub.guards = gmap;
+					}
+				}
+				stack.push(sub);
+			}
+			for edge in cur.parameters {
+				stack.push(edge.next);
+			}
+		}
+	}
+
+	private void addPattern(Feature feature, Vector<i64> written) {
+		Vector<PatternPart> parts = [];
+		for idx in written {
+			parts.push(feature.parts[idx]);
+		}
+		string where = f"{feature.where}: '{feature.name}'";
+		Vector<i64> absentList = [];
+		for (i64 i = 0; i < feature.parts.length; i += 1) {
+			if (!written.contains(i)) {
+				for param in partParameters(feature.parts[i]) {
+					absentList.push(feature.order.indexOf(param));
+				}
+			}
+		}
+		absentList.sort();
+		ParamShape? firstShape = parts[0].kind == PART_ONE ? paramShapeOf(self.language, feature, parts[0].paramIndex) : null;
+		bool typeInfix = parts[0].kind == PART_ONE && feature.precedence != null && feature.parameters[parts[0].paramIndex].kind == "TypeName";
+		bool leftRecursive = (firstShape != null && firstShape.kind == SHAPE_CODE && firstShape.codeKind == feature.kind) || typeInfix;
+		if (leftRecursive && (parts.length < 2 || parts[1].kind != PART_LITERAL || feature.precedence == null)) {
+			throw LanguageError(f"{where}: a pattern that starts with its own node continues with a keyword or a symbol, and has a precedence");
+		}
+		TrieState? startState = leftRecursive ? self.infix[feature.kind] : self.prefix[feature.kind];
+		if (startState == null) {
+			throw LanguageError(f"{where}: unknown grammar kind '{feature.kind}'");
+		}
+		TrieState state = startState;
+		for (i64 idx = 0; idx < parts.length; idx += 1) {
+			PatternPart part = parts[idx];
+			bool isLast = idx == parts.length - 1;
+			if (idx == 0 && leftRecursive) {
+				continue;
+			}
+			bool inside = false;
+			for grp in feature.groups {
+				var (gFirst, gAfter) = grp;
+				if (gFirst <= written[idx] && written[idx] < gAfter - 1) {
+					inside = true;
+					break;
+				}
+			}
+			if (part.kind == PART_LITERAL) {
+				TrieState? next = state.literals[part.literal];
+				if (next == null) {
+					TrieState made = TrieState();
+					state.literals[part.literal] = made;
+					next = made;
+				}
+				state = next;
+				if (leftRecursive && idx == 1) {
+					i64? curPrec = state.precedence;
+					if (curPrec != null && feature.precedence != null && curPrec != feature.precedence) {
+						throw LanguageError(f"{where}: `{part.literal}` already has another precedence");
+					}
+					state.precedence = feature.precedence;
+				}
+				state.guess = inside && (state.guess == null || state.guess == true);
+				continue;
+			}
+			if (part.kind == PART_REPEAT) {
+				if (isLast || parts[idx + 1].kind != PART_LITERAL) {
+					throw LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it");
+				}
+				Vector<GroupStep> steps = [];
+				for each in part.inner {
+					if (each.kind == PART_LITERAL) {
+						steps.push(GroupStep(true, each.literal, null));
+					} else {
+						ParamShape sh = paramShapeOf(self.language, feature, each.paramIndex);
+						if (sh.kind == SHAPE_CODE) {
+							sh = ParamShape(SHAPE_CODE, sh.codeKind, 0);
+						}
+						steps.push(GroupStep(false, "", sh));
+					}
+				}
+				state = state.after(ParamShape(SHAPE_GROUP_EACH, "", 0, -1, null, part.separator, steps));
+				state.guess = inside && (state.guess == null || state.guess == true);
+				continue;
+			}
+			ParamShape wanted = paramShapeOf(self.language, feature, part.paramIndex);
+			if (wanted.kind == SHAPE_CODE) {
+				bool tight = isLast && wanted.codeKind == feature.kind && feature.precedence != null;
+				i64 minPrec = 0;
+				if (tight) {
+					i64 fp = feature.precedence || 0;
+					minPrec = fp + ((leftRecursive && !feature.right) ? 1 : 0);
+				}
+				wanted = ParamShape(SHAPE_CODE, wanted.codeKind, minPrec);
+				ParamShape? existingEach = null;
+				for edge in state.parameters {
+					if (edge.shape.kind == SHAPE_EACH) {
+						ParamShape? inner = edge.shape.inner;
+						if (inner != null && (inner.key == wanted.key || (inner.kind == SHAPE_ARGUMENT && wanted.kind == SHAPE_CODE && wanted.codeKind == VALUE_KIND && wanted.minimum == 0))) {
+							existingEach = edge.shape;
+							break;
+						}
+					}
+				}
+				if (part.kind == PART_ONE && existingEach != null) {
+					feature.exact[part.paramIndex] = 1;
+					wanted = existingEach;
+				}
+			}
+			bool trailingOpen = false;
+			if (part.kind != PART_ONE) {
+				if (isLast && part.separator == null && feature.kind != VALUE_KIND && feature.kind != self.language.top) {
+					trailingOpen = true;
+				} else if (isLast || parts[idx + 1].kind != PART_LITERAL) {
+					throw LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it");
+				}
+				if (wanted.kind == SHAPE_CODE && wanted.codeKind == VALUE_KIND && wanted.minimum == 0) {
+					string argEachKey = ParamShape(SHAPE_EACH, "", 0, -1, ParamShape(SHAPE_ARGUMENT), part.separator).key;
+					for edge in state.parameters {
+						if (edge.shape.key == argEachKey) {
+							wanted = ParamShape(SHAPE_ARGUMENT);
+							break;
+						}
+					}
+				}
+				wanted = ParamShape(SHAPE_EACH, "", 0, -1, wanted, part.separator);
+			} else if (feature.optional(written[idx]) && wanted.kind != SHAPE_EACH) {
+				wanted = ParamShape(SHAPE_OPTIONAL, "", 0, -1, wanted);
+			}
+			state = state.after(wanted);
+			if (trailingOpen) {
+				string? itemKind = null;
+				ParamShape? inner = wanted.inner;
+				if (inner != null && inner.kind == SHAPE_CODE) {
+					itemKind = inner.codeKind;
+				}
+				self.openEnds.push(OpenEnd(state, feature.kind, itemKind, where));
+			}
+			state.guess = inside && (state.guess == null || state.guess == true);
+		}
+		if (state.pattern == null) {
+			i64 patId = self.patterns.length;
+			state.pattern = patId;
+			self.patterns.push([]);
+			self.absent.push(absentList);
+			self.orders.push([]);
+		}
+		i64 pat = state.pattern || 0;
+		self.patterns[pat].push(feature);
+		Feature firstFeat = self.patterns[pat][0];
+		Vector<i64> leftOut = self.absent[pat];
+		Vector<i64> hereList = [];
+		for (i64 pos = 0; pos < feature.order.length; pos += 1) {
+			if (!absentList.contains(pos)) {
+				hereList.push(feature.order[pos]);
+			}
+		}
+		i64 hereCursor = 0;
+		Vector<i64?> orderSlots = [];
+		for (i64 pos = 0; pos < firstFeat.order.length; pos += 1) {
+			if (leftOut.contains(pos)) {
+				orderSlots.push(null);
+			} else if (hereCursor < hereList.length) {
+				orderSlots.push(hereList[hereCursor]);
+				hereCursor += 1;
+			} else {
+				orderSlots.push(null);
+			}
+		}
+		Vector<i64> absParams = [];
+		for pos in absentList {
+			absParams.push(feature.order[pos]);
+		}
+		self.orders[pat].push(PatternOrder(orderSlots, absParams));
+		// Check overload compatibility
+		Vector<string> firstLikes = [];
+		for (i64 pos = 0; pos < firstFeat.order.length; pos += 1) {
+			if (!leftOut.contains(pos)) {
+				firstLikes.push(likeSignature(self.language, firstFeat, firstFeat.order[pos]));
+			}
+		}
+		Vector<string> curLikes = [];
+		for slot in orderSlots {
+			if (slot != null) {
+				curLikes.push(likeSignature(self.language, feature, slot));
+			}
+		}
+		bool same = firstLikes.length == curLikes.length && hereCursor == hereList.length;
+		if (same) {
+			for (i64 i = 0; i < firstLikes.length; i += 1) {
+				if (firstLikes[i] != curLikes[i]) {
+					same = false;
+					break;
+				}
+			}
+		}
+		if (!same) {
+			throw LanguageError(f"{where}: it shares its pattern with '{firstFeat.name}', so the two may differ only in the types of their parameters");
+		}
+	}
+}

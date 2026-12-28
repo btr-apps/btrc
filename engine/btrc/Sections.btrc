@@ -1,0 +1,71 @@
+//! Topological ordering for generated file sections, mirroring `engine/python/btrc/sections.py`.
+
+/// An item in a section: optional declaration key, dependency keys, and emitted text.
+public struct SectionEntry {
+	public const string key;
+	public const Vector<string> deps;
+	public const string text;
+
+	public SectionEntry(string text, string key = "", Vector<string> deps = []) {
+		self.key = key;
+		self.deps = deps;
+		self.text = text;
+	}
+}
+
+/// Topological sort matching `sections.after`: each key appears after what `needs` gives for it, each once.
+public Vector<string> topologicalAfter(Vector<string> keys, Function<Vector<string>(string)> needs) {
+	Set<string> seen = Set<string>();
+	Vector<string> out = [];
+	for key in keys {
+		visitTopo(key, seen, out, needs);
+	}
+	return out;
+}
+
+void visitTopo(string key, Set<string> seen, Vector<string> out, Function<Vector<string>(string)> needs) {
+	if (seen.has(key)) {
+		return;
+	}
+	seen.add(key);
+	for each in needs(key) {
+		visitTopo(each, seen, out, needs);
+	}
+	out.push(key);
+}
+
+/// Deduplicates section entries and orders keyed items topologically after their dependencies.
+public Vector<string> orderSection(Vector<SectionEntry> items) {
+	Map<string, Vector<string>> needs = {};
+	Map<string, Vector<string>> byKey = {};
+	for raw in items {
+		if (!needs.has(raw.text)) {
+			needs[raw.text] = raw.deps;
+			if (!raw.key.isEmpty) {
+				Vector<string>? bucket = byKey[raw.key];
+				if (bucket == null) {
+					Vector<string> list = [raw.text];
+					byKey[raw.key] = list;
+				} else {
+					bucket.push(raw.text);
+				}
+			}
+		}
+	}
+	Vector<string> texts = needs.keys();
+	return topologicalAfter(texts, (string text) => {
+		Vector<string> deps = [];
+		Vector<string>? reqs = needs[text];
+		if (reqs != null) {
+			for dep in reqs {
+				Vector<string>? matching = byKey[dep];
+				if (matching != null) {
+					for each in matching {
+						deps.push(each);
+					}
+				}
+			}
+		}
+		return deps;
+	});
+}

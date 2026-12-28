@@ -1,0 +1,622 @@
+//! Type checker state, flow narrowing (`flow_analysis.py`), and type-code reading (`type_names.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+public class NarrowPlace {
+	public const Local base;
+	public const Vector<string> fields; // empty for plain Local, ["a", "b"] for base.a.b
+	public const string key;
+
+	public NarrowPlace(Local base, Vector<string> fields = []) {
+		self.base = base;
+		self.fields = fields;
+		if (fields.isEmpty) {
+			self.key = f"{base.uid}:{base.text}:{base.token}";
+		} else {
+			string joined = string.join(fields, ".");
+			self.key = f"{base.uid}:{base.text}:{base.token}.{joined}";
+		}
+	}
+
+	public NarrowPlace withField(string fname) {
+		Vector<string> next = self.fields.clone();
+		next.push(fname);
+		return NarrowPlace(self.base, next);
+	}
+}
+
+public class Checker {
+	public const Language language;
+	public const SymbolTable table;
+	public const TypeTable types;
+	public const Target? target;
+	public string? owner = null;
+	public Local? objectLocal = null;
+	public bool inBody = false;
+	public string? resultType = null;
+	public Word? declaredWord = null;
+	public Vector<((ResolvedType, FnSig), (ResolvedType, FnSig))> replaced = [];
+	public i64 paramIndex = 0;
+	public i64 loops = 0;
+	public i64 breaks = 0;
+	public string? matched = null;
+	public i64 expansions = 0;
+	public i64 nextCoreId = 1;
+	public i64 nextLocalUid = 1;
+	public Vector<Local> provided = [];
+	public (string, i64)? binding = null;
+	public string? underlying = null;
+	public FnSig? currentFn = null;
+	public Vector<(Core, i64)> contracts = [];
+	public Vector<Core> preconditions = [];
+	public bool hasExhaustive = false;
+	public bool hasHandles = false;
+	public bool hasLambdas = false;
+	public bool hasStatics = false;
+	public bool hasPlaces = false;
+	public bool hasWorkgroup = false;
+	public bool hasExclusive = false;
+	public Map<i64, Set<string>> reached = {}; // Core.id -> Set<calleeKey>
+	public Set<i64> bounded = Set<i64>(); // Core.id of bounded loops
+	public Set<i64> mutatedTokens = Set<i64>();
+	public Map<i64, string> reliedTokens = {};
+	public Vector<Local> ownedParams = [];
+	public Set<i64> takenCoreIds = Set<i64>();
+	public AstNode? rootTree = null;
+	public Expansion? rootExp = null;
+	public Vector<(Core, Core?)>? inferredReturns = null;
+	// Flow narrowing state
+	public Map<string, NarrowPlace> narrowed = {};
+	public bool unwraps = false;
+	// Cache flag for changes/bounds
+	public bool factsEnabled = false;
+
+	public Checker(Language language, SymbolTable table, Target? target = null) {
+		self.language = language;
+		self.table = table;
+		self.types = table.types;
+		self.target = target;
+		self.hasExclusive = !table.own.exclusive.isEmpty || !table.own.exclusiveParams.isEmpty;
+		// Ensure all existing locals in table.variables have non-zero uids
+		for (i64 i = 0; i < table.variables.length; i += 1) {
+			Local v = table.variables.valueAt(i);
+			if (v.uid == 0) {
+				v.uid = self.allocLocalUid();
+			}
+		}
+	}
+
+	public i64 allocLocalUid() {
+		i64 u = self.nextLocalUid;
+		self.nextLocalUid += 1;
+		return u;
+	}
+
+	public Core newCore(Feature feature, Vector<CoreVal>? values, Word word) {
+		i64 id = self.nextCoreId;
+		self.nextCoreId += 1;
+		return Core(id, feature, values, word);
+	}
+
+	public Local makeLocal(string text, string typeName, bool borrowed, bool constant = false, string? module = null, i64? constInt = null, i64 token = -1, Local? source = null, bool settable = false, string? constText = null) {
+		return Local(text, typeName, borrowed, constant, module, constInt, token, source, settable, constText, self.allocLocalUid());
+	}
+
+	public Local declareLocal(Word word, string typeName, bool borrowed) {
+		Local loc = self.table.declare(word, typeName, borrowed);
+		loc.uid = self.allocLocalUid();
+		return loc;
+	}
+
+	// =========================================================================
+	// TypeCode helpers (`type_names.py`)
+	// =========================================================================
+
+	public string qualifiedType(string name, Expansion exp) {
+		string? inExp = exp.types[name];
+		if (inExp != null) {
+			return inExp;
+		}
+		if (exp.feature != null) {
+			string? pre = self.language.prelude[name];
+			if (pre != null) {
+				return pre;
+			}
+		}
+		string? fromTable = self.table.typeNames[name];
+		if (fromTable != null) {
+			return fromTable;
+		}
+		return self.language.aliases[name] || name;
+	}
+
+	public void checkNativeType(ResolvedType? found, Word word, Expansion exp) {
+		if (found != null && found.categories.has(PLACE_CAT)) {
+			self.hasPlaces = true;
+		}
+		if (found != null && found.isNative && !self.table.isNative && self.table.generated.isEmpty && exp.feature == null) {
+			string nm = found.instanceOf || found.name;
+			throw CheckError(word, "E0123", f"only a package with `native = true` can name '{nm}'");
+		}
+	}
+
+	public Word namedWord(Word word) {
+		if (word.text.contains("@:")) {
+			throw CheckError(word, "E0101", f"unknown annotation in '{word.text}'", false);
+		}
+		if (word.text.contains("@!")) {
+			self.types.instantiate(word.text, true);
+			throw CheckError(word, "E0139", self.types.lastError, false);
+		}
+		ResolvedType? found = self.types.get(word.text);
+		if (found == null || (found.isVoid && found.instanceOf != null)) {
+			self.types.instantiate(word.text, true);
+			throw CheckError(word, "E0102", !self.types.lastError.isEmpty ? self.types.lastError : f"unknown type '{word.text}'", false);
+		}
+		return word;
+	}
+
+	public Word lengthOfWord(Word word) {
+		string text = word.text;
+		if (!text.isEmpty && text.byteAt(0) >= '0' && text.byteAt(0) <= '9') {
+			NumBound nb = parseNumberLiteral(text);
+			text = nb.isNeg ? f"-{nb.mag}" : f"{nb.mag}";
+		}
+		ResolvedType? found = self.types.get(text);
+		if (found == null || !found.categories.has(LENGTH_CAT)) {
+			throw CheckError(word, "E0102", f"'{self.language.spell(text)}' isn't a length");
+		}
+		return Word(text, word.token, word.expansion);
+	}
+
+	public string lengthLeaf(AstNode child, Expansion exp) {
+		if (child.tag == AST_PARAMETER) {
+			Word? w = asWord(exp.arguments[child.paramIndex]);
+			return w != null ? w.text : "";
+		}
+		Word w = Word(child.text, child.at, exp);
+		Local? own = self.table.local(w);
+		if (own == null) {
+			return self.qualifiedType(child.text, exp);
+		}
+		i64? cv = own.constInt;
+		if (cv == null) {
+			throw CheckError(w, "E0102", f"'{w.text}' isn't a length");
+		}
+		return f"{cv}";
+	}
+
+	public string typeLeaf(AstNode child, Expansion exp) {
+		if (child.tag == AST_PARAMETER) {
+			Word? w = asWord(exp.arguments[child.paramIndex]);
+			return w != null ? w.text : "";
+		}
+		string qualified = self.qualifiedType(child.text, exp);
+		Word qw = Word(qualified, child.at, exp);
+		for tn in findTypeNames(qualified) {
+			ResolvedType? ft = self.types.generic[tn] || self.types.map[tn];
+			self.checkNativeType(ft, qw, exp);
+		}
+		if (!self.types.generic.has(qualified)) {
+			self.namedWord(qw);
+		}
+		return qualified;
+	}
+
+	public string settleTypeAnnotations(string text) {
+		if (self.table.annotations.isEmpty || !text.contains("@:")) {
+			return text;
+		}
+		// Replace `@:Name` with rules from table.annotations
+		StringBuilder out = StringBuilder();
+		i64 i = 0;
+		i64 n = text.length;
+		while (i < n) {
+			if (text.byteAt(i) == '@') {
+				i64 bang = text.indexOf("!", i);
+				if (bang > i) {
+					string seg = text.slice(i + 1, bang);
+					Vector<string> tags = seg.split("@");
+					Vector<string> forbids = [];
+					bool invalid = false;
+					for tag in tags {
+						if (tag.isEmpty) {
+							continue;
+						}
+						var hit = self.table.annotations[tag];
+						if (hit != null) {
+							var (_, rules) = hit;
+							if (rules == null) {
+								invalid = true;
+								break;
+							}
+							for r in rules {
+								forbids.push(r);
+							}
+						} else {
+							forbids.push(tag);
+						}
+					}
+					if (invalid) {
+						out.append("@!");
+					} else {
+						out.append(qualifyType(forbids, ""));
+					}
+					i = bang + 1;
+					continue;
+				}
+			}
+			out.appendByte(text.byteAt(i));
+			i += 1;
+		}
+		return out.toString();
+	}
+
+	public Word writtenWord(AstNode node, Expansion exp) {
+		string raw = writtenType(
+			self.language,
+			node,
+			(AstNode ch) => self.typeLeaf(ch, exp),
+			(AstNode ch) => self.lengthLeaf(ch, exp),
+		);
+		string settled = self.settleTypeAnnotations(raw);
+		return self.namedWord(Word(settled, node.at, exp));
+	}
+
+	public CheckError? missingPrelude(Vector<string> needed, Word word) {
+		for name in needed {
+			if (!self.types.has(name) && !self.types.generic.has(name)) {
+				string shortName = lastDotPart(name);
+				Vector<string> parts = name.split(".");
+				string pkg = parts.length >= 2 ? f"{parts[0]}.{parts[1]}" : name;
+				return CheckError(word, "E0133", f"'{shortName}' is needed here, and no prelude of this package declares it: {pkg} does");
+			}
+		}
+		return null;
+	}
+
+	public Vector<string> resultTypesOf(string result, Set<string>? seenArg = null) {
+		Set<string> seen = seenArg != null ? seenArg : Set<string>();
+		Vector<string> out = [result];
+		var (head, args) = splitType(result);
+		ResolvedType? gen = self.types.generic[head];
+		if (!seen.has(head) && gen != null && gen.shape != null) {
+			Map<string, string> names = {};
+			for (i64 i = 0; i < gen.generics.length && i < args.length; i += 1) {
+				names[gen.generics.keyAt(i)] = args[i];
+			}
+			Set<string> nextSeen = cloneSet(seen);
+			nextSeen.add(head);
+			string? ext = gen.extendsType;
+			if (ext != null && !ext.isEmpty) {
+				for r in self.resultTypesOf(renameTypeNames(ext, names), nextSeen) {
+					out.push(r);
+				}
+			}
+			for imp in gen.implementsTypes {
+				for r in self.resultTypesOf(renameTypeNames(imp, names), nextSeen) {
+					out.push(r);
+				}
+			}
+		}
+		return out;
+	}
+
+	// =========================================================================
+	// Flow Narrowing (`flow_analysis.py`)
+	// =========================================================================
+
+	public bool isClosureMutated(Local local) {
+		self.reliedTokens[local.token] = local.text;
+		return self.mutatedTokens.has(local.token);
+	}
+
+	public Map<string, bool> fixedFieldsOf(ResolvedType type) {
+		var (head, _) = splitType(type.name);
+		if (head == self.types.starting) {
+			return {};
+		}
+		TypeShape? sh = type.shape;
+		return sh != null ? sh.fixed : {};
+	}
+
+	public NarrowPlace? testedPlace(Core? core) {
+		Local? loc = variableOf(core);
+		if (loc != null) {
+			return NarrowPlace(loc);
+		}
+		if (core == null) {
+			return null;
+		}
+		Vector<CoreVal>? vals = core.values;
+		if (vals == null || vals.isEmpty) {
+			return null;
+		}
+		if (core.feature.cast || self.isNarrowedFeature(core.feature)) {
+			return self.testedPlace(asCore(vals[0]));
+		}
+		string? fname = memberNameOf(core, "Field");
+		Core? obj = asCore(vals[0]);
+		if (fname == null || obj == null || obj.typeName == null) {
+			return null;
+		}
+		ResolvedType? kind = self.types.get(obj.typeName);
+		NarrowPlace? base = self.testedPlace(obj);
+		if (kind == null || base == null || (base.fields.isEmpty && base.base.byRef)) {
+			return null;
+		}
+		TypeShape? sh = kind.shape;
+		bool imm = sh != null && sh.immutable;
+		if (!self.fixedFieldsOf(kind).has(fname) || !(kind.heap || imm)) {
+			return null;
+		}
+		return base.withField(fname);
+	}
+
+	public bool isNarrowedFeature(Feature feat) {
+		for nf in self.language.narrowed {
+			if (nf.name == feat.name) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public bool isImplicitFeature(Feature feat) {
+		for imp in self.language.implicit {
+			if (imp.name == feat.name) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public Map<string, NarrowPlace> factsOf(Core? core, bool truth, bool wantNull = false) {
+		Map<string, NarrowPlace> out = {};
+		if (core == null) {
+			return out;
+		}
+		Vector<CoreVal>? vals = core.values;
+		if (vals == null) {
+			return out;
+		}
+		string logic = core.feature.logic;
+		if (logic == "negation" && !vals.isEmpty) {
+			return self.factsOf(asCore(vals[0]), !truth, wantNull);
+		}
+		if (logic == (truth ? "conjunction" : "disjunction")) {
+			for v in vals {
+				Map<string, NarrowPlace> sub = self.factsOf(asCore(v), truth, wantNull);
+				for (i64 i = 0; i < sub.length; i += 1) {
+					out[sub.keyAt(i)] = sub.valueAt(i);
+				}
+			}
+			return out;
+		}
+		Annotation? narrows = core.feature.annotation("narrows");
+		if (truth != wantNull && narrows != null && !narrows.values.isEmpty) {
+			string pname = annValueText(narrows.values[0]);
+			i64? idx = core.feature.byName[pname];
+			if (idx != null && idx < vals.length) {
+				NarrowPlace? np = self.testedPlace(asCore(vals[idx]));
+				if (np != null && !self.isClosureMutated(np.base)) {
+					out[np.key] = np;
+				}
+			}
+		}
+		return out;
+	}
+
+	public Map<string, NarrowPlace> copyNarrowed(Map<string, NarrowPlace> src) {
+		Map<string, NarrowPlace> out = {};
+		for (i64 i = 0; i < src.length; i += 1) {
+			out[src.keyAt(i)] = src.valueAt(i);
+		}
+		return out;
+	}
+
+	public Map<string, NarrowPlace> unionNarrowed(Map<string, NarrowPlace> a, Map<string, NarrowPlace> b) {
+		Map<string, NarrowPlace> out = self.copyNarrowed(a);
+		for (i64 i = 0; i < b.length; i += 1) {
+			out[b.keyAt(i)] = b.valueAt(i);
+		}
+		return out;
+	}
+
+	public Map<string, NarrowPlace> intersectNarrowed(Map<string, NarrowPlace> a, Map<string, NarrowPlace> b) {
+		Map<string, NarrowPlace> out = {};
+		for (i64 i = 0; i < a.length; i += 1) {
+			string k = a.keyAt(i);
+			if (b.has(k)) {
+				out[k] = a.valueAt(i);
+			}
+		}
+		return out;
+	}
+
+	public Map<string, NarrowPlace> meetNarrowed(Vector<Map<string, NarrowPlace>?> afters, Map<string, NarrowPlace> before) {
+		Vector<Map<string, NarrowPlace>> reached = [];
+		for a in afters {
+			if (a != null) {
+				reached.push(a);
+			}
+		}
+		if (reached.isEmpty) {
+			return self.copyNarrowed(before);
+		}
+		Map<string, NarrowPlace> acc = self.copyNarrowed(reached[0]);
+		for (i64 i = 1; i < reached.length; i += 1) {
+			acc = self.intersectNarrowed(acc, reached[i]);
+		}
+		return acc;
+	}
+
+	public void joinNarrow(Core? cond, Map<bool, Map<string, NarrowPlace>?> sides) {
+		if (!sides.has(true)) {
+			sides[true] = self.unionNarrowed(self.narrowed, self.factsOf(cond, true));
+		}
+		if (!sides.has(false)) {
+			sides[false] = self.unionNarrowed(self.narrowed, self.factsOf(cond, false));
+		}
+		Vector<Map<string, NarrowPlace>?> list = [sides[true] || null, sides[false] || null];
+		self.narrowed = self.meetNarrowed(list, self.narrowed);
+	}
+
+	public void assignedNames(AstNode node, Expansion exp, bool inside, Set<string> names, string role = "lvalue") {
+		Grammar? g = self.language.grammar;
+		if (node.tag == AST_NODE && g != null) {
+			Feature feat = g.patterns[node.pattern][0];
+			for (i64 ci = 0; ci < feat.order.length && ci < node.children.length; ci += 1) {
+				Parameter p = feat.parameters[feat.order[ci]];
+				bool here = p.has(role) || (inside && p.takes == "Variable");
+				self.assignedNames(node.children[ci], exp, here, names, role);
+			}
+		} else if (node.tag == AST_MANY) {
+			for ch in node.children {
+				self.assignedNames(ch, exp, inside, names, role);
+			}
+		} else if (node.tag == AST_LEAF && inside) {
+			names.add(node.text);
+		} else if (node.tag == AST_PARAMETER && node.paramIndex < exp.arguments.length) {
+			CoreVal arg = exp.arguments[node.paramIndex];
+			var raw = asRaw(arg);
+			if (raw != null) {
+				var (rn, re) = raw;
+				self.assignedNames(rn, re, inside, names, role);
+			} else {
+				Word? w = asWord(arg);
+				if (w != null) {
+					if (inside) {
+						names.add(w.text);
+					}
+				} else {
+					for loc in reassignedLocalsVal(arg) {
+						names.add(loc.text);
+					}
+					if (inside) {
+						Local? selfLoc = variableOf(asCore(arg), true);
+						if (selfLoc != null) {
+							names.add(selfLoc.text);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	public Map<string, NarrowPlace> unassignedNarrowed(Map<string, NarrowPlace> locs, AstNode node, Expansion exp) {
+		Set<string> names = Set<string>();
+		self.assignedNames(node, exp, false, names);
+		Map<string, NarrowPlace> out = {};
+		for (i64 i = 0; i < locs.length; i += 1) {
+			NarrowPlace np = locs.valueAt(i);
+			if (!names.has(np.base.text)) {
+				out[locs.keyAt(i)] = np;
+			}
+		}
+		return out;
+	}
+
+	public Core placeCore(Core core) {
+		Vector<CoreVal>? vals = core.values;
+		if (self.isNarrowedFeature(core.feature) && vals != null && !vals.isEmpty) {
+			Core? inner = asCore(vals[0]);
+			if (inner != null) {
+				return inner;
+			}
+		}
+		return core;
+	}
+
+	public void freshCheck(CoreVal arg, Map<string, NarrowPlace> curNarrowed) {
+		Vector<CoreVal> items = asList(arg) || [arg];
+		for item in items {
+			Core? core = asCore(item);
+			if (core == null) {
+				continue;
+			}
+			Vector<CoreVal>? vals = core.values;
+			if (vals == null || vals.isEmpty) {
+				continue;
+			}
+			NarrowPlace? np = self.isNarrowedFeature(core.feature) ? self.testedPlace(asCore(vals[0])) : null;
+			if (np != null && !curNarrowed.has(np.key)) {
+				bool inScope = false;
+				for sc in self.table.scopes {
+					for (i64 si = 0; si < sc.length; si += 1) {
+						if (sc.valueAt(si) == np.base) {
+							inScope = true;
+							break;
+						}
+					}
+					if (inScope) {
+						break;
+					}
+				}
+				if (inScope) {
+					throw CheckError(core.word, "E0120", f"'{np.base.text}' is assigned before this runs, so it can't be read as checked here");
+				}
+			}
+			i64? condIdx = core.feature.condition;
+			Core? condCore = (condIdx != null && condIdx < core.feature.order.length && core.feature.order[condIdx] < vals.length) ? asCore(vals[core.feature.order[condIdx]]) : null;
+			for (i64 pi = 0; pi < core.feature.parameters.length && pi < vals.length; pi += 1) {
+				Parameter p = core.feature.parameters[pi];
+				bool? g = p.guard;
+				Map<string, NarrowPlace> next = g == null ? curNarrowed : self.unionNarrowed(curNarrowed, self.factsOf(condCore, g));
+				self.freshCheck(vals[pi], next);
+			}
+		}
+	}
+
+	public Set<string> narrowedKeySet() {
+		Set<string> out = Set<string>();
+		for (i64 i = 0; i < self.narrowed.length; i += 1) {
+			out.add(self.narrowed.keyAt(i));
+		}
+		return out;
+	}
+
+	public void collectClosureAssigned(AstNode node, Set<string> out) {
+		Grammar? g = self.language.grammar;
+		if (node.tag == AST_MANY) {
+			for ch in node.children {
+				self.collectClosureAssigned(ch, out);
+			}
+			return;
+		}
+		if (node.tag != AST_NODE || g == null) {
+			return;
+		}
+		for ch in node.children {
+			self.collectClosureAssigned(ch, out);
+		}
+		Feature f = g.patterns[node.pattern][0];
+		Expansion? re = self.rootExp;
+		if ((f.callable == "expression" || f.callable == "statements") && re != null) {
+			Set<string> names = Set<string>();
+			Set<string> own = Set<string>();
+			self.assignedNames(node, re, false, names, "lvalue");
+			self.assignedNames(node, re, false, own, "declares");
+			for (i64 i = 0; i < names.length; i += 1) {
+				string nm = names.get(i);
+				if (!own.has(nm)) {
+					out.add(f"{nm}\u{0}{node.first}");
+				}
+			}
+		}
+	}
+}

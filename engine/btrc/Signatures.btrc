@@ -1,0 +1,477 @@
+//! Signature extraction, `fields.harmless` & `fields.mark`, custom annotations settlement,
+//! compile-time constant/alias resolution, and qualified type shape construction.
+//! Mirrors `fields.py`, `annotations.py`, `constant_rules.py`, `type_names.py`, `descriptions.py`, and `symbol_table.py` helpers.
+
+import Library.Core.Bytes.ASCII;
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Grammar;
+import Btrcc.Inequalities;
+import Btrcc.Interface;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Manifest;
+import Btrcc.Meta;
+import Btrcc.ModuleParser;
+import Btrcc.Reader;
+import Btrcc.Templates;
+
+public class RawTypeSig {
+	public const string word;
+	public const string access;
+	public string? extendsType;
+	public Vector<string> implementsTypes;
+	public bool isAbstract;
+	public Vector<FieldDecl> fields;
+	public Vector<StaticFieldDecl> staticFields;
+	public Vector<string> categories;
+	public i32 referenceCounted; // -1=false, 0=value struct, 1=heap
+	public string feature;
+	public Vector<(string, string?)> generics;
+	public Map<string, Vector<FnSig>> functions = {};
+	public string? underlying = null;
+	public Map<string, i64>? variants = null;
+	public i64? spare = null;
+	public Vector<string> traced = [];
+	public Vector<string> closing = [];
+	public i64 align = 0;
+	public string? layoutName = null;
+	public Map<string, (i64, i64?)?> consts = {};
+	public Map<string, bool> fixed = {};
+	public Vector<string> asked = [];
+	public bool immutable = false;
+
+	public RawTypeSig(string word, string access, string? extendsType, Vector<string> implementsTypes, bool isAbstract, Vector<FieldDecl> fields, Vector<StaticFieldDecl> staticFields, Vector<string> categories, i32 referenceCounted, string feature, Vector<(string, string?)> generics) {
+		self.word = word;
+		self.access = access;
+		self.extendsType = extendsType;
+		self.implementsTypes = implementsTypes;
+		self.isAbstract = isAbstract;
+		self.fields = fields;
+		self.staticFields = staticFields;
+		self.categories = categories;
+		self.referenceCounted = referenceCounted;
+		self.feature = feature;
+		self.generics = generics;
+	}
+}
+
+public class RawVarSig {
+	public const string access;
+	public const string typeText;
+	public const string? whole;
+
+	public RawVarSig(string access, string typeText, string? whole) {
+		self.access = access;
+		self.typeText = typeText;
+		self.whole = whole;
+	}
+}
+
+public class RawAliasSig {
+	public const string access;
+	public const string aliasText;
+
+	public RawAliasSig(string access, string aliasText) {
+		self.access = access;
+		self.aliasText = aliasText;
+	}
+}
+
+public class VisibleTypeEntry {
+	public const string path;
+	public const string module;
+	public i64? lengthVal;
+	public string? aliasTarget;
+
+	public VisibleTypeEntry(string path, string module, i64? lengthVal = null, string? aliasTarget = null) {
+		self.path = path;
+		self.module = module;
+		self.lengthVal = lengthVal;
+		self.aliasTarget = aliasTarget;
+	}
+}
+
+public class ModuleSigs {
+	public Map<string, Vector<FnSig>> functions = {};
+	public Map<string, RawTypeSig> types = {};
+	public Map<string, RawVarSig> variables = {};
+	public Map<string, RawAliasSig> aliases = {};
+
+	public ModuleSigs() {}
+}
+
+public bool isUsableDecl(ModuleTable table, string path, string other, string access) {
+	if (other == path) {
+		return true;
+	}
+	if (access == "public") {
+		return true;
+	}
+	if (access.isEmpty && table.owner[path] == table.owner[other]) {
+		return true;
+	}
+	return false;
+}
+
+public Set<string> repeatedDeclKeys(Language lang, Vector<ParsedDecl> decls) {
+	Set<string> seen = Set<string>();
+	Set<string> again = Set<string>();
+	for d in decls {
+		string? nm = d.declares.name;
+		if (nm == null) {
+			continue;
+		}
+		if (d.declares.kind == "Function") {
+			bool isOp = lang.operators.has(nm);
+			string acc = d.declares.accessor;
+			if (d.declares.isConstructor || isOp || !acc.isEmpty) {
+				continue;
+			}
+		}
+		string owStr = d.owner || "";
+		string k = f"{owStr}\u{1}{nm}\u{1}{d.declares.kind}";
+		if (seen.has(k)) {
+			again.add(f"{d.label}\u{1}{d.n}");
+		} else {
+			seen.add(k);
+		}
+	}
+	return again;
+}
+
+public string fullTypeName(Map<string, VisibleTypeEntry> visible, string? written, Map<string, string>? generic = null) {
+	if (written == null || written.isEmpty) {
+		return "";
+	}
+	StringBuilder out = StringBuilder(written.length + 16);
+	i64 i = 0;
+	i64 n = written.length;
+	while (i < n) {
+		u8 b = written.byteAt(i);
+		// Skip `@forbid!` prefix qualifiers intact
+		if (b == '@') {
+			i64 bang = written.indexOf("!", i);
+			if (bang >= 0) {
+				// Could be `@plus(...;...)` step! Only skip if no `(` before `!`
+				i64 lp = written.indexOf("(", i);
+				if (lp < 0 || bang < lp) {
+					out.append(written.slice(i, bang + 1));
+					i = bang + 1;
+					continue;
+				}
+			}
+			// `@step(` -> keep `@step` intact
+			i64 j = i + 1;
+			while (j < n && (ASCII.isAlphaNum(written.byteAt(j)) || written.byteAt(j) == '_')) {
+				j += 1;
+			}
+			out.append(written.slice(i, j));
+			i = j;
+			continue;
+		}
+		if (ASCII.isAlpha(b) || b == '_') {
+			i64 start = i;
+			while (i < n && (ASCII.isAlphaNum(written.byteAt(i)) || written.byteAt(i) == '_' || written.byteAt(i) == '.')) {
+				i += 1;
+			}
+			string word = written.slice(start, i);
+			if (generic != null && generic.has(word)) {
+				out.append(generic[word] || word);
+			} else if (visible.has(word)) {
+				VisibleTypeEntry? ve = visible[word];
+				if (ve != null) {
+					if (ve.lengthVal != null) {
+						out.append(f"{ve.lengthVal}");
+					} else if (ve.aliasTarget != null) {
+						out.append(ve.aliasTarget || word);
+					} else {
+						out.append(f"{ve.module}.{word}");
+					}
+				} else {
+					out.append(word);
+				}
+			} else {
+				out.append(word);
+			}
+		} else {
+			out.appendByte(b);
+			i += 1;
+		}
+	}
+	return out.toString();
+}
+
+public FnSig qualifyFnSig(string module, Map<string, VisibleTypeEntry> visible, FnSig sig, bool named = false, string pkgName = "") {
+	Map<string, string> genMap = {};
+	for (i64 gi = 0; gi < sig.generics.length; gi += 1) {
+		string gn = stripLeadingDollar(sig.generics.keyAt(gi));
+		genMap[gn] = f"${gn}";
+	}
+	FnSig out = sig.clone();
+	out.module = module;
+	if (!pkgName.isEmpty) {
+		out.packageName = pkgName;
+	}
+	Map<string, string?> newGens = {};
+	for (i64 gi = 0; gi < sig.generics.length; gi += 1) {
+		string gn = stripLeadingDollar(sig.generics.keyAt(gi));
+		newGens[f"${gn}"] = sig.generics.valueAt(gi);
+	}
+	out.generics = newGens;
+	Vector<string> newParams = [];
+	for p in sig.parameters {
+		newParams.push(fullTypeName(visible, p, genMap));
+	}
+	out.parameters = newParams;
+	if (sig.result != null) {
+		out.result = fullTypeName(visible, sig.result, genMap);
+	}
+	Vector<(string, string)> newCons = [];
+	for cp in sig.constraints {
+		var (cn, ccat) = cp;
+		string clean = stripLeadingDollar(cn);
+		newCons.push((f"${clean}", ccat));
+	}
+	out.constraints = newCons;
+	if (!named && sig.defaults.isEmpty && sig.tag == null) {
+		out.labels = [];
+	}
+	return out;
+}
+
+public Set<string> namedTypeHeads(Vector<string> texts) {
+	Set<string> out = Set<string>();
+	for text in texts {
+		i64 i = 0;
+		i64 n = text.length;
+		while (i < n) {
+			u8 b = text.byteAt(i);
+			if (b == '@') {
+				i64 bang = text.indexOf("!", i);
+				i64 lp = text.indexOf("(", i);
+				if (bang >= 0 && (lp < 0 || bang < lp)) {
+					i = bang + 1;
+					continue;
+				}
+				i += 1;
+				while (i < n && (ASCII.isAlphaNum(text.byteAt(i)) || text.byteAt(i) == '_')) {
+					i += 1;
+				}
+				continue;
+			}
+			if (ASCII.isAlpha(b) || b == '_') {
+				i64 start = i;
+				while (i < n && (ASCII.isAlphaNum(text.byteAt(i)) || text.byteAt(i) == '_' || text.byteAt(i) == '.')) {
+					i += 1;
+				}
+				string word = text.slice(start, i);
+				if (word.indexOf(".") >= 0) {
+					out.add(word);
+				}
+			} else {
+				i += 1;
+			}
+		}
+	}
+	return out;
+}
+
+public Set<string> shapeReferencedTypes(TypeShape sh) {
+	Vector<string> all = [];
+	if (sh.extendsType != null) {
+		all.push(sh.extendsType || "");
+	}
+	for imp in sh.implementsTypes {
+		all.push(imp);
+	}
+	if (sh.underlying != null) {
+		all.push(sh.underlying || "");
+	}
+	for (i64 i = 0; i < sh.fields.length; i += 1) {
+		all.push(sh.fields.valueAt(i).typeName);
+	}
+	for (i64 i = 0; i < sh.staticFields.length; i += 1) {
+		all.push(sh.staticFields.valueAt(i).typeName);
+	}
+	for pr in sh.privateRc {
+		all.push(pr);
+	}
+	for ctor in sh.constructors {
+		for p in ctor.parameters {
+			all.push(p);
+		}
+		if (ctor.result != null) {
+			all.push(ctor.result || "");
+		}
+	}
+	for (i64 i = 0; i < sh.functions.length; i += 1) {
+		for fn in sh.functions.valueAt(i) {
+			for p in fn.parameters {
+				all.push(p);
+			}
+			if (fn.result != null) {
+				all.push(fn.result || "");
+			}
+		}
+	}
+	return namedTypeHeads(all);
+}
+
+// --- type_text.worked_out & type_names.whole ---
+
+i64? evalLengthStep(string op, i64 a, i64 b) {
+	if (op == "plus") {
+		return a + b;
+	}
+	if (op == "minus") {
+		return a - b;
+	}
+	if (op == "times") {
+		return a * b;
+	}
+	if (op == "dividedBy") {
+		if (b == 0) {
+			return null;
+		}
+		return a / b;
+	}
+	if (op == "remainder") {
+		if (b == 0) {
+			return null;
+		}
+		return a - b * (a / b);
+	}
+	if (op == "leftShift") {
+		if (a < 0 || b < 0 || b >= 63) {
+			return null;
+		}
+		return a << b;
+	}
+	if (op == "rightShift") {
+		if (a < 0 || b < 0 || b >= 63) {
+			return null;
+		}
+		return a >> b;
+	}
+	return null;
+}
+
+public string workedOutSteps(string textArg, BigI lowest, BigI highest) {
+	string text = textArg;
+	while (true) {
+		bool changed = false;
+		i64 at = 0;
+		while (at < text.length) {
+			i64 pos = text.indexOf("@", at);
+			if (pos < 0) {
+				break;
+			}
+			i64 lp = text.indexOf("(", pos + 1);
+			if (lp < 0) {
+				break;
+			}
+			string op = text.slice(pos + 1, lp);
+			i64 semi = text.indexOf(";", lp + 1);
+			i64 rp = semi >= 0 ? text.indexOf(")", semi + 1) : -1;
+			if (semi >= 0 && rp >= 0) {
+				string s1 = text.slice(lp + 1, semi);
+				string s2 = text.slice(semi + 1, rp);
+				string d1 = s1.startsWith("-") ? s1.sliceFrom(1) : s1;
+				string d2 = s2.startsWith("-") ? s2.sliceFrom(1) : s2;
+				if (isDecimalDigits(d1) && isDecimalDigits(d2)) {
+					i64 v1 = BigI.fromBound(parseNumberLiteral(d1, s1.startsWith("-"))).toIntClamped();
+					i64 v2 = BigI.fromBound(parseNumberLiteral(d2, s2.startsWith("-"))).toIntClamped();
+					i64? made = evalLengthStep(op, v1, v2);
+					if (made != null) {
+						BigI mb = BigI.fromInt(made);
+						if (mb.ge(lowest) && mb.le(highest)) {
+							text = text.slice(0, pos) + f"{made}" + text.sliceFrom(rp + 1);
+							changed = true;
+							break;
+						}
+					}
+					return text;
+				}
+			}
+			at = pos + 1;
+		}
+		if (!changed) {
+			break;
+		}
+	}
+	return text;
+}
+
+public Vector<string> lengthNamesIn(string text) {
+	Set<string> out = Set<string>();
+	i64 i = 0;
+	i64 n = text.length;
+	while (i < n) {
+		u8 b = text.byteAt(i);
+		if (b == '@') {
+			i += 1;
+			while (i < n && (ASCII.isAlphaNum(text.byteAt(i)) || text.byteAt(i) == '_')) {
+				i += 1;
+			}
+			continue;
+		}
+		if (ASCII.isAlpha(b) || b == '_') {
+			i64 start = i;
+			while (i < n && (ASCII.isAlphaNum(text.byteAt(i)) || text.byteAt(i) == '_' || text.byteAt(i) == '.')) {
+				i += 1;
+			}
+			string word = text.slice(start, i);
+			if (!isDecimalDigits(word)) {
+				out.add(word);
+			}
+		} else {
+			i += 1;
+		}
+	}
+	Vector<string> res = out.toVector();
+	res.sort();
+	return res;
+}
+
+public i64? evalWholeNumber(Map<string, TypeInfo> langTypes, string textArg, Map<string, i64> values, Vector<string> usedTypes) {
+	Map<string, string> repl = {};
+	for (i64 i = 0; i < values.length; i += 1) {
+		repl[values.keyAt(i)] = f"{values.valueAt(i)}";
+	}
+	string text = renameTypeNames(textArg, repl);
+	BigI lowest = BigI.unknownLo();
+	BigI highest = BigI.unknownHi();
+	bool first = true;
+	for ut in usedTypes {
+		TypeInfo? ti = langTypes[ut];
+		if (ti == null || ti.mantissa != null || ti.lowest == null || ti.highest == null) {
+			return null;
+		}
+		BigI lo = BigI.fromBound(ti.lowest || NumBound.fromInt(0));
+		BigI hi = BigI.fromBound(ti.highest || NumBound.fromInt(0));
+		if (first) {
+			lowest = lo;
+			highest = hi;
+			first = false;
+		} else {
+			lowest = bigMax(lowest, lo);
+			highest = bigMin(highest, hi);
+		}
+	}
+	if (first) {
+		return null;
+	}
+	string made = workedOutSteps(text, lowest, highest);
+	string digits = made.startsWith("-") ? made.sliceFrom(1) : made;
+	if (!isDecimalDigits(digits)) {
+		return null;
+	}
+	BigI mb = BigI.fromBound(parseNumberLiteral(digits, made.startsWith("-")));
+	if (mb.ge(lowest) && mb.le(highest)) {
+		return mb.toIntClamped();
+	}
+	return null;
+}

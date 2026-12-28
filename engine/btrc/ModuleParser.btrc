@@ -1,0 +1,937 @@
+//! Module parser: structural expansion, member splitting, synthesized constructors/derived members,
+//! mentions, field-usage analysis (`fields.py`), and parsed declaration records (`jobs.Declarations`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Interface;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.LoweringPrep;
+import Btrcc.StructuralExpand;
+import Btrcc.Meta;
+import Btrcc.Parser;
+import Btrcc.Reader;
+
+public class ParsedDecl {
+	public const string label;
+	public const i64 n;
+	public AstNode tree;
+	public const DeclInterface declares;
+	public const Map<string, Set<string>> mentions;
+	public string access;
+	public const bool entry;
+	public const i64 first;
+	public const string? owner;
+	public const Vector<i64>? tokens;
+	public const Map<string, string> contracts;
+
+	public ParsedDecl(string label, i64 n, AstNode tree, DeclInterface declares, Map<string, Set<string>> mentions, string access, bool entry, i64 first, string? owner, Vector<i64>? tokens, Map<string, string> contracts) {
+		self.label = label;
+		self.n = n;
+		self.tree = tree;
+		self.declares = declares;
+		self.mentions = mentions;
+		self.access = access;
+		self.entry = entry;
+		self.first = first;
+		self.owner = owner;
+		self.tokens = tokens;
+		self.contracts = contracts;
+	}
+}
+
+public class ParsedFile {
+	public const string path;
+	public const string source;
+	public const Tokens? tokens;
+	public const Vector<ParsedDecl> declarations = [];
+	public const Vector<(string, i64, i64)> imports = [];
+	public const Vector<(i64, i64, string, string)> diagnostics = [];
+
+	public ParsedFile(string path, string source, Tokens? tokens) {
+		self.path = path;
+		self.source = source;
+		self.tokens = tokens;
+	}
+}
+
+void addMention(Map<string, Set<string>> found, string kind, string val) {
+	Set<string>? cur = found[kind];
+	if (cur == null) {
+		Set<string> s = Set<string>();
+		s.add(val);
+		found[kind] = s;
+	} else {
+		cur.add(val);
+	}
+}
+
+bool isPlainTakes(string takes) {
+	return takes == "value" || takes == "code" || takes == "Type" || takes == "TypeName" || takes == "TypeArguments" || takes == "Variable" || takes == "Function" || takes == "Arguments" || takes == "Field" || takes == "Name" || takes == "Number" || takes == "Character";
+}
+
+/// `fields.uses`: records `Assigned`, `Self`, `Static`, `Asked`, `Other` mentions for fixed/alone analysis.
+void fieldUses(Language lang, AstNode tree, Map<string, Set<string>> found) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return;
+	}
+	if (!found.has("Assigned")) {
+		found["Assigned"] = Set<string>();
+	}
+	if (!found.has("Self")) {
+		found["Self"] = Set<string>();
+	}
+	fieldUsesVisit(lang, g, tree, "", false, null, "", found);
+}
+
+void fieldUsesVisit(Language lang, Grammar g, AstNode node, string me, bool isMember, string? place, string inside, Map<string, Set<string>> found) {
+	if (node.tag != AST_NODE) {
+		return;
+	}
+	Feature first = g.patterns[node.pattern][0];
+	string own = "";
+	bool other = !first.callable.isEmpty;
+	for p in first.parameters {
+		if (own.isEmpty && p.has("self")) {
+			own = p.name;
+		}
+		if (!isPlainTakes(p.takes)) {
+			other = true;
+		}
+	}
+	for eff in first.effects {
+		if (eff != lang.errorEffect) {
+			other = true;
+		}
+	}
+	string curInside = first.callable == "expression" || first.callable == "statements" ? "closure" : (!inside.isEmpty ? inside : (first.annotation("constructor") != null ? "constructor" : ""));
+	if (other) {
+		addMention(found, "Other", "");
+	}
+	Vector<(Parameter, AstNode)> flatKids = [];
+	for (i64 ci = 0; ci < first.order.length && ci < node.children.length; ci += 1) {
+		Parameter p = first.parameters[first.order[ci]];
+		AstNode ch = node.children[ci];
+		for each in astNodes(ch) {
+			flatKids.push((p, each));
+		}
+	}
+	string name = "";
+	bool direct = false;
+	bool calls = false;
+	string? word = null;
+	for pair in flatKids {
+		var (p, each) = pair;
+		if (each.tag == AST_LEAF) {
+			if (name.isEmpty && p.has("memberOf")) {
+				name = each.text;
+			}
+			if (p.takes == "Function" && !p.has("declares") && !lang.types.has(each.text)) {
+				calls = true;
+			}
+			if (p.takes == "Variable" && word == null) {
+				word = each.text;
+			}
+		} else if (each.tag == AST_NODE && each.children.length == 1 && each.children[0].tag == AST_LEAF && !me.isEmpty && each.children[0].text == me) {
+			direct = true;
+		}
+	}
+	if (!(!name.isEmpty && calls)) {
+		word = null;
+	}
+	if (word != null) {
+		addMention(found, "Static", f"{word}.{name}");
+	}
+	if ((!name.isEmpty || calls) && word == null) {
+		addMention(found, "Self", direct ? name : ".");
+	}
+	if (!me.isEmpty && !own.isEmpty) {
+		addMention(found, "Self", "");
+	}
+	if (!name.isEmpty && place != null && !(direct && curInside == "constructor")) {
+		addMention(found, "Assigned", f"{name}{place}");
+	}
+	string? nextPlace = (place != null && flatKids.length > 1) ? "[]" : place;
+	string nextMe = !me.isEmpty ? me : own;
+	for pair in flatKids {
+		var (p, each) = pair;
+		if (p.has("counted")) {
+			for ch in each.children {
+				if (ch.tag == AST_LEAF) {
+					addMention(found, "Asked", ch.text);
+				}
+			}
+			addMention(found, "Self", "");
+		}
+		if (each.tag == AST_NODE) {
+			bool held = !name.isEmpty && curInside != "closure";
+			fieldUsesVisit(lang, g, each, nextMe, held, p.has("lvalue") ? "" : nextPlace, curInside, found);
+		} else if (!me.isEmpty && each.tag == AST_LEAF && each.text == me && !isMember) {
+			addMention(found, "Self", "");
+		}
+	}
+}
+
+public void extractMentions(Language lang, AstNode node, Map<string, Set<string>> found, Vector<(string, i64)> modules, Vector<Set<string>>? scopesArg = null) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return;
+	}
+	Vector<Set<string>> scopes = scopesArg != null ? scopesArg : [Set<string>()];
+	if (scopesArg == null) {
+		fieldUses(lang, node, found);
+	}
+	i64 pat = node.pattern;
+	Feature first = g.patterns[pat][0];
+	if (pat < lang.patternPrelude.length) {
+		for pn in lang.patternPrelude[pat] {
+			addMention(found, "Prelude", pn);
+		}
+	}
+	if (lang.patternLibrary.has(pat)) {
+		addMention(found, "Library", "");
+	}
+	if (pat < lang.patternMembers.length) {
+		for mn in lang.patternMembers[pat] {
+			addMention(found, "Member", mn);
+		}
+	}
+	if (lang.patternNamed.has(pat)) {
+		addMention(found, "Arguments", "1");
+	}
+	string? wcall = g.wordCalls[pat];
+	if (wcall != null) {
+		addMention(found, "Function", wcall);
+	}
+	bool hasForbids = !first.forbids.isEmpty;
+	bool hasTests = false;
+	for p in first.parameters {
+		if (p.has("forbids")) {
+			hasForbids = true;
+		}
+		if (p.has("tests")) {
+			hasTests = true;
+		}
+	}
+	if (hasForbids) {
+		addMention(found, "Forbids", "1");
+	}
+	if (hasTests) {
+		addMention(found, "Tests", "1");
+	}
+	Feature? readsFeat = lang.reads;
+	bool skipRead = false;
+	if (readsFeat != null && first.name == readsFeat.name && node.children.length == 1 && node.children[0].tag == AST_LEAF) {
+		string vname = node.children[0].text;
+		for sc in scopes {
+			if (sc.has(vname)) {
+				skipRead = true;
+				break;
+			}
+		}
+	}
+	if (!skipRead && pat < lang.mentioned.length) {
+		for entry in lang.mentioned[pat] {
+			var (pos, kind, outer) = entry;
+			if (pos >= node.children.length) {
+				continue;
+			}
+			string prefix = "";
+			if (outer >= 0 && outer < node.children.length) {
+				prefix = f"{node.children[outer].text}.";
+			}
+			for each in astNodes(node.children[pos]) {
+				if (each.tag == AST_LEAF) {
+					if (kind != "Module") {
+						addMention(found, kind, each.text);
+					} else {
+						string fullMod = f"{prefix}{each.text}";
+						bool dup = false;
+						for m in modules {
+							var (mn, mt) = m;
+							if (mn == fullMod && mt == each.at) {
+								dup = true;
+								break;
+							}
+						}
+						if (!dup) {
+							modules.push((fullMod, each.at));
+						}
+					}
+				}
+			}
+		}
+	}
+	bool pushed = first.scoped || first.loops || first.declares.contains("Function") || first.callable == "expression" || first.callable == "statements";
+	if (pushed) {
+		Set<string> ownScope = Set<string>();
+		for p in first.parameters {
+			if (p.has("self")) {
+				ownScope.add(p.name);
+			}
+		}
+		scopes.push(ownScope);
+	}
+	Vector<string> pendingVars = [];
+	for (i64 ci = 0; ci < first.order.length && ci < node.children.length; ci += 1) {
+		Parameter p = first.parameters[first.order[ci]];
+		AstNode ch = node.children[ci];
+		if (p.has("declares") && p.takes == "Variable" && ch.tag == AST_LEAF) {
+			pendingVars.push(ch.text);
+			continue;
+		}
+		if (p.has("binds")) {
+			Vector<Set<string>> bindScope = [Set<string>()];
+			for each in astNodes(ch) {
+				if (each.tag == AST_NODE) {
+					extractMentions(lang, each, found, modules, bindScope);
+				}
+			}
+			for (i64 bi = 0; bi < bindScope[0].length; bi += 1) {
+				pendingVars.push(bindScope[0].get(bi));
+			}
+			continue;
+		}
+		if (!pendingVars.isEmpty && p.takes == "code") {
+			for pv in pendingVars {
+				scopes[scopes.length - 1].add(pv);
+			}
+			pendingVars = [];
+		}
+		if (p.has("lvalue") && ch.tag == AST_NODE) {
+			bool emptyVal = false;
+			for sib in node.children {
+				if (sib.tag == AST_NODE && sib.children.isEmpty) {
+					emptyVal = true;
+					break;
+				}
+			}
+			if (ch.pattern < lang.mentioned.length) {
+				for me in lang.mentioned[ch.pattern] {
+					var (atPos, mkind, _) = me;
+					if (mkind == "Member" && atPos < ch.children.length && ch.children[atPos].tag == AST_LEAF) {
+						addMention(found, "AssignedAnywhere", ch.children[atPos].text);
+						if (emptyVal) {
+							addMention(found, "Cleared", ch.children[atPos].text);
+						}
+					}
+				}
+			}
+		}
+		bool innerScope = p.has("scope") || p.has("body");
+		if (innerScope) {
+			scopes.push(Set<string>());
+		}
+		for each in astNodes(ch) {
+			if (each.tag == AST_NODE) {
+				extractMentions(lang, each, found, modules, scopes);
+			}
+			if (p.has("constant")) {
+				for tn in findTypeNames(constantExpr(lang, each)) {
+					addMention(found, "TypeName", tn);
+					addMention(found, TYPE_KIND, tn);
+				}
+			}
+		}
+		if (innerScope) {
+			scopes.pop();
+		}
+	}
+	if (!pendingVars.isEmpty) {
+		for pv in pendingVars {
+			scopes[scopes.length - 1].add(pv);
+		}
+	}
+	if (pushed) {
+		scopes.pop();
+	}
+}
+
+public string calledFieldName(string name) {
+	i64 dot = name.indexOf(".");
+	if (dot < 0) {
+		return name;
+	}
+	string rest = name.sliceFrom(dot + 1);
+	i64 dot2 = rest.indexOf(".");
+	return dot2 >= 0 ? rest.slice(0, dot2) : rest;
+}
+
+public (AstNode, string) memberwiseConstructorAst(Language lang, DeclInterface declared, Vector<FieldDecl> fields) {
+	i64 firstDef = 0;
+	for (i64 at = fields.length; at > 0; at -= 1) {
+		if (fields[at - 1].initTree == null) {
+			firstDef = at;
+			break;
+		}
+	}
+	bool hidden = false;
+	for f in fields {
+		if (f.access == "private" && !f.name.contains(".")) {
+			hidden = true;
+			break;
+		}
+	}
+	Vector<AstNode> reqTypes = [];
+	Vector<AstNode> reqNames = [];
+	for (i64 i = 0; i < firstDef; i += 1) {
+		AstNode? tt = fields[i].typeTree;
+		reqTypes.push(tt != null ? unplacedAst(tt) : AstNode.makeLeaf(0, fields[i].typeText));
+		reqNames.push(AstNode.makeLeaf(0, calledFieldName(fields[i].name)));
+	}
+	Vector<AstNode> optTypes = [];
+	Vector<AstNode> optNames = [];
+	Vector<AstNode> optVals = [];
+	for (i64 i = firstDef; i < fields.length; i += 1) {
+		AstNode? tt = fields[i].typeTree;
+		optTypes.push(tt != null ? unplacedAst(tt) : AstNode.makeLeaf(0, fields[i].typeText));
+		optNames.push(AstNode.makeLeaf(0, calledFieldName(fields[i].name)));
+		AstNode? vt = fields[i].initTree;
+		optVals.push(vt != null ? vt : AstNode.makeLeaf(0, ""));
+	}
+	Vector<AstNode> allFieldNames = [];
+	Vector<AstNode> allParamNames = [];
+	for f in fields {
+		allFieldNames.push(AstNode.makeLeaf(0, f.name));
+		allParamNames.push(AstNode.makeLeaf(0, calledFieldName(f.name)));
+	}
+	i64 pat = lang.fromFields || 0;
+	AstNode tree = AstNode.makeNode(pat, 0, 0, [
+		AstNode.makeLeaf(0, declared.name || ""),
+		AstNode.makeMany(reqTypes),
+		AstNode.makeMany(reqNames),
+		AstNode.makeMany(optTypes),
+		AstNode.makeMany(optNames),
+		AstNode.makeMany(optVals),
+		AstNode.makeMany(allFieldNames),
+		AstNode.makeMany(allParamNames),
+	]);
+	return (tree, hidden ? "private" : declared.access);
+}
+
+public Vector<(AstNode, (i64, i64?)?)> derivedMembersAst(Language lang, DeclInterface declared, Vector<FieldDecl> fields, Vector<string> memberNames) {
+	Vector<(AstNode, (i64, i64?)?)> made = [];
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return made;
+	}
+	Feature? feat = lang.byName[declared.feature];
+	if (feat != null) {
+		for dr in feat.derives {
+			if (!dr.makes.isEmpty) {
+				string makesName = dr.makes;
+				bool already = false;
+				for mn in memberNames {
+					string? opCat = lang.operatorCategories[mn];
+					if (opCat != null && opCat == dr.grant) {
+						already = true;
+						break;
+					}
+				}
+				if (!already) {
+					StringBuilder typeSrc = StringBuilder();
+					typeSrc.append(declared.name || "");
+					if (!declared.generics.isEmpty) {
+						typeSrc.append("<");
+						for (i64 gi = 0; gi < declared.generics.length; gi += 1) {
+							if (gi > 0) {
+								typeSrc.append(",");
+							}
+							var (gn, _) = declared.generics[gi];
+							typeSrc.append(gn);
+						}
+						typeSrc.append(">");
+					}
+					LexTable lt = lang.lexTable || LexTable(lang.symbols);
+					Tokens toks = lexWith(typeSrc.toString(), lt);
+					AstNode tnode = unplacedAst(SourceParser(toks, g).parseNode(TYPE_KIND));
+					Vector<AstNode> fnames = [];
+					for f in declared.fields {
+						fnames.push(AstNode.makeLeaf(0, f.name));
+					}
+					i64? mpat = g.named[makesName];
+					if (mpat != null) {
+						made.push((AstNode.makeNode(mpat, 0, 0, [tnode, AstNode.makeMany(fnames)]), null));
+					}
+				}
+			}
+		}
+	}
+	Set<string> weakSet = Set<string>();
+	for f in declared.fields {
+		if (f.weak) {
+			weakSet.add(f.name);
+		}
+	}
+	if (!declared.implementsTypes.isEmpty || declared.extendsType != null) {
+		for f in fields {
+			string effAcc = !f.access.isEmpty ? f.access : declared.access;
+			if (effAcc != "public" || f.name.contains(".") || weakSet.has(f.name) || memberNames.contains(f.name)) {
+				continue;
+			}
+			for (i64 ai = 0; ai < lang.fieldAccessors.length; ai += 1) {
+				string role = lang.fieldAccessors.keyAt(ai);
+				string makesName = lang.fieldAccessors.valueAt(ai);
+				if (role == "get" || (!declared.consts.has(f.name) && declared.referenceCounted == 1)) {
+					i64? mpat = g.named[makesName];
+					if (mpat != null) {
+						AstNode? tt = f.typeTree;
+						AstNode tnode = tt != null ? unplacedAst(tt) : AstNode.makeLeaf(0, f.typeText);
+						(i64, i64?)? rr = role == "get" ? (declared.consts[f.name] || null) : null;
+						made.push((AstNode.makeNode(mpat, 0, 0, [tnode, AstNode.makeLeaf(0, f.name)]), rr));
+					}
+				}
+			}
+		}
+	}
+	return made;
+}
+
+void finishEnumCategories(TypeInfo backing, Map<string, i64> variants, DeclInterface found, string? spareCat, string? zeroCat) {
+	Set<i64> used = Set<i64>();
+	for (i64 i = 0; i < variants.length; i += 1) {
+		used.add(variants.valueAt(i));
+	}
+	NumBound? lo = backing.lowest;
+	NumBound? hi = backing.highest;
+	i64? spare = null;
+	if (lo != null && hi != null && !lo.isFloat && !hi.isFloat) {
+		i64 lowVal = lo.isNeg ? -i64(lo.mag) : i64(lo.mag);
+		i64 highVal = hi.isNeg ? -i64(hi.mag) : (hi.mag > u64(9223372036854775807) ? i64(9223372036854775807) : i64(hi.mag));
+		// Check high downwards to max(0, lowVal), then min(-1, highVal) downwards to lowVal
+		i64 stop1 = lowVal > 0 ? lowVal : 0;
+		for (i64 v = highVal; v >= stop1; v -= 1) {
+			if (!used.has(v)) {
+				spare = v;
+				break;
+			}
+			if (v == stop1) {
+				break;
+			}
+		}
+		if (spare == null && lowVal < 0) {
+			i64 start2 = highVal < -1 ? highVal : -1;
+			for (i64 v = start2; v >= lowVal; v -= 1) {
+				if (!used.has(v)) {
+					spare = v;
+					break;
+				}
+				if (v == lowVal) {
+					break;
+				}
+			}
+		}
+	}
+	found.spare = spare;
+	if (spare != null && spareCat != null && !found.categories.contains(spareCat)) {
+		found.categories.push(spareCat);
+	}
+	if (used.has(0) && zeroCat != null && !found.categories.contains(zeroCat)) {
+		found.categories.push(zeroCat);
+	}
+}
+
+void finishVariants(Language lang, DeclInterface found, Map<string, i64> counts, Function<void(string, string, i64)> againFn) {
+	if (found.rawVariants.isEmpty) {
+		return;
+	}
+	string owner = found.name || "";
+	string? underlying = found.underlying;
+	TypeInfo? backing = underlying != null ? lang.types[underlying] : null;
+	bool isInt = backing != null && backing.lowest != null && backing.mantissa == null;
+	i64 nextVal = underlying != null ? 0 : 1;
+	for rv in found.rawVariants {
+		i64 val = nextVal;
+		string? lit = rv.lit;
+		if (underlying != null && lit != null) {
+			NumBound nb = parseNumberLiteral(lit);
+			if (!nb.isFloat) {
+				i64 parsed = nb.isNeg ? -i64(nb.mag) : i64(nb.mag);
+				val = rv.negative ? -parsed : parsed;
+			}
+		}
+		nextVal = val + 1;
+		string memKey = f"{owner}.{rv.name}";
+		i64 cnt = (counts[memKey] || 0) + 1;
+		counts[memKey] = cnt;
+		if (cnt == 1) {
+			found.variants[rv.name] = val;
+			Vector<string>? fps = rv.fnParams;
+			if (fps != null) {
+				found.variantFunctions.push(VariantFnDecl(rv.name, fps, rv.fnLabels || [], rv.fnDefaults || [], val));
+			}
+		} else {
+			againFn(rv.name, owner, rv.token);
+		}
+	}
+	if (isInt && backing != null) {
+		finishEnumCategories(backing, found.variants, found, found.spareCategory, found.zeroCategory);
+	}
+}
+
+void finishMemberDecl(Language lang, DeclInterface iface, ParsedDecl? outer, Map<string, i64> counts, Function<void(string, string, i64)> againFn, i64 first, Vector<i64>? table) {
+	Vector<StaticFieldDecl> keptSf = [];
+	string ownerName = iface.name || "";
+	for sf in iface.staticFields {
+		string memKey = f"{ownerName}.{sf.name}";
+		i64 cnt = (counts[memKey] || 0) + 1;
+		counts[memKey] = cnt;
+		if (cnt == 1) {
+			keptSf.push(sf);
+		} else {
+			i64 tok = first + (table != null && sf.token < table.length ? table[sf.token] : sf.token);
+			againFn(sf.name, ownerName, tok);
+		}
+	}
+	iface.staticFields = keptSf;
+	if (outer == null || outer.declares.referenceCounted == 1) {
+		return;
+	}
+	iface.isVirtual = false;
+	if (iface.accessor == "set") {
+		iface.isMutating = true;
+	}
+	if (iface.isConstructor) {
+		Vector<Feature> ctors = [];
+		for f in lang.features {
+			if (f.annotation("constructor") != null) {
+				ctors.push(f);
+			}
+		}
+		if (ctors.length > 1) {
+			Set<string> cats = Set<string>();
+			for c in outer.declares.categories {
+				cats.add(c);
+			}
+			Feature matched = ctors[0];
+			for f in ctors {
+				string? selfCat = null;
+				for p in f.parameters {
+					if (p.has("self")) {
+						selfCat = f.generics[p.kind];
+						break;
+					}
+				}
+				if (selfCat == null || cats.has(selfCat)) {
+					matched = f;
+					break;
+				}
+			}
+			Set<string> drop = Set<string>();
+			for e in ctors[0].effects {
+				if (!matched.effects.contains(e)) {
+					drop.add(e);
+				}
+			}
+			if (!drop.isEmpty && !iface.effects.isEmpty) {
+				Vector<string> kept = [];
+				for e in iface.effects {
+					if (!drop.has(e)) {
+						kept.push(e);
+					}
+				}
+				iface.effects = kept;
+			}
+		}
+	}
+}
+
+/// Parses one `.btrc` source file into declarations, interfaces, mentions, imports, and diagnostics.
+public ParsedFile parseModuleFile(Language lang, string path, string source) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		throw LanguageError("grammar not initialized");
+	}
+	LexTable lt = lang.lexTable || LexTable(lang.symbols);
+	Tokens? toksOpt = null;
+	try {
+		toksOpt = lexWith(source, lt);
+	} catch (LexError err) {
+		ParsedFile pf = ParsedFile(path, source, null);
+		var (line, col) = tokenLocation(source, err.offset);
+		pf.diagnostics.push((line, col, "E0001", err.message()));
+		return pf;
+	}
+	if (toksOpt == null) {
+		return ParsedFile(path, source, null);
+	}
+	Tokens toks = toksOpt;
+	SourceParser sp = SourceParser(toks, g);
+	Vector<(i64, AstNode)> rawDecls = [];
+	try {
+		rawDecls = sp.declarations(lang.top);
+	} catch (ParseError err) {
+		ParsedFile pf = ParsedFile(path, source, toks);
+		ParseError best = sp.furthest || err;
+		i64 off = best.token < toks.starts.length ? toks.starts[best.token] : source.length;
+		var (line, col) = tokenLocation(source, off);
+		pf.diagnostics.push((line, col, "E0001", best.formatMessage(toks)));
+		return pf;
+	}
+	ParsedFile pf = ParsedFile(path, source, toks);
+	Map<string, i64> counts = {};
+	for pair in rawDecls {
+		var (base, raw) = pair;
+		for whole in expandStructural(lang, raw) {
+			Vector<(AstNode, AstNode)> mems = [];
+			splitMembers(lang, whole, null, mems);
+			Vector<i64>? ownMap = null;
+			AstNode typeTree = whole;
+			if (!mems.isEmpty) {
+				Vector<i64> nums = collectTokenNumbers(whole);
+				Map<i64, i64> idxMap = {};
+				for (i64 ni = 0; ni < nums.length; ni += 1) {
+					idxMap[nums[ni]] = ni;
+				}
+				ownMap = nums;
+				typeTree = renumberAst(whole, (i64 tok) => idxMap[tok] || 0);
+			}
+			var (typeDecl, rawFields) = addParsedDecl(lang, pf, toks, counts, null, typeTree, base, ownMap, "");
+			DeclInterface declared = typeDecl.declares;
+			Map<string, string> stored = {};
+			for f in rawFields {
+				if (f.name.contains(".")) {
+					stored[calledFieldName(f.name)] = f.name;
+				}
+			}
+			Vector<DeclInterface> memberIfaces = [];
+			for mpair in mems {
+				var (each, stub) = mpair;
+				i64 mfirst = each.first;
+				AstNode renumEach = renumberAst(each, (i64 tok) => tok - mfirst);
+				var (added, _) = addParsedDecl(lang, pf, toks, counts, typeDecl, renumEach, base + mfirst, null, "");
+				DeclInterface known = added.declares;
+				string kname = known.name || "";
+				if (!known.accessor.isEmpty && stored.has(kname)) {
+					i64? inlPat = lang.inlineMember;
+					if (inlPat != null) {
+						added.tree = AstNode.makeNode(inlPat, added.tree.at, added.tree.first, [added.tree]);
+					}
+					known.isInline = true;
+					known.stored = known.isVirtual;
+					known.isVirtual = false;
+					known.backing = stored[kname];
+				}
+				stub.memberLabel = added.label;
+				stub.memberN = added.n;
+				memberIfaces.push(known);
+			}
+			i64 typeFirst = base + (ownMap != null && declared.token < ownMap.length ? ownMap[declared.token] : declared.token);
+			bool hasCtor = false;
+			for mi in memberIfaces {
+				if (mi.isConstructor) {
+					hasCtor = true;
+					break;
+				}
+			}
+			if (declared.kind == "TypeName" && declared.constructed && !hasCtor) {
+				Vector<FieldDecl> shiftedFields = [];
+				for f in rawFields {
+					AstNode? newInit = null;
+					AstNode? fi = f.initTree;
+					if (fi != null) {
+						newInit = unplacedAst(fi, (i64 tok) => base - typeFirst + (ownMap != null && tok < ownMap.length ? ownMap[tok] : tok));
+					}
+					shiftedFields.push(FieldDecl(f.name, f.typeText, f.access, f.uninitialized, f.token, f.weak, f.typeTree, newInit));
+				}
+				AstNode ctorTree = AstNode.makeLeaf(0, "");
+				string ctorAccess = "public";
+				if (declared.referenceCounted == 0 && lang.fromFields != null) {
+					var (mt, ma) = memberwiseConstructorAst(lang, declared, shiftedFields);
+					ctorTree = mt;
+					ctorAccess = ma;
+				} else {
+					AstNode? dc = lang.defaultConstructor;
+					Vector<AstNode> kids = [];
+					if (dc != null) {
+						for ch in dc.children {
+							if (ch.tag == AST_LEAF && ch.text.isEmpty) {
+								kids.push(AstNode.makeLeaf(0, declared.name || ""));
+							} else {
+								kids.push(unplacedAst(ch));
+							}
+						}
+						ctorTree = AstNode.makeNode(dc.pattern, 0, 0, kids);
+					} else {
+						ctorTree = AstNode.makeLeaf(0, "");
+					}
+					ctorAccess = "public";
+				}
+				Vector<AstNode> expandedCtor = expandItem(lang, ctorTree, null);
+				if (!expandedCtor.isEmpty) {
+					var (addedCtor, _) = addParsedDecl(lang, pf, toks, counts, typeDecl, expandedCtor[0], typeFirst, null, ctorAccess);
+					addedCtor.declares.memberwise = declared.referenceCounted == 0;
+					if (addedCtor.declares.memberwise) {
+						for (i64 fi = 0; fi < shiftedFields.length; fi += 1) {
+							FieldDecl sf = shiftedFields[fi];
+							(i64, i64?)? cr = declared.consts[sf.name] || null;
+							if (cr != null) {
+								var (lo, hi) = cr;
+								addedCtor.declares.paramRanges.push((fi, lo, hi));
+							}
+							AstNode? initT = sf.initTree;
+							if (initT != null && addedCtor.declares.defaults.contains(fi) && isLiteralDefault(lang, initT)) {
+								Vector<string> pl = [f"{initT.pattern}"];
+								for ch in initT.children {
+									pl.push(ch.text);
+								}
+								addedCtor.declares.placed[fi] = pl;
+							}
+						}
+					}
+				}
+			}
+			Vector<string> memNames = [];
+			for mi in memberIfaces {
+				string? mn = mi.name;
+				if (mn != null) {
+					memNames.push(mn);
+				}
+			}
+			for dpair in derivedMembersAst(lang, declared, rawFields, memNames) {
+				var (dtree, drr) = dpair;
+				Vector<AstNode> expDer = expandItem(lang, dtree, null);
+				if (!expDer.isEmpty) {
+					var (addedDer, _) = addParsedDecl(lang, pf, toks, counts, typeDecl, expDer[0], typeFirst, null, "");
+					addedDer.declares.derived = true;
+					if (drr != null) {
+						addedDer.declares.resultRange = drr;
+					}
+				}
+			}
+		}
+	}
+	return pf;
+}
+
+(ParsedDecl, Vector<FieldDecl>) addParsedDecl(Language lang, ParsedFile pf, Tokens toks, Map<string, i64> counts, ParsedDecl? outer, AstNode tree, i64 first, Vector<i64>? table, string implicitAccess) {
+	Grammar? g = lang.grammar;
+	string? word = outer != null ? outer.declares.name : null;
+	Vector<(string, string?)> generics = outer != null ? outer.declares.generics.clone() : [];
+	string? owner = word;
+	if (word != null && !generics.isEmpty) {
+		Vector<string> gnames = [];
+		for gp in generics {
+			var (gn, _) = gp;
+			gnames.push(gn);
+		}
+		string joined = string.join(gnames, ",");
+		owner = f"{word}<{joined}>";
+	}
+	DeclInterface iface = DeclInterface();
+	extractInterface(lang, tree, iface, implicitAccess);
+	for e in iface.errors {
+		var (tok, msg) = e;
+		i64 realTok = first + (table != null && tok < table.length ? table[tok] : tok);
+		i64 off = realTok < toks.starts.length ? toks.starts[realTok] : pf.source.length;
+		var (line, col) = tokenLocation(pf.source, off);
+		pf.diagnostics.push((line, col, "E0122", msg));
+	}
+	Map<string, Set<string>> mentions = {};
+	mentions["Function"] = Set<string>();
+	mentions["TypeName"] = Set<string>();
+	Vector<(string, i64)> modules = [];
+	extractMentions(lang, tree, mentions, modules);
+	for mp in modules {
+		var (modName, mtok) = mp;
+		i64 idx = first + mtok;
+		i64 off = idx < toks.starts.length ? toks.starts[idx] : pf.source.length;
+		var (line, col) = tokenLocation(pf.source, off);
+		pf.imports.push((modName, line, col));
+	}
+	string fallbackLbl = (g != null && tree.tag == AST_NODE) ? g.patterns[tree.pattern][0].label : "";
+	string partName = iface.name || (!iface.label.isEmpty ? iface.label : fallbackLbl);
+	string label = word != null ? f"{word}.{partName}" : partName;
+	if (iface.isConstructor) {
+		iface.result = owner;
+	}
+	Function<void(string, string, i64)> reportAgain = (string name, string inside, i64 tok) => {
+		i64 off = tok < toks.starts.length ? toks.starts[tok] : pf.source.length;
+		var (line, col) = tokenLocation(pf.source, off);
+		pf.diagnostics.push((line, col, "E0111", f"'{name}' is already declared in '{inside}'"));
+	};
+	finishVariants(lang, iface, counts, (string name, string inside, i64 tok) => {
+		i64 realTok = first + (table != null && tok < table.length ? table[tok] : tok);
+		reportAgain(name, inside, realTok);
+	});
+	Vector<FieldDecl> rawFields = iface.fields.clone();
+	Vector<FieldDecl> keptFields = [];
+	string typeName = iface.name || "";
+	for f in iface.fields {
+		if (iface.variants.has(f.name)) {
+			bool exists = false;
+			for kf in keptFields {
+				if (kf.name == f.name) {
+					exists = true;
+					break;
+				}
+			}
+			if (!exists) {
+				keptFields.push(FieldDecl(f.name, f.typeText, f.access, f.uninitialized, f.token, f.weak));
+			}
+			continue;
+		}
+		string mkey = f"{typeName}.{f.name}";
+		i64 cnt = (counts[mkey] || 0) + 1;
+		counts[mkey] = cnt;
+		if (cnt == 1) {
+			keptFields.push(FieldDecl(f.name, f.typeText, f.access, f.uninitialized, f.token, f.weak));
+		} else if (!f.name.contains(".")) {
+			i64 realTok = first + (table != null && f.token < table.length ? table[f.token] : f.token);
+			reportAgain(f.name, typeName, realTok);
+		}
+	}
+	for gp in iface.rawGenerics {
+		var (gn, gcat, gtok) = gp;
+		bool dup = false;
+		for existing in generics {
+			var (en, _) = existing;
+			if (en == gn) {
+				dup = true;
+				break;
+			}
+		}
+		if (!dup) {
+			generics.push((gn, gcat));
+		} else {
+			i64 realTok = first + (table != null && gtok < table.length ? table[gtok] : gtok);
+			reportAgain(gn, label, realTok);
+		}
+	}
+	for cp in iface.rawConstraints {
+		var (cn, ccat, ctok) = cp;
+		bool ok = false;
+		if (outer != null) {
+			for og in outer.declares.generics {
+				var (ogn, _) = og;
+				if (ogn == cn) {
+					ok = true;
+					break;
+				}
+			}
+		}
+		if (ok) {
+			iface.constraints.push((cn, ccat));
+		} else {
+			i64 realTok = first + (table != null && ctok < table.length ? table[ctok] : ctok);
+			i64 off = realTok < toks.starts.length ? toks.starts[realTok] : pf.source.length;
+			var (line, col) = tokenLocation(pf.source, off);
+			pf.diagnostics.push((line, col, "E0122", f"'{cn}' isn't a type parameter of '{word || label}'"));
+		}
+	}
+	finishMemberDecl(lang, iface, outer, counts, reportAgain, first, table);
+	iface.fields = keptFields;
+	iface.generics = generics;
+	Map<string, string> contracts = {};
+	for ctok in iface.contractTokens {
+		i64 realTok = first + (table != null && ctok < table.length ? table[ctok] : ctok);
+		contracts[f"{ctok}"] = toks.bracketed(realTok);
+	}
+	i64 n = counts[label] || 0;
+	counts[label] = n + 1;
+	ParsedDecl pd = ParsedDecl(label, n, tree, iface, mentions, iface.access, iface.entry, first, owner, table, contracts);
+	pf.declarations.push(pd);
+	return (pd, rawFields);
+}

@@ -1,0 +1,430 @@
+//! Loop termination proofs and array bounds index checks (`loop_ends.py` & `lengths.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.CheckerState;
+import Btrcc.Commit;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Inequalities;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+// --- loop_ends.py ---
+
+public string movesKey(Local loc) {
+	return tupleKey("fixed", localKey(loc), "+");
+}
+
+public void loopBegin(TypeTable types, IntEnv env, Core code) {
+	BigI z = BigI.zero();
+	for loc in assignedLocals(CoreVal.Node(code), types).toVector() {
+		env.iv[movesKey(loc)] = (z, z);
+	}
+}
+
+public void loopCarry(Vector<IntEnv> last, IntEnv env) {
+	if (last.isEmpty) {
+		return;
+	}
+	IntEnv joined = joinEnvs(last);
+	for (i64 i = 0; i < joined.iv.length; i += 1) {
+		string k = joined.iv.keyAt(i);
+		if (k.startsWith("L:") || k.endsWith("\u{1}+")) {
+			env.iv[k] = joined.iv.valueAt(i);
+		}
+	}
+}
+
+public Core? outermostLoop(CoreVal codeArg) {
+	CoreVal code = codeArg;
+	while (true) {
+		Core? c = asCore(code);
+		if (c == null) {
+			return null;
+		}
+		if (c.feature.loops) {
+			return c;
+		}
+		Vector<CoreVal> inner = stepsOf(c);
+		if (inner.isEmpty) {
+			return null;
+		}
+		code = inner[inner.length - 1];
+	}
+}
+
+public (BigI, BigI)? loopAdded(TypeTable types, Local loc, CoreVal? valOpt, IntEnv env) {
+	Core? val = valOpt != null ? asCore(valOpt) : null;
+	if (val == null || typeIv(types, loc.typeName) == null) {
+		return null;
+	}
+	Core cur = unwrapExpr(val);
+	string role = cur.feature.bounds;
+	Vector<CoreVal> vals = cur.values || [];
+	if ((role != "plus" && role != "minus" && role != "rightShift") || vals.length < 2) {
+		return null;
+	}
+	Core? v0 = asCore(vals[0]);
+	Core? v1 = asCore(vals[1]);
+	if (v0 == null || v1 == null) {
+		return null;
+	}
+	Local? lv = variableOf(unwrapExpr(v0));
+	if (lv == null || lv.uid != loc.uid) {
+		return null;
+	}
+	var nowOpt = evalIv(types, v0, env);
+	var byOpt = evalIv(types, v1, env);
+	BigI nowLo = BigI.unknownLo();
+	BigI nowHi = BigI.unknownHi();
+	if (nowOpt != null) {
+		var (n0, n1) = nowOpt;
+		nowLo = n0;
+		nowHi = n1;
+	}
+	BigI byLo = BigI.unknownLo();
+	BigI byHi = BigI.unknownHi();
+	if (byOpt != null) {
+		var (b0, b1) = byOpt;
+		byLo = b0;
+		byHi = b1;
+	}
+	if (role == "plus") {
+		return (byLo, byHi);
+	}
+	if (role == "minus") {
+		return (byHi.negated(), byLo.negated());
+	}
+	var tiv = typeIv(types, loc.typeName);
+	if (tiv != null) {
+		var (tv0, tv1) = tiv;
+		i64 bits = bigBitLength(bigSub(tv1, tv0));
+		if (nowLo.gt(BigI.zero()) && byLo.gt(BigI.zero()) && byHi.lt(BigI.fromInt(bits))) {
+			return (nowHi.negated(), BigI.fromInt(-1));
+		}
+	}
+	return null;
+}
+
+public Set<string> loopWritten(TypeTable types, Core code) {
+	Set<string> made = Set<string>();
+	for loc in assignedLocals(CoreVal.Node(code), types).toVector() {
+		if (typeIv(types, loc.typeName) != null) {
+			made.add(localKey(loc));
+		}
+	}
+	for each in everyNodesVal(CoreVal.Node(code)) {
+		Vector<CoreVal> vals = each.values || [];
+		for pair in each.feature.assigns {
+			var (pi, _) = pair;
+			if (pi < vals.length) {
+				Local? l = asLocal(vals[pi]);
+				if (l != null) {
+					made.add(localKey(l));
+				} else {
+					Core? pc = asCore(vals[pi]);
+					if (pc != null) {
+						Local? vl = variableOf(pc, true);
+						if (vl != null) {
+							made.add(localKey(vl));
+						} else {
+							var (_, fnm) = fieldPair(pc);
+							if (!fnm.isEmpty) {
+								made.add(f"F:{fnm}");
+							}
+						}
+					}
+				}
+			}
+		}
+		CallParts? cp = callParts(each);
+		if (cp != null && cp.fn.isMutating && cp.receiver != null) {
+			Core? rc = asCore(cp.receiver || CoreVal.NoneVal);
+			Local? rl = asLocal(cp.receiver || CoreVal.NoneVal);
+			string? rtn = rc != null ? rc.typeName : (rl != null ? rl.typeName : null);
+			if (rtn != null) {
+				for fnm in namedFields(types, rtn).toVector() {
+					if (!fnm.isEmpty) {
+						made.add(f"F:{fnm}");
+					}
+				}
+			}
+		}
+	}
+	return made;
+}
+
+public (BigI, BigI) addedUp((BigI, BigI) a, (BigI, BigI) b, i64 by) {
+	var (a0, a1) = a;
+	var (b0, b1) = b;
+	IntSum made = sumPlus(sumNumber(a0, a1), sumNumber(b0, b1), BigI.fromInt(by));
+	return (made.low, made.high);
+}
+
+public (BigI, BigI)? loopMoved(TypeTable types, Core nodeArg, IntEnv env, Set<string> changed) {
+	Core node = unwrapExpr(nodeArg);
+	Local? loc = variableOf(node);
+	if (loc != null) {
+		var mv = env.iv[movesKey(loc)];
+		if (mv != null) {
+			return mv;
+		}
+	}
+	bool touches = false;
+	for each in everyNodesVal(CoreVal.Node(node)) {
+		Local? vl = variableOf(each, true);
+		if (vl != null && changed.has(localKey(vl))) {
+			touches = true;
+			break;
+		}
+		var (_, fnm) = fieldPair(each);
+		if (!fnm.isEmpty && changed.has(f"F:{fnm}")) {
+			touches = true;
+			break;
+		}
+	}
+	if (!touches) {
+		return (BigI.zero(), BigI.zero());
+	}
+	Core? inner = convertedCore(node);
+	if (inner != null) {
+		return loopMoved(types, inner, env, changed);
+	}
+	if (node.feature.bounds != "plus" && node.feature.bounds != "minus") {
+		return null;
+	}
+	Vector<CoreVal> vals = node.values || [];
+	if (vals.length < 2) {
+		return null;
+	}
+	Core? c0 = asCore(vals[0]);
+	Core? c1 = asCore(vals[1]);
+	var g0 = c0 != null ? loopMoved(types, c0, env, changed) : null;
+	var g1 = c1 != null ? loopMoved(types, c1, env, changed) : null;
+	if (g0 == null || g1 == null) {
+		return null;
+	}
+	return addedUp(g0, g1, node.feature.bounds == "plus" ? 1 : -1);
+}
+
+public bool loopEnds(TypeTable types, Core? condArg, IntEnv env, Set<string> changed) {
+	if (condArg == null) {
+		return false;
+	}
+	Core cond = unwrapExpr(condArg);
+	Vector<CoreVal> vals = cond.values || [];
+	if (cond.feature.logic == "conjunction") {
+		for each in vals {
+			Core? c = asCore(each);
+			if (c != null && loopEnds(types, c, env, changed)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	string op = cond.feature.bounds;
+	if (op != "lt" && op != "le" && op != "gt" && op != "ge" && op != "ne") {
+		return false;
+	}
+	IntEnv alone = IntEnv();
+	var made = comparedIv(types, cond, op, alone);
+	if (made == null) {
+		return false;
+	}
+	var (_, madeSum) = made;
+	if (op == "ne") {
+		var (lo, hi) = alone.endsOf(madeSum);
+		if (hi.isZero()) {
+			op = "lt";
+		} else if (lo.isZero()) {
+			op = "gt";
+		}
+	}
+	if (op == "ne" || vals.length < 2) {
+		return false;
+	}
+	Core? c0 = asCore(vals[0]);
+	Core? c1 = asCore(vals[1]);
+	var g0 = c0 != null ? loopMoved(types, c0, env, changed) : null;
+	var g1 = c1 != null ? loopMoved(types, c1, env, changed) : null;
+	if (g0 == null || g1 == null || refineEnv(types, IntEnv(), cond, false).impossible) {
+		return false;
+	}
+	var (_, diffHi) = (op == "gt" || op == "ge") ? addedUp(g0, g1, -1) : addedUp(g1, g0, -1);
+	return diffHi.lt(BigI.zero());
+}
+
+// --- lengths.py ---
+
+public void unprovenCheck(Checker checker, Core value, string text) {
+	Target? tgt = checker.target;
+	if (tgt == null) {
+		return;
+	}
+	bool anyErr = false;
+	for each in checker.language.features {
+		if (each.effects.contains(checker.language.errorEffect) && tgt.emits.has(each.name)) {
+			anyErr = true;
+			break;
+		}
+	}
+	if (!anyErr) {
+		throw CheckError(value.word, "E0136", f"this {text}");
+	}
+}
+
+public void checkIndex(Checker checker, Core node, IntEnv env) {
+	Vector<i64> valIdxs = [];
+	for (i64 i = 0; i < node.feature.parameters.length; i += 1) {
+		if (node.feature.parameters[i].takes == "value") {
+			valIdxs.push(i);
+		}
+	}
+	if (valIdxs.length < 2) {
+		return;
+	}
+	i64 at = valIdxs[1];
+	bool settled = node.checked || env.impossible;
+	node.checked = true;
+	if (settled) {
+		return;
+	}
+	Vector<CoreVal> vals = node.values || [];
+	Core? index = at < vals.length ? asCore(vals[at]) : null;
+	string length = "";
+	for v in vals {
+		Word? w = asWord(v);
+		if (w != null) {
+			length = w.text;
+			break;
+		}
+	}
+	if (index == null || length.isEmpty) {
+		return;
+	}
+	string lenKey = f"S:{length}";
+	env.types[lenKey] = (BigI.one(), BigI.fromInt(9223372036854775807));
+	IntSum lenSum = isDecimalDigits(length) ? sumNumber(BigI.fromBound(parseNumberLiteral(length))) : sumOnly(lenKey);
+	var (low, high, least, most) = againstIv(checker.types, index, lenSum, settledEnv(checker.types, env, CoreVal.List(vals)));
+	if ((high.lt(BigI.zero()) || least.ge(BigI.zero())) && checker.table.own.concreteTypes.isEmpty) {
+		string bad = high.lt(BigI.zero()) ? high.decimalStr() : low.decimalStr();
+		string sp = checker.language.spell(length);
+		throw CheckError(index.word, "E0142", f"index {bad} is out of range for length {sp}");
+	}
+	if (low.lt(BigI.zero()) || most.ge(BigI.zero())) {
+		unprovenCheck(checker, index, "index isn't proven to be in range: compare it with the length");
+		string ow = node.feature.otherwise || "";
+		Feature? owFeat = checker.language.byName[ow];
+		if (owFeat != null) {
+			Core made = checker.newCore(owFeat, [CoreVal.Node(index), CoreVal.WordVal(Word(length, node.word.token, node.word.expansion))], node.word);
+			string itn = index.typeName || "";
+			made.typeName = itn;
+			made.types[owFeat.result] = itn;
+			try {
+				vals[at] = CoreVal.Node(commitCore(checker, made));
+			} catch (CheckError err) {
+				throw CheckError(index.word, err.code, f"this index isn't proven to be in range: compare it with the length (for a check, {err.message()})");
+			}
+		}
+	}
+}
+
+public CoreVal withoutCalls(Checker checker, CoreVal value) {
+	switch (value) {
+		case CoreVal.List(items):
+			Vector<CoreVal> out = [];
+			for each in items {
+				out.push(withoutCalls(checker, each));
+			}
+			return CoreVal.List(out);
+		case CoreVal.Node(c):
+			if (c.values == null) {
+				return value;
+			}
+			if (callParts(c) != null) {
+				BigI? ex = exactInt(checker.types, c);
+				if (ex != null) {
+					return CoreVal.Node(literalCore(checker, c, ex));
+				}
+			}
+			Vector<CoreVal> vals = c.values || [];
+			Vector<CoreVal> next = [];
+			for each in vals {
+				next.push(withoutCalls(checker, each));
+			}
+			c.values = next;
+			return value;
+		default:
+			return value;
+	}
+}
+
+public (string?, BigI?) branchValue(TypeTable types, Core coreArg) {
+	Core core = unwrapExpr(coreArg);
+	Vector<CoreVal> vals = core.values || [];
+	if (vals.isEmpty || core.feature.parameters.isEmpty) {
+		return (null, null);
+	}
+	if (core.feature.parameters[0].takes == "String") {
+		Word? w = asWord(vals[0]);
+		if (w != null) {
+			string un = unescapeText(w.text);
+			return (f"\"{un}\"", null);
+		}
+	}
+	Local? loc = asLocal(vals[0]);
+	if (loc != null) {
+		loc.asked = true;
+		string? ct = loc.constText;
+		if (ct != null) {
+			string un = unescapeText(ct);
+			return (f"\"{un}\"", null);
+		}
+	}
+	return (null, constIntOf(types, core));
+}
+
+public void checkRangeOverride(Word word, FnSig own, FnSig base, string baseWord) {
+	Map<i64, (i64, i64?)> basePr = {};
+	for pr in base.paramRanges {
+		var (bIdx, bLo, bHi) = pr;
+		basePr[bIdx] = (bLo, bHi);
+	}
+	for pr in own.paramRanges {
+		var (pIdx, pLo, pHi) = pr;
+		var br = basePr[pIdx];
+		bool badP = br == null;
+		if (br != null) {
+			var (brLo, brHi) = br;
+			if (brLo < pLo || (pHi != null && (brHi == null || (brHi || 0) > (pHi || 0)))) {
+				badP = true;
+			}
+		}
+		if (badP) {
+			throw CheckError(word, "E0142", f"'{word.text}' adds tighter range on parameter {pIdx} than '{baseWord}'");
+		}
+	}
+	var brr = base.resultRange;
+	if (brr != null) {
+		var (brrLo, brrHi) = brr;
+		var orr = own.resultRange;
+		bool badR = orr == null;
+		if (orr != null) {
+			var (orrLo, orrHi) = orr;
+			if (orrLo < brrLo || (brrHi != null && (orrHi == null || (orrHi || 0) > (brrHi || 0)))) {
+				badR = true;
+			}
+		}
+		if (badR) {
+			throw CheckError(word, "E0142", f"'{word.text}' must preserve result range of '{baseWord}'");
+		}
+	}
+}

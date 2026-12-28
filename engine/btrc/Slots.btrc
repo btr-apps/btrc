@@ -1,0 +1,435 @@
+//! Target template parser and operator precedence scanner, mirroring `slots.py` and `templates.py`.
+
+import Library.Core.Bytes.ASCII;
+import Btrcc.Lexer;
+import Btrcc.Languages;
+import Btrcc.Meta;
+import Btrcc.BtrdModel;
+import Btrcc.Reader;
+import Btrcc.Templates;
+
+public const i64 SLOT_FREE = 99;
+public const string COUNTED_WORD = "referenceCounted";
+
+public class Slot {
+	public const string name;
+	public const string? named;
+	public const bool prefix;
+	public const string separator;
+	public const string empty;
+	public i64 limit = SLOT_FREE;
+	public Vector<string> beside = [];
+	public string glue = "";
+
+	public Slot(string name, string? named = null, bool prefix = false, string separator = "", string empty = "") {
+		self.name = name;
+		self.named = named;
+		self.prefix = prefix;
+		self.separator = separator;
+		self.empty = empty;
+	}
+
+	public string joined(Vector<string> items) {
+		string text = string.join(items, self.separator);
+		if (self.prefix && !items.isEmpty) {
+			text = self.separator + text;
+		}
+		return text.isEmpty ? self.empty : text;
+	}
+}
+
+public enum LinePart { Text(string s), SlotRef(Slot slot) }
+
+public class TemplateLine {
+	public const string indent;
+	public const Vector<LinePart> parts;
+
+	public TemplateLine(string indent, Vector<LinePart> parts) {
+		self.indent = indent;
+		self.parts = parts;
+	}
+}
+
+public enum ScanToken { Str(string s), SlotTok(Slot slot) }
+
+bool isLayoutSlot(string name) {
+	return name == "align" || name == "stride" || name == "initStart" || name == "args" || name == "fieldIndex" || name == "fieldOffset" || name == "fieldSize" || name == "fieldAlign";
+}
+
+public bool isTargetLayoutBuiltin(string name) {
+	return name == "module" || name == "includes" || name == "definitions";
+}
+
+/// Parses one `{slot}` token starting at `start` (`text[start] == '{'`). Returns `(endPos, LinePart)` or `(-1, ...)` if plain text.
+(i64, LinePart?) matchTemplateSlot(string text, i64 start) {
+	i64 n = text.length;
+	if (start + 1 < n && text.byteAt(start) == '{' && text.byteAt(start + 1) == '{') {
+		return (start + 2, LinePart.Text("{"));
+	}
+	if (start + 1 < n && text.byteAt(start) == '}' && text.byteAt(start + 1) == '}') {
+		return (start + 2, LinePart.Text("}"));
+	}
+	if (text.byteAt(start) != '{') {
+		return (-1, null);
+	}
+	i64 pos = start + 1;
+	if (pos >= n || !isIdentContinue(text.byteAt(pos))) {
+		return (-1, null);
+	}
+	i64 nameStart = pos;
+	while (pos < n && isIdentContinue(text.byteAt(pos))) {
+		pos += 1;
+	}
+	if (pos < n && text.byteAt(pos) == '<') {
+		pos += 1;
+		while (pos < n) {
+			u8 c = text.byteAt(pos);
+			if (isIdentContinue(c) || c == '<' || c == '>' || c == ',') {
+				pos += 1;
+				if (c == '>') {
+					// Keep scanning if nested `>>` or more generic parts before `.` / `:` / `}`
+					if (pos < n && (text.byteAt(pos) == '.' || text.byteAt(pos) == '+' || text.byteAt(pos) == ':' || text.byteAt(pos) == '}')) {
+						break;
+					}
+				}
+			} else {
+				break;
+			}
+		}
+		if (text.byteAt(pos - 1) != '>') {
+			return (-1, null);
+		}
+	}
+	string name = text.slice(nameStart, pos);
+	string? named = null;
+	if (pos < n && text.byteAt(pos) == '.') {
+		pos += 1;
+		i64 ns = pos;
+		while (pos < n && isIdentContinue(text.byteAt(pos))) {
+			pos += 1;
+		}
+		if (pos == ns) {
+			return (-1, null);
+		}
+		named = text.slice(ns, pos);
+	}
+	bool prefix = false;
+	if (pos < n && text.byteAt(pos) == '+') {
+		prefix = true;
+		pos += 1;
+	}
+	string sep = "";
+	string empty = "";
+	if (pos < n && text.byteAt(pos) == ':') {
+		pos += 1;
+		i64 ss = pos;
+		while (pos < n) {
+			u8 c = text.byteAt(pos);
+			if (c == '{' || c == '}' || c == '|') {
+				break;
+			}
+			pos += 1;
+		}
+		sep = text.slice(ss, pos);
+		if (pos < n && text.byteAt(pos) == '|') {
+			pos += 1;
+			i64 es = pos;
+			while (pos < n) {
+				u8 c = text.byteAt(pos);
+				if (c == '{' || c == '}') {
+					break;
+				}
+				pos += 1;
+			}
+			empty = text.slice(es, pos);
+		}
+	}
+	if (pos >= n || text.byteAt(pos) != '}') {
+		return (-1, null);
+	}
+	return (pos + 1, LinePart.SlotRef(Slot(name, named, prefix, sep, empty)));
+}
+
+string leadingWhitespace(string s) {
+	i64 i = 0;
+	while (i < s.length && ASCII.isSpace(s.byteAt(i))) {
+		i += 1;
+	}
+	return s.slice(0, i);
+}
+
+public class Template {
+	public Vector<Slot> slots = [];
+	public Vector<TemplateLine> lines = [];
+	public bool passthrough = false;
+	public i64 precedence = 0;
+	public string opSymbol = "";
+
+	public Template(string text, Target target) {
+		Vector<Slot> builtSlots = [];
+		Vector<TemplateLine> builtLines = [];
+		Vector<LinePart> parts = [];
+		i64 pos = 0;
+		i64 i = 0;
+		i64 n = text.length;
+		while (i < n) {
+			u8 ch = text.byteAt(i);
+			if (ch == '{' || ch == '}') {
+				var (end, found) = matchTemplateSlot(text, i);
+				if (found != null) {
+					parts.push(LinePart.Text(text.slice(pos, i)));
+					parts.push(found);
+					pos = end;
+					i = end;
+					continue;
+				}
+			}
+			i += 1;
+		}
+		parts.push(LinePart.Text(text.sliceFrom(pos)));
+		Vector<Vector<LinePart>> rawLines = [[]];
+		Vector<ScanToken> tokens = [];
+		for part in parts {
+			switch (part) {
+				case LinePart.SlotRef(sl):
+					builtSlots.push(sl);
+					rawLines[rawLines.length - 1].push(part);
+					tokens.push(ScanToken.SlotTok(sl));
+				case LinePart.Text(str):
+					Vector<string> splitLines = str.split("\n");
+					rawLines[rawLines.length - 1].push(LinePart.Text(splitLines[0]));
+					for (i64 li = 1; li < splitLines.length; li += 1) {
+						rawLines.push([LinePart.Text(splitLines[li])]);
+					}
+					for tok in target.scanString(str) {
+						tokens.push(ScanToken.Str(tok));
+					}
+			}
+		}
+		for lineParts in rawLines {
+			string indent = "";
+			if (!lineParts.isEmpty) {
+				switch (lineParts[0]) {
+					case LinePart.Text(first):
+						indent = leadingWhitespace(first);
+					default:
+						break;
+				}
+			}
+			builtLines.push(TemplateLine(indent, lineParts));
+		}
+		self.slots = builtSlots;
+		self.lines = builtLines;
+		self.passthrough = tokens.length == 1 && builtSlots.length == 1 && builtSlots[0].name != HELPER_SLOT && !isLayoutSlot(builtSlots[0].name);
+		var (prec, op) = target.scanTokens(tokens);
+		self.precedence = prec;
+		self.opSymbol = op;
+		// Reserve identifiers appearing in target templates (matching `slots.py` lines 53-56).
+		for (i64 ti = 0; ti < tokens.length; ti += 1) {
+			switch (tokens[ti]) {
+				case ScanToken.Str(w):
+					if (!w.isEmpty && isIdentStart(w.byteAt(0))) {
+						bool skipPrev = false;
+						if (ti > 0) {
+							switch (tokens[ti - 1]) {
+								case ScanToken.Str(prev):
+									if (prev == "." || prev == "\\") {
+										skipPrev = true;
+									}
+								default:
+									break;
+							}
+						}
+						if (!skipPrev) {
+							target.identifiers.add(w);
+						}
+					}
+					if (ti + 1 < tokens.length) {
+						switch (tokens[ti + 1]) {
+							case ScanToken.SlotTok(sl):
+								if (sl.name == "n") {
+									target.identifiers.add(w + "{n}");
+								}
+							default:
+								break;
+						}
+					}
+				default:
+					break;
+			}
+		}
+	}
+
+	public string fill(Function<string(Slot)> value) {
+		Vector<string> made = [];
+		for line in self.lines {
+			StringBuilder sb = StringBuilder();
+			for part in line.parts {
+				switch (part) {
+					case LinePart.Text(s):
+						sb.append(s);
+					case LinePart.SlotRef(sl):
+						string v = value(sl);
+						sb.append(line.indent.isEmpty ? v : v.replace("\n", "\n" + line.indent));
+				}
+			}
+			string text = sb.toString();
+			if (!text.trim().isEmpty || line.parts.length == 1) {
+				made.push(text);
+			}
+		}
+		return string.join(made, "\n");
+	}
+}
+
+public struct BinaryOpSpec {
+	public const i64 precedence;
+	public const string? family;
+	public const bool right;
+	public const bool associative;
+}
+
+public class PlainTypeEmit {
+	public const Annotation emitAnn;
+	public const Vector<string> includes;
+	public const Vector<(string, string)> needs;
+
+	public PlainTypeEmit(Annotation emitAnn, Vector<string> includes, Vector<(string, string)> needs) {
+		self.emitAnn = emitAnn;
+		self.includes = includes;
+		self.needs = needs;
+	}
+}
+
+public class Emit {
+	public const string name;
+	public string? param = null;
+	public const bool partial;
+	public const Map<string, string?> generics;
+	public const bool mutating;
+	public const Map<string, Vector<Vector<string>>> whenConds;
+	public const Map<string, i64> least;
+	public Template? template = null;
+	public const Map<string, Template> named = {};
+	public const Vector<(i64, Template)> around = [];
+	public bool numbered = false;
+	public const Vector<string> includes = [];
+	public const Vector<(string, Template)> needs = [];
+
+	public Emit(Target target, string name, Map<string, string?> generics, Vector<Parameter> params, bool isTable, bool declaresSomething, Declaration written) {
+		self.name = name;
+		self.partial = !written.all("partial").isEmpty;
+		self.generics = generics;
+		self.mutating = !written.all("mutating").isEmpty;
+		var (wh, ls) = whenConditions(written);
+		self.whenConds = wh;
+		self.least = ls;
+		if (self.partial) {
+			return;
+		}
+		Annotation emitAnn = written.only("emit");
+		self.template = Template(emitAnn.text(), target);
+		for (i64 i = 0; i < emitAnn.named.length; i += 1) {
+			string k = emitAnn.named.keyAt(i);
+			string v = annValueText(emitAnn.named.valueAt(i));
+			self.named[k] = Template(v, target);
+		}
+		Template? beforeTpl = self.named["before"];
+		if (beforeTpl != null) {
+			self.around.push((0, beforeTpl));
+		}
+		Template? afterTpl = self.named["after"];
+		if (afterTpl != null) {
+			self.around.push((1, afterTpl));
+		}
+		self.numbered = self.mutating;
+		for pair in self.around {
+			var (_, tpl) = pair;
+			for sl in tpl.slots {
+				if (sl.name == "n") {
+					self.numbered = true;
+				}
+			}
+		}
+		for inc in includesOf(written) {
+			self.includes.push(inc);
+		}
+		if (!declaresSomething && !isTable) {
+			for sec in target.sections {
+				Template? secTpl = self.named[sec];
+				if (secTpl != null) {
+					self.needs.push((sec, secTpl));
+				}
+			}
+		}
+	}
+
+	public bool takesType(string generic, TypeInfo? type) {
+		Vector<Vector<string>>? groups = self.whenConds[generic];
+		if (groups == null) {
+			return true;
+		}
+		if (type == null) {
+			return false;
+		}
+		for w in groups {
+			bool matched = false;
+			for item in w {
+				if (type.name == item || type.categories.has(item) || (type.referenceCounted && item == COUNTED_WORD)) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	public bool takesPack(string generic, Vector<TypeInfo?> pack) {
+		Vector<Vector<string>>? groups = self.whenConds[generic];
+		if (groups == null) {
+			return true;
+		}
+		for each in pack {
+			if (self.takesType(generic, each)) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+public string encodeSymbolPart(string part) {
+	if (isIdentifier(part)) {
+		return part;
+	}
+	StringBuilder sb = StringBuilder();
+	sb.append("0x");
+	string hex = "0123456789abcdef";
+	for (i64 i = 0; i < part.length; i += 1) {
+		if (i > 0) {
+			sb.appendByte('x');
+		}
+		i64 b = i64(part.byteAt(i));
+		if (b >= 16) {
+			sb.appendByte(hex.byteAt((b >> 4) & 15));
+		}
+		sb.appendByte(hex.byteAt(b & 15));
+	}
+	return sb.toString();
+}
+
+public bool tokenEndsOperand(ScanToken tok) {
+	switch (tok) {
+		case ScanToken.SlotTok(_):
+			return true;
+		case ScanToken.Str(s):
+			if (s.isEmpty) {
+				return false;
+			}
+			u8 c = s.byteAt(0);
+			return s == ")" || s == "]" || s == "}" || ASCII.isAlphaNum(c) || c == '_' || c == '"';
+	}
+}

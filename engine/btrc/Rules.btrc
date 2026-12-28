@@ -1,0 +1,681 @@
+//! Constructor initialization, exhaustiveness, default parameters, and overrides (`rules.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Elements;
+import Btrcc.FlowHelpers;
+import Btrcc.Inequalities;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.LoopEnds;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+// --- rules.py ---
+
+public string fieldLabel(string name, Map<string, Core> lacking) {
+	Core? lc = lacking[name];
+	string ways = lc != null ? f" on each way through this '{lc.feature.label}' that goes on" : "";
+	i64 dot = name.indexOf(".");
+	string disp = dot >= 0 ? name.sliceFrom(dot + 1) : name;
+	if (dot >= 0) {
+		i64 dot2 = disp.indexOf(".");
+		if (dot2 >= 0) {
+			disp = disp.slice(0, dot2);
+		}
+	}
+	return f"'{disp}'{ways}";
+}
+
+string? assignedFieldInCtor(Vector<Core> nodes, Core read) {
+	for node in nodes {
+		Vector<CoreVal> vals = node.values || [];
+		for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+			if (node.feature.parameters[i].has("lvalue")) {
+				Core? target = asCore(vals[i]);
+				if (target != null) {
+					for tv in target.values || [] {
+						Core? tvc = asCore(tv);
+						if (tvc != null && (tvc.id == read.id || (tvc.feature.cast && !(tvc.values || []).isEmpty && asCore((tvc.values || [])[0]) != null && (asCore((tvc.values || [])[0]) || read).id == read.id))) {
+							return memberNameOf(target, "Field");
+						}
+					}
+				}
+			}
+		}
+	}
+	return null;
+}
+
+public Vector<string> unsetAfter(TypeTable types, Vector<CoreVal> code, Local obj, Map<string, Core> lacking, Vector<Core> whole, Vector<string>? unsetArg = null) {
+	Vector<string> unset = [];
+	if (unsetArg != null) {
+		unset = unsetArg.clone();
+	} else {
+		ResolvedType? ot = types.get(obj.typeName);
+		if (ot != null) {
+			for (i64 i = 0; i < ot.fields.length; i += 1) {
+				ShapeField fi = ot.fields.valueAt(i);
+				ResolvedType? ft = types.get(fi.typeName);
+				if (fi.uninitialized && ft != null && !ft.isVoid) {
+					unset.push(ot.fields.keyAt(i));
+				}
+			}
+		}
+	}
+	for stmtVal in code {
+		if (unset.isEmpty) {
+			break;
+		}
+		Core? stmt = asCore(stmtVal);
+		if (stmt == null || stmt.values == null) {
+			continue;
+		}
+		Vector<CoreVal> vals = stmt.values || [];
+		Vector<CoreVal> last = [];
+		Annotation? endsWith = stmt.feature.annotation("terminates");
+		Vector<CoreVal> ways = [];
+		Set<i64> wayIndices = Set<i64>();
+		if (endsWith != null) {
+			for (i64 pi = 0; pi < stmt.feature.parameters.length && pi < vals.length; pi += 1) {
+				bool inTerms = false;
+				for av in endsWith.values {
+					if (annValueText(av) == stmt.feature.parameters[pi].name) {
+						inTerms = true;
+						break;
+					}
+				}
+				if (inTerms) {
+					ways.push(vals[pi]);
+					wayIndices.add(pi);
+				}
+			}
+		}
+		Vector<Core> nodes = [];
+		if (stmt.feature.hasHandles) {
+			i64 guarded = stmt.feature.handlesGuarded;
+			i64 handlersIdx = stmt.feature.handlesHandlers;
+			i64 cleanupIdx = stmt.feature.handlesCleanup;
+			ways = [];
+			if (guarded < vals.length) {
+				ways.push(vals[guarded]);
+			}
+			if (handlersIdx < vals.length) {
+				for hv in asList(vals[handlersIdx]) || [] {
+					ways.push(hv);
+				}
+			}
+			if (cleanupIdx < vals.length) {
+				last = asList(vals[cleanupIdx]) || [vals[cleanupIdx]];
+			}
+		} else if (!ways.isEmpty) {
+			for (i64 pi = 0; pi < vals.length; pi += 1) {
+				if (!wayIndices.has(pi)) {
+					for n in everyNodesVal(vals[pi]) {
+						nodes.push(n);
+					}
+				}
+			}
+		} else {
+			nodes = everyNodesVal(CoreVal.Node(stmt));
+		}
+		Vector<Core> used = [];
+		for each in nodes {
+			for ev in each.values || [] {
+				Local? l = asLocal(ev);
+				if (l != null && l.uid == obj.uid) {
+					used.push(each);
+					break;
+				}
+			}
+		}
+		bool direct = true;
+		for p in stmt.feature.parameters {
+			if (p.takes == "code") {
+				direct = false;
+				break;
+			}
+		}
+		string? fld = (direct && used.length == 1) ? assignedFieldInCtor(nodes, used[0]) : null;
+		if (!used.isEmpty && fld == null) {
+			string fl = fieldLabel(unset[0], lacking);
+			throw CheckError(used[0].word, "E0116", f"'{obj.text}' can't be used until the constructor sets {fl}");
+		}
+		if (!ways.isEmpty) {
+			Vector<string> alwaysLeft = unsetAfter(types, last, obj, lacking, whole, unset);
+			Vector<Vector<string>> left = [];
+			for w in ways {
+				Vector<CoreVal> wList = asList(w) || [w];
+				Vector<string> wl = unsetAfter(types, wList, obj, lacking, whole, unset);
+				if (!endsCode(w)) {
+					left.push(wl);
+				}
+			}
+			Vector<string> nextUnset = [];
+			for each in alwaysLeft {
+				bool inAny = false;
+				bool inAll = true;
+				for flds in left {
+					if (flds.contains(each)) {
+						inAny = true;
+					} else {
+						inAll = false;
+					}
+				}
+				if (inAny) {
+					nextUnset.push(each);
+					if (!inAll) {
+						lacking[each] = stmt;
+					}
+				}
+			}
+			unset = nextUnset;
+		}
+		if (fld != null) {
+			Vector<string> filtered = [];
+			for each in unset {
+				if (each != fld) {
+					filtered.push(each);
+				}
+			}
+			unset = filtered;
+		}
+		if (!unset.isEmpty && ways.isEmpty) {
+			for n in everyNodesVal(CoreVal.Node(stmt), false) {
+				if (returnsNode(types.language, n)) {
+					string fl = fieldLabel(unset[0], lacking);
+					throw CheckError(n.word, "E0116", f"the constructor returns before it sets {fl}");
+				}
+			}
+		}
+		if (unset.isEmpty) {
+			whole.push(stmt);
+		}
+	}
+	return unset;
+}
+
+public void checkExhaustive(Checker checker, CoreVal body) {
+	for node in everyNodesVal(body) {
+		i64? scrIdx = node.feature.scrutinee;
+		if (scrIdx == null) {
+			continue;
+		}
+		Vector<CoreVal> vals = node.values || [];
+		Core? scrCore = scrIdx < vals.length ? asCore(vals[scrIdx]) : null;
+		ResolvedType? scrutType = scrCore != null && scrCore.typeName != null ? checker.types.get(scrCore.typeName) : null;
+		if (scrutType == null) {
+			continue;
+		}
+		TypeShape? ssh = scrutType.shape;
+		Map<string, i64>? variants = ssh != null ? ssh.variants : null;
+		Set<string> seen = Set<string>();
+		Core? wildcard = null;
+		CoreVal? armsVal = markedVal(node, "matches", "code");
+		Vector<CoreVal> arms = armsVal != null ? (asList(armsVal) || []) : [];
+		if (arms.isEmpty && scrutType.isTypeParam) {
+			continue;
+		}
+		for (i64 ai = 0; ai < arms.length; ai += 1) {
+			Core? arm = asCore(arms[ai]);
+			if (arm == null) {
+				continue;
+			}
+			bool hasNext = ai + 1 < arms.length;
+			if (hasNext && stepsOf(arm).isEmpty) {
+				string leave = "";
+				for f in checker.language.features {
+					Annotation? ex = f.annotation("exits");
+					if (ex != null && !ex.words().has("loop")) {
+						leave = f.label;
+						break;
+					}
+				}
+				throw CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into the next one: list its value with the next one's, or write '{leave}'");
+			}
+			if (arm.feature.annotation("exhaustive") != null) {
+				if (wildcard != null) {
+					throw CheckError(arm.word, "E0135", "duplicate default branch");
+				}
+				wildcard = arm;
+				continue;
+			}
+			Vector<CoreVal> armVals = arm.values || [];
+			for (i64 pi = 0; pi < arm.feature.parameters.length && pi < armVals.length; pi += 1) {
+				Parameter ap = arm.feature.parameters[pi];
+				if (ap.has("matches") && ap.takes == "code") {
+					Vector<CoreVal> labels = asList(armVals[pi]) || [armVals[pi]];
+					for lVal in labels {
+						Core? label = asCore(lVal);
+						if (label == null) {
+							continue;
+						}
+						string key = "";
+						string what = "";
+						if (variants != null) {
+							string? mv = memberNameOf(label);
+							if (mv == null) {
+								throw CheckError(label.word, "E0135", f"expected a variant of '{scrutType.word}'");
+							}
+							key = mv;
+							what = f"'{scrutType.word}.{mv}'";
+						} else {
+							CoreVal? writtenVal = markedVal(label, "matches");
+							Core? written = writtenVal != null ? asCore(writtenVal) : null;
+							var (strV, intV) = written != null ? branchValue(checker.types, written) : (null, null);
+							if (strV == null && intV == null) {
+								Word where = written != null ? written.word : label.word;
+								string kind = scrutType.referenceCounted ? "a text in quotes" : "an integer constant";
+								throw CheckError(where, "E0135", f"branch value must be {kind}");
+							}
+							if (strV != null) {
+								key = f"S:{strV}";
+								what = f"value {strV}";
+							} else if (intV != null) {
+								key = f"I:{intV.keyStr()}";
+								what = f"value {intV.decimalStr()}";
+								if (written != null) {
+									Local? own = variableOf(unwrapExpr(written));
+									if (own != null && own.module == null) {
+										Vector<CoreVal> lvals = label.values || [];
+										for (i64 li = 0; li < lvals.length; li += 1) {
+											Core? lc = asCore(lvals[li]);
+											if (lc != null && lc.id == written.id) {
+												lvals[li] = CoreVal.Node(literalCore(checker, written, intV));
+											}
+										}
+									}
+								}
+							}
+						}
+						if (seen.has(key)) {
+							throw CheckError(label.word, "E0135", f"duplicate {what}");
+						}
+						seen.add(key);
+					}
+				}
+			}
+		}
+		bool missing = false;
+		string why = "";
+		string handled = "";
+		if (variants != null) {
+			Vector<string> miss = [];
+			for (i64 vi = 0; vi < variants.length; vi += 1) {
+				string vn = variants.keyAt(vi);
+				if (!seen.has(vn)) {
+					miss.push(f"'{scrutType.word}.{vn}'");
+				}
+			}
+			missing = !miss.isEmpty;
+			string joined = string.join(miss, ", ");
+			why = f"missing: {joined}";
+			handled = f"all of '{scrutType.word}'";
+		} else {
+			NumBound? lo = scrutType.lowest;
+			NumBound? hi = scrutType.highest;
+			if (scrutType.isAbstract || lo == null || hi == null) {
+				missing = true;
+			} else {
+				BigI span = bigAdd(bigSub(BigI.fromBound(hi), BigI.fromBound(lo)), BigI.one());
+				missing = !span.eq(BigI.fromInt(seen.length));
+			}
+			why = f"'{node.feature.label}' on {scrutType.word} needs a default";
+			handled = f"all values of {scrutType.word}";
+		}
+		if (missing && wildcard == null) {
+			throw CheckError(node.word, "E0135", why);
+		}
+		if (!missing && wildcard != null) {
+			throw CheckError(wildcard.word, "E0135", f"default branch is unreachable: {handled} are handled");
+		}
+		Feature? unr = checker.language.unreachable;
+		if (wildcard == null && unr != null && armsVal != null) {
+			Vector<CoreVal>? armList = asList(armsVal);
+			if (armList != null) {
+				armList.push(CoreVal.Node(checker.newCore(unr, [], node.word)));
+			}
+		}
+	}
+}
+
+public void defaultParameters(Checker checker, Core declaration, FnSig? ownArg = null, FnSig? fnArg = null, Word? wordArg = null) {
+	Vector<i64> defaults = fnArg != null ? fnArg.defaults : (ownArg != null ? ownArg.defaults : checker.table.own.defaults);
+	Vector<string> labels = fnArg != null ? fnArg.labels : (ownArg != null ? ownArg.labels : checker.table.own.labels);
+	Word word = wordArg != null ? wordArg : (checker.declaredWord || declaration.word);
+	if (defaults.isEmpty) {
+		return;
+	}
+	Vector<Core> allNodes = everyNodesVal(CoreVal.Node(declaration));
+	for n in allNodes {
+		if (n.feature.annotation("native") != null && n.feature.declares.contains("Function")) {
+			throw CheckError(word, "E0103", f"'{word.text}' can't declare default values with '{n.feature.label}'");
+		}
+		if (n.feature.annotation("overrides") != null) {
+			throw CheckError(word, "E0103", f"'{word.text}' can't declare default values when overriding");
+		}
+	}
+	for (i64 i = defaults[0]; i < labels.length; i += 1) {
+		if (!defaults.contains(i)) {
+			throw CheckError(word, "E0103", f"parameter '{labels[i]}' needs a default value because an earlier parameter has one");
+		}
+	}
+	for n in allNodes {
+		if (!n.feature.defaultValue) {
+			continue;
+		}
+		Vector<CoreVal> vals = n.values || [];
+		for (i64 pi = 0; pi < n.feature.parameters.length && pi < vals.length; pi += 1) {
+			if (n.feature.parameters[pi].takes != "value") {
+				continue;
+			}
+			Core? vc = asCore(vals[pi]);
+			if (vc == null) {
+				continue;
+			}
+			Vector<Core> nodes = everyNodesVal(CoreVal.Node(vc));
+			Set<Local> lamParams = Set<Local>();
+			for item in nodes {
+				ClosureInfo? cl = item.closure;
+				if (cl != null) {
+					for pl in cl.paramLocals {
+						lamParams.add(pl);
+					}
+				}
+			}
+			for inner in nodes {
+				for ev in inner.values || [] {
+					Local? loc = asLocal(ev);
+					if (loc != null && loc.module == null && loc.borrowed && !lamParams.has(loc)) {
+						throw CheckError(inner.word, "E0101", f"a default value can't use '{loc.text}'");
+					}
+				}
+			}
+		}
+	}
+}
+
+public void overloadSignature(Checker checker) {
+	Word? word = checker.declaredWord;
+	if (word == null) {
+		return;
+	}
+	Feature? op = checker.language.operators[word.text];
+	if (op == null) {
+		return;
+	}
+	string? owner = checker.table.owner;
+	if (owner == null || checker.objectLocal == null) {
+		string msg = owner != null ? f"'{word.text}' is for an object member of a type" : f"'{word.text}' is for a member of a type";
+		throw CheckError(word, "E0101", msg);
+	}
+	ResolvedType ot = checker.types.require(owner);
+	TypeShape? osh = ot.shape;
+	i64 ownerGens = osh != null ? osh.generics.length : 0;
+	if (checker.table.own.generics.length > ownerGens) {
+		throw CheckError(word, "E0103", f"'{word.text}' can't have type parameters of its own");
+	}
+	i64 nargs = checker.table.own.parameters.length;
+	if (!op.arities.has(nargs)) {
+		Vector<i64> sorted = op.arities.toVector();
+		sorted.sort();
+		Vector<string> strs = [];
+		for a in sorted {
+			strs.push(f"{a}");
+		}
+		string allowed = string.join(strs, " or ");
+		string sfx = (sorted.length == 1 && sorted[0] == 1) ? "" : "s";
+		throw CheckError(word, "E0103", f"'{word.text}' takes {allowed} parameter{sfx}, not {nargs}");
+	}
+	string? fixed = (op.of == null || op.generics.has(op.of || "")) ? null : op.of;
+	if (fixed != null) {
+		ResolvedType ft = checker.types.require(fixed);
+		bool bad = ft.isVoid ? checker.resultType != null : checker.resultType != fixed;
+		if (bad) {
+			string actName = checker.resultType || checker.table.own.result || "";
+			string act = checker.language.spell(actName);
+			string exp = checker.language.spell(fixed);
+			throw CheckError(word, "E0103", f"'{word.text}' must give {exp}, found {act}");
+		}
+	}
+}
+
+public void checkOverrideOwnership(Language lang, Word word, FnSig own, FnSig base, string baseWord) {
+	string closesLbl = "";
+	for f in lang.features {
+		if (f.closes) {
+			closesLbl = f.label;
+			break;
+		}
+	}
+	if (base.closes && !own.closes) {
+		throw CheckError(word, "E0141", f"'{word.text}' must keep '{closesLbl}', from '{baseWord}'");
+	}
+	if (own.closes && !base.closes) {
+		throw CheckError(word, "E0141", f"'{word.text}' adds '{closesLbl}', which '{baseWord}' doesn't have");
+	}
+	for cp in base.closesParams {
+		if (!own.closesParams.contains(cp)) {
+			throw CheckError(word, "E0141", f"'{word.text}' must keep '{closesLbl}' on a parameter, from '{baseWord}'");
+		}
+	}
+	for cp in own.closesParams {
+		if (!base.closesParams.contains(cp)) {
+			throw CheckError(word, "E0141", f"'{word.text}' adds '{closesLbl}' on a parameter, which '{baseWord}' doesn't have");
+		}
+	}
+	if (!base.exclusive.isEmpty && own.exclusive != base.exclusive) {
+		throw CheckError(word, "E0148", f"'{word.text}' must keep '@exclusive', from '{baseWord}'");
+	}
+	for ep in base.exclusiveParams {
+		if (!own.exclusiveParams.contains(ep)) {
+			throw CheckError(word, "E0148", f"'{word.text}' must keep '@exclusive' on a parameter, from '{baseWord}'");
+		}
+	}
+	for ep in own.exclusiveParams {
+		if (!base.exclusiveParams.contains(ep)) {
+			throw CheckError(word, "E0148", f"'{word.text}' adds '@exclusive' on a parameter, which '{baseWord}' doesn't have");
+		}
+	}
+}
+
+public void keepsOverride(Checker checker, Word word, ResolvedType ownType, FnSig ownFn, ResolvedType baseType, FnSig baseFn) {
+	checker.replaced.push(((baseType, baseFn), (ownType, ownFn)));
+	checkOverridePromises(checker.language, word, ownFn, baseFn, baseType.word);
+	checkOverrideOwnership(checker.language, word, ownFn, baseFn, baseType.word);
+	checkRangeOverride(word, ownFn, baseFn, baseType.word);
+}
+
+void setVirtualSlot(Core node, Word word, i64 slotNum) {
+	Vector<CoreVal> vals = node.values || [];
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		if (node.feature.parameters[i].has("virtual")) {
+			vals[i] = CoreVal.WordVal(Word(f"{slotNum}", word.token, word.expansion));
+		}
+	}
+}
+
+void checkOverrideRule(Checker checker, ResolvedType type, Word word, FnSig own, ResolvedType? inherited, FnSig? replaced, bool isProp, bool same) {
+	bool overrides = own.overrides;
+	TypeShape? tsh = type.shape;
+	if (own.isAbstract && (tsh == null || !tsh.isAbstract)) {
+		throw CheckError(word, "E0126", f"'{word.text}' needs code, since '{type.word}' has objects of its own");
+	}
+	if (!overrides && inherited != null) {
+		string said = "";
+		for f in checker.language.features {
+			if (f.annotation("overrides") != null) {
+				said = f.label;
+				break;
+			}
+		}
+		string who = isProp ? "a member" : "a function";
+		bool canRep = replaced != null && (replaced.isVirtual || replaced.stored) && replaced.accessor == own.accessor;
+		string tail = (canRep && !said.isEmpty) ? f": {who} that replaces it says '{said}'" : "";
+		throw CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'{tail}");
+	}
+	if (overrides && (replaced == null || replaced.isInline || !(replaced.isVirtual || replaced.overrides))) {
+		string what = isProp ? "a property" : "a function";
+		throw CheckError(word, "E0128", f"'{word.text}' replaces nothing: no type that '{type.word}' extends has {what} '{word.text}' that can be replaced");
+	}
+	if (overrides && replaced != null && inherited != null) {
+		TypeShape? ish = inherited.shape;
+		CheckError? hidden = checker.table.hidden(word, word.text, replaced.access, ish != null ? ish.packageName : "", inherited.name);
+		if (hidden != null) {
+			throw hidden;
+		}
+		if (!same) {
+			string detail = isProp ? "the same type and the same access" : "the same parameters, the same result and the same access";
+			throw CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}");
+		}
+		keepsOverride(checker, word, type, own, inherited, replaced);
+	}
+}
+
+FnSig? matchInheritedFn(ResolvedType each, string name, string acc, i64 nargs, bool isOp, bool overrides, bool exact) {
+	Vector<FnSig> found = each.functions[name] || [];
+	for fn in found {
+		if (fn.accessor == acc && (!acc.isEmpty || fn.parameters.length == nargs)) {
+			return fn;
+		}
+	}
+	if (!exact && !found.isEmpty && (!acc.isEmpty || !isOp || overrides)) {
+		return found[0];
+	}
+	return null;
+}
+
+public bool sigsEqual(Vector<string> a, Vector<string> b) {
+	if (a.length != b.length) {
+		return false;
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public void checkReplaces(Checker checker, Core declaration) {
+	TypeTable types = checker.types;
+	Word? word = checker.declaredWord;
+	string? ownerName = checker.table.owner;
+	if (word == null || ownerName == null) {
+		return;
+	}
+	Vector<ResolvedType> chain = types.chain(ownerName);
+	if (chain.isEmpty) {
+		return;
+	}
+	ResolvedType type = chain[0];
+	i64 nargs = checker.table.own.parameters.length;
+	Vector<FnSig> fns = type.functions[word.text] || [];
+	FnSig? own = null;
+	for fn in fns {
+		if (fn.n == checker.table.own.n) {
+			own = fn;
+			break;
+		}
+	}
+	if (own == null && !fns.isEmpty) {
+		own = fns[0];
+	}
+	Core? virtualNode = withinNode(declaration, (Parameter p) => p.has("virtual"));
+	if (own == null || own.name != checker.table.own.name) {
+		if (checker.table.own.isConstructor && checker.table.own.isInline && type.heap) {
+			string inl = word.text;
+			for f in checker.language.features {
+				if (f.annotation("inline") != null) {
+					inl = f.label;
+					break;
+				}
+			}
+			throw CheckError(word, "E0122", f"'{inl}' is only for value type constructors, not '{type.word}'");
+		}
+		if (virtualNode != null) {
+			setVirtualSlot(virtualNode, word, 0);
+		}
+		return;
+	}
+	if (own.isMutating && type.heap) {
+		Feature? mf = checker.language.mutatingFeat;
+		string lbl = mf != null ? mf.label : own.name;
+		throw CheckError(word, "E0122", f"'{lbl}' is only for value types, not '{type.word}'");
+	}
+	if (virtualNode != null) {
+		Vector<(ResolvedType, Vector<(string, FnSig)>)> vts = types.virtualTable(type.name);
+		i64 beforeSum = 0;
+		i64 lastIdx = chain.length - 1;
+		for (i64 vi = 0; vi < lastIdx && vi < vts.length; vi += 1) {
+			var (_, vf) = vts[vi];
+			beforeSum += vf.length;
+		}
+		i64 slotOff = 0;
+		if (lastIdx < vts.length) {
+			var (_, lastFns) = vts[lastIdx];
+			for (i64 si = 0; si < lastFns.length; si += 1) {
+				var (snm, sfn) = lastFns[si];
+				if (snm == word.text && sfn.n == own.n) {
+					slotOff = si;
+					break;
+				}
+			}
+		}
+		setVirtualSlot(virtualNode, word, beforeSum + slotOff);
+	}
+	bool isOp = checker.language.operators.has(word.text);
+	string acc = own.accessor;
+	ResolvedType? inherited = null;
+	if (isOp || !acc.isEmpty) {
+		for (i64 ei = 1; ei < chain.length; ei += 1) {
+			if (matchInheritedFn(chain[ei], word.text, acc, nargs, isOp, own.overrides, true) != null) {
+				inherited = chain[ei];
+				break;
+			}
+		}
+	}
+	if (inherited == null) {
+		for (i64 ei = 1; ei < chain.length; ei += 1) {
+			ResolvedType e = chain[ei];
+			if (e.fields.has(word.text) || e.privateNames.has(word.text) || matchInheritedFn(e, word.text, acc, nargs, isOp, own.overrides, false) != null) {
+				inherited = e;
+				break;
+			}
+		}
+	}
+	FnSig? replaced = null;
+	if (inherited != null) {
+		bool exact = (isOp || !acc.isEmpty) && matchInheritedFn(inherited, word.text, acc, nargs, isOp, own.overrides, true) != null;
+		replaced = matchInheritedFn(inherited, word.text, acc, nargs, isOp, own.overrides, exact);
+	}
+	bool same = replaced != null && inherited != null && replaced.accessor == acc && own.access == replaced.access && sigsEqual(type.signature(own), inherited.signature(replaced));
+	if (acc == "get" && own.overrides && inherited != null && same) {
+		FnSig? parentSet = null;
+		for fn in inherited.functions[word.text] || [] {
+			if (fn.accessor == "set") {
+				parentSet = fn;
+				break;
+			}
+		}
+		if (parentSet != null && (parentSet.isVirtual || parentSet.overrides)) {
+			bool hasOwnSet = false;
+			for fn in fns {
+				if (fn.accessor == "set") {
+					hasOwnSet = true;
+					break;
+				}
+			}
+			if (!hasOwnSet) {
+				same = false;
+			}
+		}
+	}
+	checkOverrideRule(checker, type, word, own, inherited, replaced, !acc.isEmpty, same);
+}

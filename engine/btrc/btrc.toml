@@ -1,0 +1,4 @@
+# Self-hosted BTRC compiler (btrcc): reads spec/*.btrd declaratively and emits byte-identical C to btrcpy.
+[package]
+name = "Btrcc"
+stdlib = ["Library.Core", "Library.System", "Library.Crypto"]

@@ -1,0 +1,551 @@
+//! Data model for `.btrd` spec files (`Declaration`, `Feature`, `Annotation`, `NumBound`), mirroring `reader.py`.
+
+import Library.Core.Bytes.ASCII;
+import Btrcc.Lexer;
+
+public const string LENGTH_CAT = "Number";
+public const string PLACE_CAT = "place";
+
+public const i32 PART_LITERAL = 0;
+
+public Set<string> cloneSet(Set<string> s) {
+	Set<string> out = Set<string>();
+	for (i64 i = 0; i < s.length; i += 1) {
+		out.add(s.get(i));
+	}
+	return out;
+}
+
+public const i32 PART_ONE = 1;
+public const i32 PART_SEVERAL = 2;
+public const i32 PART_REPEAT = 3;
+
+public class LanguageError extends Error {
+	public LanguageError(string message) {
+		super(message);
+	}
+}
+
+/// Exact representation of integer (up to full signed/unsigned 64-bit) or floating-point numbers in `.btrd` and literals.
+public struct NumBound {
+	public const bool isFloat;
+	public const f64 floatVal;
+	public const bool isNeg;
+	public const u64 mag;
+
+	public NumBound(bool isFloat, f64 floatVal, bool isNeg, u64 mag) {
+		self.isFloat = isFloat;
+		self.floatVal = floatVal;
+		self.isNeg = isNeg;
+		self.mag = mag;
+	}
+
+	public static NumBound fromInt(i64 value) {
+		if (value < 0) {
+			u64 mag = value == I64_MIN ? 9223372036854775808 : u64(-value);
+			return NumBound(false, f64(value), true, mag);
+		}
+		return NumBound(false, f64(value), false, u64(value));
+	}
+
+	public static NumBound fromUnsigned(u64 value) {
+		return NumBound(false, f64(value), false, value);
+	}
+
+	public static NumBound fromFloat(f64 value) {
+		return NumBound(true, value, value < 0.0, 0);
+	}
+
+	public NumBound negated() {
+		if (self.isFloat) {
+			return NumBound(true, -self.floatVal, !self.isNeg, 0);
+		}
+		if (self.mag == 0) {
+			return self;
+		}
+		return NumBound(false, -self.floatVal, !self.isNeg, self.mag);
+	}
+
+	public i64? asI64() {
+		if (self.isFloat) {
+			return null;
+		}
+		if (self.isNeg) {
+			if (self.mag == 9223372036854775808) {
+				return I64_MIN;
+			}
+			if (self.mag > 9223372036854775807) {
+				return null;
+			}
+			return -i64(self.mag);
+		}
+		if (self.mag > 9223372036854775807) {
+			return null;
+		}
+		return i64(self.mag);
+	}
+
+	public f64 asF64() {
+		if (self.isFloat) {
+			return self.floatVal;
+		}
+		return self.isNeg ? -f64(self.mag) : f64(self.mag);
+	}
+
+	/// Returns -1 if `self < other`, 0 if equal, 1 if `self > other`.
+	public i32 compare(NumBound other) {
+		if (!self.isFloat && !other.isFloat) {
+			if (self.isNeg != other.isNeg) {
+				if (self.mag == 0 && other.mag == 0) {
+					return 0;
+				}
+				return self.isNeg ? -1 : 1;
+			}
+			if (self.mag == other.mag) {
+				return 0;
+			}
+			if (self.isNeg) {
+				return self.mag > other.mag ? -1 : 1;
+			}
+			return self.mag < other.mag ? -1 : 1;
+		}
+		f64 a = self.asF64();
+		f64 b = other.asF64();
+		return a < b ? -1 : (a > b ? 1 : 0);
+	}
+
+	public bool fitsMantissa(i64 mantissa) {
+		if (self.isFloat || self.mag == 0) {
+			return true;
+		}
+		u64 m = self.mag;
+		while ((m & 1) == 0) {
+			m = m >> 1;
+		}
+		i64 bits = 0;
+		while (m > 0) {
+			m = m >> 1;
+			bits += 1;
+		}
+		return bits <= mantissa;
+	}
+
+	public string decimalString() {
+		if (self.isFloat) {
+			return f"{self.floatVal}";
+		}
+		return self.isNeg && self.mag > 0 ? f"-{self.mag}" : f"{self.mag}";
+	}
+}
+
+/// Parses an integer or float literal text (including `0x`, `0b`, `0o`, `_`).
+public NumBound parseNumberLiteral(string text, bool neg = false) {
+	string clean = text.replace("_", "");
+	if (clean.length > 2 && clean.byteAt(0) == '0') {
+		u8 kind = clean.byteAt(1);
+		if (kind == 'x' || kind == 'X') {
+			u64 val = 0;
+			for (i64 i = 2; i < clean.length; i += 1) {
+				val = (val << 4) | u64(ASCII.hexNibble(clean.byteAt(i)));
+			}
+			NumBound made = NumBound.fromUnsigned(val);
+			return neg ? made.negated() : made;
+		}
+		if (kind == 'b' || kind == 'B') {
+			u64 val = 0;
+			for (i64 i = 2; i < clean.length; i += 1) {
+				val = (val << 1) | u64(clean.byteAt(i) - '0');
+			}
+			NumBound made = NumBound.fromUnsigned(val);
+			return neg ? made.negated() : made;
+		}
+		if (kind == 'o' || kind == 'O') {
+			u64 val = 0;
+			for (i64 i = 2; i < clean.length; i += 1) {
+				val = (val << 3) | u64(clean.byteAt(i) - '0');
+			}
+			NumBound made = NumBound.fromUnsigned(val);
+			return neg ? made.negated() : made;
+		}
+	}
+	if (clean.contains(".") || clean.contains("e") || clean.contains("E")) {
+		f64? fv = clean.parseF64();
+		f64 v = fv || 0.0;
+		return NumBound.fromFloat(neg ? -v : v);
+	}
+	u64? uv = clean.parseU64();
+	if (uv != null) {
+		NumBound made = NumBound.fromUnsigned(uv);
+		return neg ? made.negated() : made;
+	}
+	f64? fv2 = clean.parseF64();
+	f64 v2 = fv2 || 0.0;
+	return NumBound.fromFloat(neg ? -v2 : v2);
+}
+
+public enum AnnValue { Text(string s), Bare(string s), Number(NumBound n) }
+
+public string annValueText(AnnValue val) {
+	switch (val) {
+		case AnnValue.Text(s):
+			return s;
+		case AnnValue.Bare(s):
+			return s;
+		case AnnValue.Number(n):
+			return n.decimalString();
+	}
+}
+
+public class Annotation {
+	public const string name;
+	public const string where;
+	public Vector<AnnValue> values = [];
+	public Map<string, AnnValue> named = {};
+
+	public Annotation(string name, string where) {
+		self.name = name;
+		self.where = where;
+	}
+
+	public Vector<string> texts() {
+		Vector<string> out = [];
+		for v in self.values {
+			switch (v) {
+				case AnnValue.Text(s):
+					out.push(s);
+				default:
+					break;
+			}
+		}
+		return out;
+	}
+
+	public Set<string> words() {
+		Set<string> out = Set<string>();
+		for v in self.values {
+			switch (v) {
+				case AnnValue.Bare(s):
+					out.add(s);
+				default:
+					break;
+			}
+		}
+		return out;
+	}
+
+	public string text() {
+		if (self.values.isEmpty) {
+			throw LanguageError(f"{self.where}: the first value of @{self.name} is a string in quotes");
+		}
+		switch (self.values[0]) {
+			case AnnValue.Text(s):
+				return s;
+			default:
+				throw LanguageError(f"{self.where}: the first value of @{self.name} is a string in quotes");
+		}
+	}
+
+	public i64? number(string key) {
+		AnnValue? val = self.named[key];
+		if (val == null) {
+			return null;
+		}
+		switch (val) {
+			case AnnValue.Number(n):
+				i64? iv = n.asI64();
+				if (iv == null) {
+					throw LanguageError(f"{self.where}: `{key}` of @{self.name} is a number");
+				}
+				return iv;
+			default:
+				throw LanguageError(f"{self.where}: `{key}` of @{self.name} is a number");
+		}
+	}
+
+	public string? namedText(string key) {
+		AnnValue? val = self.named[key];
+		if (val == null) {
+			return null;
+		}
+		return annValueText(val);
+	}
+
+	/// Replaces `{next}` placeholders with the corresponding texts of `later`.
+	public void follow(Annotation later) {
+		if (!self.values.isEmpty) {
+			self.values[0] = AnnValue.Text(self.text().replace("{next}", later.text()));
+		}
+		for (i64 i = 0; i < self.named.length; i += 1) {
+			string key = self.named.keyAt(i);
+			AnnValue val = self.named.valueAt(i);
+			switch (val) {
+				case AnnValue.Text(s):
+					string repl = later.namedText(key) || "";
+					self.named[key] = AnnValue.Text(s.replace("{next}", repl));
+				default:
+					break;
+			}
+		}
+	}
+}
+
+public class Parameter {
+	public const string name;
+	public string kind;
+	public string? of;
+	public const Vector<Annotation> annotations;
+	public string takes = "";
+	public bool? guard = null;
+	public string? subtype = null;
+	private const Map<string, Annotation> firstMap = {};
+
+	public Parameter(string name, string kind, string? of, Vector<Annotation> annotations) {
+		self.name = name;
+		self.kind = kind;
+		self.of = of;
+		self.annotations = annotations;
+		for (i64 i = annotations.length - 1; i >= 0; i -= 1) {
+			Annotation a = annotations[i];
+			self.firstMap[a.name] = a;
+		}
+	}
+
+	public bool has(string name) {
+		return self.firstMap.has(name);
+	}
+
+	public Annotation? annotation(string name) {
+		return self.firstMap[name];
+	}
+}
+
+public class PatternPart {
+	public const i32 kind;
+	public const string literal;
+	public const i64 paramIndex;
+	public const string? separator;
+	public const Vector<PatternPart> inner;
+
+	public PatternPart(i32 kind, string literal = "", i64 paramIndex = -1, string? separator = null, Vector<PatternPart> inner = []) {
+		self.kind = kind;
+		self.literal = literal;
+		self.paramIndex = paramIndex;
+		self.separator = separator;
+		self.inner = inner;
+	}
+}
+
+public struct DeriveRule {
+	public const Vector<string> required;
+	public const string grant;
+	public const i64 minFields;
+	public const string makes;
+}
+
+public class Feature {
+	public const string name;
+	public string result;
+	public string? of;
+	public const Map<string, string?> generics;
+	public const string? variadic;
+	public const Vector<Parameter> parameters;
+	public const Vector<Annotation> annotations;
+	public const Map<string, i64> byName = {};
+	public const string? body;
+	public const string where;
+	public string kind = "";
+	public Vector<PatternPart> parts = [];
+	public Vector<(i64, i64)> groups = [];
+	public Set<i64> repeats = Set<i64>();
+	public Vector<i64> order = [];
+	public i64? precedence = null;
+	public bool right = false;
+	public Map<i64, i64> exact = {};
+	public Vector<string> components = [];
+	public Vector<i64> unwritten = [];
+	public i64? callee = null;
+	public Vector<i64> calls = [];
+	public Vector<string> categories = [];
+	public bool cast = false;
+	public bool table = false;
+	public bool exits = false;
+	public string generated = "";
+	public string logic = "";
+	public Vector<string> declares = [];
+	public bool inherits = false;
+	public Vector<i64> defaulted = [];
+	public string label = "";
+	public Vector<i64> repeated = [];
+	public Vector<string> overloads = [];
+	public string? overloadCategory = null;
+	public bool derived = false;
+	public bool last = false;
+	public string? setterFor = null;
+	public string? part = null;
+	public string? partCall = null;
+	public Set<string> contextual = Set<string>();
+	public string accessor = "";
+	public bool defaultValue = false;
+	public bool namedArgument = false;
+	public bool defaultArgument = false;
+	public i64? scrutinee = null;
+	public Vector<string> effects = [];
+	public Vector<string> forbids = [];
+	public bool hasHandles = false;
+	public string handlesEffect = "";
+	public i64 handlesGuarded = -1;
+	public i64 handlesHandlers = -1;
+	public i64 handlesCleanup = -1;
+	public string contract = "";
+	public string callable = "";
+	public bool weak = false;
+	public string? weakCategory = null;
+	public bool closes = false;
+	public bool constraint = false;
+	public string bounds = "";
+	public string proven = "";
+	public string? otherwise = null;
+	public Vector<DeriveRule> derives = [];
+	public bool alignWrap = false;
+	public bool mutatingWrap = false;
+	public bool scoped = false;
+	public bool ownsResult = false;
+	public i64? counted = null;
+	public bool loops = false;
+	public string endless = "";
+	public i64? condition = null;
+	public Vector<(i64, i64?)> assigns = [];
+	public Vector<string>? errorTexts = null;
+	public Set<i64> arities = Set<i64>();
+	public Vector<string> prelude = [];
+	public Vector<string> sigPrelude = [];
+	public Set<string> literalFields = Set<string>();
+	public Vector<string> slots = [];
+	public Vector<string> requiredTemplates = [];
+	public Vector<(string, string)> asks = [];
+	private const Map<string, Annotation> firstMap = {};
+
+	public Feature(string name, string result, string? of, Map<string, string?> generics, Vector<Parameter> parameters, Vector<Annotation> annotations, string? body, string where, string? variadic = null) {
+		self.name = name;
+		self.result = result;
+		self.of = of;
+		self.generics = generics;
+		self.parameters = parameters;
+		self.annotations = annotations;
+		self.body = body;
+		self.where = where;
+		self.variadic = variadic;
+		for (i64 i = 0; i < parameters.length; i += 1) {
+			self.byName[parameters[i].name] = i;
+		}
+		for (i64 i = annotations.length - 1; i >= 0; i -= 1) {
+			Annotation a = annotations[i];
+			self.firstMap[a.name] = a;
+		}
+	}
+
+	public Annotation? annotation(string name) {
+		return self.firstMap[name];
+	}
+
+	public bool optional(i64 partIndex) {
+		for group in self.groups {
+			var (first, after) = group;
+			if (first <= partIndex && partIndex < after) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+public class Declaration {
+	public const string keyword;
+	public const string name;
+	public Vector<Annotation> annotations;
+	public const string where;
+	public const Map<string, string?> generics;
+	public const string? variadic;
+
+	public Declaration(string keyword, string name, Vector<Annotation> annotations, string where, Map<string, string?> generics = {}, string? variadic = null) {
+		self.keyword = keyword;
+		self.name = name;
+		self.annotations = annotations;
+		self.where = where;
+		self.generics = generics;
+		self.variadic = variadic;
+	}
+
+	public Vector<Annotation> all(string name) {
+		Vector<Annotation> found = [];
+		for a in self.annotations {
+			if (a.name == name) {
+				found.push(a);
+			}
+		}
+		return found;
+	}
+
+	public Annotation only(string name) {
+		Vector<Annotation> found = self.all(name);
+		if (found.length != 1) {
+			throw LanguageError(f"{self.where}: '{self.name}' needs one @{name}");
+		}
+		return found[0];
+	}
+
+	public Annotation? optionalOnly(string name) {
+		Vector<Annotation> found = self.all(name);
+		if (found.length > 1) {
+			throw LanguageError(f"{found[1].where}: '{self.name}' already has @{name}");
+		}
+		return found.isEmpty ? null : found[0];
+	}
+
+	/// Whether this template is at least as specific as `other` by `when` and `mutating`.
+	public bool narrows(Declaration other) {
+		Vector<Vector<string>> mine = self.whenKeys();
+		Vector<Vector<string>> theirs = other.whenKeys();
+		for b in theirs {
+			bool matched = false;
+			for a in mine {
+				if (a.length >= 2 && b.length >= 2 && a[0] == b[0] && a[1] == b[1]) {
+					bool subset = true;
+					for item in a {
+						if (!b.contains(item)) {
+							subset = false;
+							break;
+						}
+					}
+					if (subset) {
+						matched = true;
+						break;
+					}
+				} else if (a.length == 1 && b.length == 1 && a[0] == b[0]) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private Vector<Vector<string>> whenKeys() {
+		Vector<Vector<string>> out = [];
+		for a in self.annotations {
+			if (a.name == "when" || a.name == "mutating") {
+				Vector<string> row = [a.name];
+				for v in a.values {
+					row.push(annValueText(v));
+				}
+				out.push(row);
+			}
+		}
+		return out;
+	}
+}
+
+public enum BtrdItem { Decl(Declaration decl), Feat(Feature feat) }

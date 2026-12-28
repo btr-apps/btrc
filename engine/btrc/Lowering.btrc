@@ -1,0 +1,508 @@
+//! Runtime shorthand lowering (`lowering.py`), `@parts`/`@typeName` (`parts.py`), and `@count` (`lengths.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Calls;
+import Btrcc.Checker;
+import Btrcc.CheckerFit;
+import Btrcc.Commit;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
+import Btrcc.Inference;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Members;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.TypeTable;
+
+public bool constantCore(Core core) {
+	if (core.feature.kind != VALUE_KIND || !core.feature.callable.isEmpty || !core.feature.assigns.isEmpty || !core.feature.effects.isEmpty) {
+		return false;
+	}
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null) {
+		return true;
+	}
+	for v in vals {
+		switch (v) {
+			case CoreVal.WordVal(_):
+				continue;
+			case CoreVal.LocalVal(loc):
+				if (!(loc.module != null && loc.immutable)) {
+					return false;
+				}
+			case CoreVal.Node(c):
+				if (!constantCore(c)) {
+					return false;
+				}
+			case CoreVal.List(items):
+				for item in items {
+					Core? ic = asCore(item);
+					if (ic == null || !constantCore(ic)) {
+						return false;
+					}
+				}
+			default:
+				return false;
+		}
+	}
+	return true;
+}
+
+public bool repeatableCore(TypeTable types, Core core, bool root = true) {
+	if (core.feature.annotation("coercion") != null) {
+		Vector<CoreVal>? vals = core.values;
+		Core? inner = (vals != null && !vals.isEmpty) ? asCore(vals[0]) : null;
+		return inner != null && repeatableCore(types, inner, false);
+	}
+	Feature feat = core.feature;
+	if (feat.annotation("lvalue") == null && (root || !feat.callable.isEmpty || !feat.assigns.isEmpty || !feat.effects.isEmpty)) {
+		return false;
+	}
+	Feature? setter = types.language.setters[feat.name];
+	ResolvedType? ct = types.get(core.typeName);
+	bool isNonHeapPart = setter != null && setter.part != null && ct != null && !ct.heap;
+	if (!root && !isNonHeapPart) {
+		for p in feat.parameters {
+			if (p.takes == "Function" && !p.has("declares")) {
+				return false;
+			}
+		}
+	}
+	Vector<CoreVal>? vals = core.values;
+	if (vals != null) {
+		for (i64 i = 0; i < feat.parameters.length && i < vals.length; i += 1) {
+			if (feat.parameters[i].takes == "value") {
+				Core? vc = asCore(vals[i]);
+				if (vc == null || !(repeatableCore(types, vc, false) || constantCore(vc))) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+Core foundOnce(Checker checker, Core place, Vector<(Local, Core)> temporaries) {
+	Core? base = projectedOf(checker.types, place);
+	Core made = checker.newCore(place.feature, [], place.word);
+	made.become(place);
+	Vector<CoreVal> pvals = (place.values || []).clone();
+	made.values = pvals;
+	for idx in place.feature.order {
+		if (idx >= pvals.length) {
+			continue;
+		}
+		Core? vc = asCore(pvals[idx]);
+		if (vc == null) {
+			continue;
+		}
+		if (base != null && vc.id == base.id) {
+			pvals[idx] = CoreVal.Node(foundOnce(checker, vc, temporaries));
+		} else if (vc.typeName != null && !constantCore(vc)) {
+			Local? vloc = variableOf(vc);
+			if (vloc == null || checker.isClosureMutated(vloc)) {
+				Local loc = checker.makeLocal(place.feature.parameters[idx].name, vc.typeName || "", false, true);
+				temporaries.push((loc, vc));
+				Feature? reads = checker.language.reads;
+				if (reads != null) {
+					pvals[idx] = CoreVal.Node(addedCore(checker, reads, [CoreVal.LocalVal(loc)], vc.word));
+				}
+			}
+		}
+	}
+	return made;
+}
+
+Core joinedSequence(Checker checker, Vector<Core> parts, Word word) {
+	if (parts.length == 1) {
+		return parts[0];
+	}
+	i64 half = parts.length / 2;
+	Vector<Core> left = [];
+	Vector<Core> right = [];
+	for (i64 i = 0; i < half; i += 1) {
+		left.push(parts[i]);
+	}
+	for (i64 i = half; i < parts.length; i += 1) {
+		right.push(parts[i]);
+	}
+	Core l = joinedSequence(checker, left, word);
+	Core r = joinedSequence(checker, right, word);
+	Feature? seq = checker.language.sequence;
+	if (seq == null) {
+		return r;
+	}
+	return addedCore(checker, seq, [CoreVal.Node(l), CoreVal.Node(r)], word);
+}
+
+Core runStep(Checker checker, Core core, Expansion expansion, Vector<StepSpec> steps, i64 pos) {
+	StepSpec st = steps[pos];
+	if (pos == steps.length - 1) {
+		return checkNode(checker, st.valueNode, expansion);
+	}
+	AstNode? declNode = st.declaredVar;
+	if (declNode != null) {
+		Core init = checkNode(checker, st.valueNode, expansion);
+		AstNode? wt = st.writtenType;
+		if (wt != null) {
+			string expected = checker.writtenWord(wt, expansion).text;
+			if (init.pending != null) {
+				inferCore(checker, init, expected);
+			} else if (init.typeName != expected) {
+				throw mismatchError(checker, init.word, expected, init.typeName || "");
+			}
+		} else if (init.typeName == null) {
+			throw unknownTypeError(init);
+		}
+		Word name = wordsSingle(checker, "Variable", declNode, expansion);
+		Local local = checker.declareLocal(name, init.typeName || "", false);
+		checker.provided.push(local);
+		Core rest = init;
+		try {
+			rest = runStep(checker, core, expansion, steps, pos + 1);
+		} finally {
+			checker.provided.pop();
+		}
+		Feature? tempFeat = checker.language.temporary;
+		if (tempFeat == null) {
+			return rest;
+		}
+		return addedCore(checker, tempFeat, [CoreVal.LocalVal(local), CoreVal.Node(init), CoreVal.Node(rest)], core.word);
+	}
+	Vector<i64> repeats = st.repeats || [];
+	Vector<Expansion> times = [];
+	if (repeats.isEmpty) {
+		times.push(expansion);
+	} else {
+		Map<i64, Vector<CoreVal>> items = {};
+		for idx in repeats {
+			CoreVal arg = expansion.arguments[idx];
+			var raw = asRaw(arg);
+			if (raw != null) {
+				var (child, outside) = raw;
+				Vector<CoreVal> list = [];
+				for each in (child.tag == AST_MANY ? child.children : [child]) {
+					list.push(CoreVal.Raw(each, outside));
+				}
+				items[idx] = list;
+			} else {
+				items[idx] = asList(arg) || [arg];
+			}
+		}
+		Vector<CoreVal> firstList = items[repeats[0]] || [];
+		for (i64 itemIdx = 0; itemIdx < firstList.length; itemIdx += 1) {
+			Vector<CoreVal> subArgs = [];
+			for (i64 ai = 0; ai < expansion.arguments.length; ai += 1) {
+				Vector<CoreVal>? repList = items[ai];
+				if (repList != null && itemIdx < repList.length) {
+					subArgs.push(repList[itemIdx]);
+				} else {
+					subArgs.push(expansion.arguments[ai]);
+				}
+			}
+			times.push(Expansion(expansion.number, expansion.feature, subArgs, expansion.word, expansion.types));
+		}
+	}
+	Vector<Core> effects = [];
+	for each in times {
+		effects.push(checkNode(checker, st.valueNode, each));
+	}
+	if (repeats.isEmpty && !effects.isEmpty && (constantCore(effects[0]) || repeatableCore(checker.types, effects[0], false))) {
+		effects = [];
+	}
+	effects.push(runStep(checker, core, expansion, steps, pos + 1));
+	return joinedSequence(checker, effects, core.word);
+}
+
+Core expandSteps(Checker checker, Core core, Expansion expansion, Vector<StepSpec> steps) {
+	checker.table.openScope();
+	try {
+		return runStep(checker, core, expansion, steps, 0);
+	} finally {
+		checker.table.closeScope();
+	}
+}
+
+public Core expandShorthand(Checker checker, Core core) {
+	Expansion? outer = core.word.expansion;
+	while (outer != null && outer.feature != null) {
+		Feature? of = outer.feature;
+		if (of != null && of.name == core.feature.name && outer.types.length == core.types.length) {
+			bool sameTypes = true;
+			for (i64 i = 0; i < core.types.length; i += 1) {
+				if ((outer.types[core.types.keyAt(i)] || "") != core.types.valueAt(i)) {
+					sameTypes = false;
+					break;
+				}
+			}
+			if (sameTypes) {
+				throw CheckError(core.word, "E0003", f"'{core.feature.label}' is recursive: its body uses it with the same types");
+			}
+		}
+		Word? ow = outer.word;
+		outer = ow != null ? ow.expansion : null;
+	}
+	checker.expansions += 1;
+	Vector<CoreVal> vals = core.values || [];
+	Vector<(Local, Core)> temporaries = [];
+	for idx in core.feature.repeated {
+		if (idx >= vals.length) {
+			continue;
+		}
+		Core? vc = asCore(vals[idx]);
+		if (vc == null) {
+			continue;
+		}
+		if (core.feature.parameters[idx].has("lvalue")) {
+			Core pl = checker.placeCore(vc);
+			if (!repeatableCore(checker.types, pl)) {
+				checkAssignableCore(checker, core.feature, pl);
+				vals[idx] = CoreVal.Node(foundOnce(checker, pl, temporaries));
+			}
+		} else {
+			Local? vloc = variableOf(vc);
+			bool isVarOk = vloc != null && !checker.isClosureMutated(vloc);
+			bool isConstOk = constantCore(vc) && !(vc.typeName != null && narrowingCore(checker, vc) != null);
+			if (!isVarOk && !isConstOk) {
+				if (vc.typeName == null) {
+					throw unknownTypeError(vc);
+				}
+				Local loc = checker.makeLocal(core.feature.parameters[idx].name, vc.typeName || "", false, true);
+				temporaries.push((loc, vc));
+				Feature? reads = checker.language.reads;
+				if (reads != null) {
+					vals[idx] = CoreVal.Node(addedCore(checker, reads, [CoreVal.LocalVal(loc)], vc.word));
+				}
+			}
+		}
+	}
+	Vector<i64> lateIndices = [];
+	for (i64 i = 0; i < vals.length && i < core.feature.parameters.length; i += 1) {
+		if (asRaw(vals[i]) != null && core.feature.parameters[i].takes == "value") {
+			lateIndices.push(i);
+		}
+	}
+	Expansion expansion = Expansion(checker.expansions, core.feature, vals, core.word, core.types);
+	Vector<StepSpec>? steps = checker.language.bodySteps[core.feature.name];
+	Core made = core;
+	if (steps != null) {
+		made = expandSteps(checker, core, expansion, steps);
+	} else {
+		AstNode? btree = checker.language.bodyTree[core.feature.name];
+		if (btree == null) {
+			throw CheckError(core.word, "E0003", f"missing body tree for '{core.feature.name}'");
+		}
+		made = checkNode(checker, btree, expansion);
+	}
+	for idx in lateIndices {
+		lateExpr(checker, core, idx);
+	}
+	string? cType = core.typeName;
+	if (cType != null && made.pending != null) {
+		inferCore(checker, made, cType);
+	}
+	string? declared = core.typeName || core.category;
+	string? found = made.typeName || made.category;
+	if (!checker.language.lowers.has(core.feature.kind)) {
+		if (made.typeName == null && core.typeName == null && narrowerCat(checker, declared, found) == declared) {
+			made.category = declared;
+		} else if (declared != found) {
+			throw CheckError(core.word, "E0003", f"'{core.feature.label}' is declared as {core.described(checker.language)}, and its body is {made.described(checker.language)}");
+		}
+	}
+	if (made.word.expansion.number == expansion.number) {
+		made.word = core.word;
+	}
+	Feature? tempFeat = checker.language.temporary;
+	if (tempFeat != null) {
+		for (i64 ti = temporaries.length - 1; ti >= 0; ti -= 1) {
+			var (loc, v) = temporaries[ti];
+			made = addedCore(checker, tempFeat, [CoreVal.LocalVal(loc), CoreVal.Node(v), CoreVal.Node(made)], core.word);
+		}
+	}
+	return made;
+}
+
+public void expandDeferred(Checker checker, Core core) {
+	Map<string, NarrowPlace> saved = checker.narrowed;
+	Set<string>? nk = core.narrowedKeys;
+	if (nk != null) {
+		Map<string, NarrowPlace> filtered = {};
+		for (i64 i = 0; i < saved.length; i += 1) {
+			if (nk.has(saved.keyAt(i))) {
+				filtered[saved.keyAt(i)] = saved.valueAt(i);
+			}
+		}
+		checker.narrowed = filtered;
+	}
+	try {
+		Core made = expandShorthand(checker, core);
+		core.become(made);
+	} finally {
+		checker.narrowed = saved;
+	}
+}
+
+// =========================================================================
+// `@count` (`lengths.py`) and `@parts`/`@typeName` (`parts.py`)
+// =========================================================================
+
+public Word countOfParam(Core core, Parameter param) {
+	Annotation? ann = param.annotation("count");
+	string targetName = (ann != null && !ann.values.isEmpty) ? annValueText(ann.values[0]) : "";
+	i64 other = core.feature.byName[targetName] || 0;
+	Vector<CoreVal> vals = core.values || [];
+	CoreVal value = other < vals.length ? vals[other] : CoreVal.NoneVal;
+	Core? vc = asCore(value);
+	string text = "";
+	if (vc != null || core.feature.parameters[other].takes == "TypeName") {
+		string? pof = param.of;
+		string? bound = pof != null ? core.types[pof] : null;
+		if (bound == null) {
+			Word w = vc != null ? vc.word : core.word;
+			throw CheckError(w, "E0103", "the length of this isn't known: put it in a variable first", false);
+		}
+		text = bound;
+	} else if (core.feature.parameters[other].takes == "String") {
+		Word? w = asWord(value);
+		string un = w != null ? unescapeText(w.text) : "";
+		text = f"{un.length}";
+	} else {
+		var raw = asRaw(value);
+		if (raw != null) {
+			var (ast, _) = raw;
+			i64 cnt = ast.tag == AST_MANY ? ast.children.length : 1;
+			text = f"{cnt}";
+		} else {
+			Vector<CoreVal>? lst = asList(value);
+			i64 cnt = lst != null ? lst.length : 0;
+			text = f"{cnt}";
+		}
+	}
+	string? pof = param.of;
+	if (pof != null && (core.generics[pof] || "") == LENGTH_CAT) {
+		string? prev = core.types[pof];
+		if (prev == null) {
+			core.types[pof] = text;
+		} else if (prev != text) {
+			throw CheckError(core.word, "E0103", f"expected {prev} elements, found {text}");
+		}
+	}
+	return Word(text, core.word.token, core.word.expansion);
+}
+
+AstNode synthPartNode(Language lang, i64 token, Feature feat, Function<AstNode(Parameter)> given) {
+	Grammar? g = lang.grammar;
+	Vector<AstNode> kids = [];
+	for idx in feat.order {
+		kids.push(given(feat.parameters[idx]));
+	}
+	i64 pat = 0;
+	if (g != null) {
+		for (i64 p = 0; p < g.patterns.length; p += 1) {
+			bool found = false;
+			for ov in g.patterns[p] {
+				if (ov.name == feat.name) {
+					found = true;
+					break;
+				}
+			}
+			if (found) {
+				pat = p;
+				break;
+			}
+		}
+		if (pat < g.typeFirst.length && g.typeFirst[pat] && !kids.isEmpty && kids[0].tag == AST_LEAF) {
+			Feature? rf = lang.reads;
+			if (rf != null) {
+				string txt = kids[0].text;
+				kids[0] = synthPartNode(lang, token, rf, (Parameter p) => AstNode.makeLeaf(token, txt));
+			}
+		}
+	}
+	return AstNode.makeNode(pat, token, token, kids);
+}
+
+public CoreVal partsFilled(Checker checker, Core core, Parameter param) {
+	Language lang = checker.language;
+	i64 token = core.word.token;
+	Annotation? said = param.annotation("parts") || param.annotation("typeName");
+	if (said == null || said.values.isEmpty) {
+		return CoreVal.WordVal(Word("", token, core.word.expansion));
+	}
+	string targetName = annValueText(said.values[0]);
+	i64 targetIdx = core.feature.byName[targetName] || 0;
+	Vector<CoreVal> vals = core.values || [];
+	Core? vc = targetIdx < vals.length ? asCore(vals[targetIdx]) : null;
+	if (vc == null || vc.typeName == null) {
+		throw CheckError(vc != null ? vc.word : core.word, "E0104", "can't infer which type this is", false);
+	}
+	ResolvedType type = checker.types.require(vc.typeName || "");
+	if (param.takes == "String") {
+		return CoreVal.WordVal(Word(lang.spell(type.name), token, core.word.expansion));
+	}
+	Feature? eachFeat = said.values.length > 1 ? lang.byName[annValueText(said.values[1])] : null;
+	Feature? readsFeat = said.values.length > 2 ? lang.byName[annValueText(said.values[2])] : null;
+	string? othersName = said.namedText("others");
+	Feature? othersFeat = othersName != null ? lang.byName[othersName] : null;
+	string? valuesName = said.namedText("values");
+	Feature? valuesFeat = valuesName != null ? lang.byName[valuesName] : null;
+	Expansion innerExp = Expansion(core.word.expansion.number, core.feature, vals, core.word, core.types);
+	Vector<AstNode> made = [];
+	if (valuesFeat != null) {
+		for (i64 fi = 0; fi < type.functions.length; fi += 1) {
+			string cname = type.functions.keyAt(fi);
+			Vector<FnSig> flist = type.functions.valueAt(fi);
+			if (!flist.isEmpty && flist[0].tag != null) {
+				made.push(makePartAst(lang, token, core, targetName, type, readsFeat, valuesFeat, cname, flist[0].labels));
+			}
+		}
+	}
+	if (eachFeat != null && type.isUser) {
+		Vector<string> seen = [];
+		for (i64 fi = 0; fi < type.fields.length; fi += 1) {
+			string fname = type.fields.keyAt(fi);
+			ShapeField sf = type.fields.valueAt(fi);
+			if (othersFeat == null || sf.access == "public") {
+				seen.push(fname);
+				made.push(makePartAst(lang, token, core, targetName, type, readsFeat, eachFeat, fname, []));
+			}
+		}
+		if (othersFeat != null && seen.length < type.fields.length) {
+			made.push(makePartAst(lang, token, core, targetName, type, readsFeat, othersFeat, "", []));
+		}
+	}
+	return CoreVal.Raw(AstNode.makeMany(made), innerExp);
+}
+
+AstNode makePartAst(Language lang, i64 token, Core core, string targetName, ResolvedType type, Feature? readsFeat, Feature feat, string name, Vector<string> subValues) {
+	return synthPartNode(lang, token, feat, (Parameter one) => {
+		Annotation? inner = one.annotation("part");
+		if (inner != null && !inner.values.isEmpty) {
+			Feature? subFeat = lang.byName[annValueText(inner.values[0])];
+			Vector<AstNode> subNodes = [];
+			if (subFeat != null) {
+				for sv in subValues {
+					subNodes.push(makePartAst(lang, token, core, targetName, type, readsFeat, subFeat, sv, []));
+				}
+			}
+			return AstNode.makeMany(subNodes);
+		}
+		if (one.takes == "TypeName") {
+			return AstNode.makeLeaf(token, type.name);
+		}
+		if ((one.takes == "String" || one.takes == "Field" || one.takes == "Function" || one.takes == "Variable") && !(one.takes == "String" && core.feature.byName.has(one.name))) {
+			return AstNode.makeLeaf(token, one.takes == "String" ? f"\"{name}\"" : name);
+		}
+		if (one.has("part") && readsFeat != null) {
+			return makePartAst(lang, token, core, targetName, type, readsFeat, readsFeat, name, []);
+		}
+		i64? pidx = core.feature.byName[one.name];
+		i64 refIdx = pidx != null ? pidx : (core.feature.byName[targetName] || 0);
+		return AstNode.makeParameter(refIdx, token);
+	});
+}

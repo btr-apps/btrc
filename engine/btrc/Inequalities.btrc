@@ -1,0 +1,844 @@
+//! Exact 128-bit integer intervals and linear inequality domain (`inequalities.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+
+public struct BigI {
+	public const bool neg;
+	public const u64 hi;
+	public const u64 lo;
+
+	public BigI(bool neg, u64 hi, u64 lo) {
+		if (hi == 0 && lo == 0) {
+			self.neg = false;
+			self.hi = 0;
+			self.lo = 0;
+		} else {
+			self.neg = neg;
+			self.hi = hi;
+			self.lo = lo;
+		}
+	}
+
+	public static BigI zero() {
+		return BigI(false, 0, 0);
+	}
+
+	public static BigI one() {
+		return BigI(false, 0, 1);
+	}
+
+	public static BigI fromInt(i64 x) {
+		if (x < 0) {
+			u64 mag = u64(-(x + 1)) + 1;
+			return BigI(true, 0, mag);
+		}
+		return BigI(false, 0, u64(x));
+	}
+
+	public static BigI fromUnsigned(u64 x) {
+		return BigI(false, 0, x);
+	}
+
+	public static BigI fromBound(NumBound b) {
+		return BigI(b.isNeg && b.mag != 0, 0, b.mag);
+	}
+
+	public static BigI unknownLo() {
+		return BigI(true, 1, 0);
+	}
+
+	public static BigI unknownHi() {
+		return BigI(false, 1, 0);
+	}
+
+	public bool isZero() {
+		return self.hi == 0 && self.lo == 0;
+	}
+
+	public BigI negated() {
+		return self.isZero() ? self : BigI(!self.neg, self.hi, self.lo);
+	}
+
+	public BigI absVal() {
+		return BigI(false, self.hi, self.lo);
+	}
+
+	public i32 cmpMag(BigI other) {
+		if (self.hi != other.hi) {
+			return self.hi < other.hi ? -1 : 1;
+		}
+		if (self.lo != other.lo) {
+			return self.lo < other.lo ? -1 : 1;
+		}
+		return 0;
+	}
+
+	public i32 cmp(BigI other) {
+		if (self.neg != other.neg) {
+			return self.neg ? -1 : 1;
+		}
+		i32 m = self.cmpMag(other);
+		return self.neg ? -m : m;
+	}
+
+	public bool eq(BigI other) {
+		return self.neg == other.neg && self.hi == other.hi && self.lo == other.lo;
+	}
+
+	public bool lt(BigI other) {
+		return self.cmp(other) < 0;
+	}
+
+	public bool le(BigI other) {
+		return self.cmp(other) <= 0;
+	}
+
+	public bool gt(BigI other) {
+		return self.cmp(other) > 0;
+	}
+
+	public bool ge(BigI other) {
+		return self.cmp(other) >= 0;
+	}
+
+	public string keyStr() {
+		string sgn = self.neg ? "-" : "";
+		return f"{sgn}{self.hi}:{self.lo}";
+	}
+
+	public string decimalStr() {
+		if (self.hi == 0) {
+			return self.neg ? f"-{self.lo}" : f"{self.lo}";
+		}
+		return self.keyStr();
+	}
+
+	public i64 toIntClamped() {
+		if (self.hi != 0) {
+			return self.neg ? -9223372036854775807 : 9223372036854775807;
+		}
+		if (self.neg) {
+			if (self.lo >= 9223372036854775808) {
+				return -9223372036854775807 - 1;
+			}
+			return -i64(self.lo);
+		}
+		if (self.lo >= 9223372036854775807) {
+			return 9223372036854775807;
+		}
+		return i64(self.lo);
+	}
+}
+
+BigI addMag(bool neg, u64 ah, u64 al, u64 bh, u64 bl) {
+	u64 lo = al + bl;
+	u64 carry = lo < al ? 1 : 0;
+	u64 maxHi = 4611686018427387903;
+	if (ah >= maxHi || bh >= maxHi || ah + bh + carry >= maxHi) {
+		return BigI(neg, maxHi, 0);
+	}
+	return BigI(neg, ah + bh + carry, lo);
+}
+
+BigI subMag(bool neg, u64 ah, u64 al, u64 bh, u64 bl) {
+	u64 borrow = al < bl ? 1 : 0;
+	u64 lo = al - bl;
+	u64 hi = ah - bh - borrow;
+	return BigI(neg, hi, lo);
+}
+
+public BigI bigAdd(BigI a, BigI b) {
+	if (a.neg == b.neg) {
+		return addMag(a.neg, a.hi, a.lo, b.hi, b.lo);
+	}
+	i32 c = a.cmpMag(b);
+	if (c == 0) {
+		return BigI.zero();
+	}
+	if (c > 0) {
+		return subMag(a.neg, a.hi, a.lo, b.hi, b.lo);
+	}
+	return subMag(b.neg, b.hi, b.lo, a.hi, a.lo);
+}
+
+public BigI bigSub(BigI a, BigI b) {
+	return bigAdd(a, b.negated());
+}
+
+public BigI bigMin(BigI a, BigI b) {
+	return a.le(b) ? a : b;
+}
+
+public BigI bigMax(BigI a, BigI b) {
+	return a.ge(b) ? a : b;
+}
+
+public BigI bigMul(BigI a, BigI b) {
+	if (a.isZero() || b.isZero()) {
+		return BigI.zero();
+	}
+	bool neg = a.neg != b.neg;
+	u64 maxHi = 4611686018427387903;
+	if (a.hi != 0 && b.hi != 0) {
+		return BigI(neg, maxHi, 0);
+	}
+	u64 a0 = a.lo & 4294967295;
+	u64 a1 = a.lo >> 32;
+	u64 b0 = b.lo & 4294967295;
+	u64 b1 = b.lo >> 32;
+	u64 p00 = a0 * b0;
+	u64 p01 = a0 * b1;
+	u64 p10 = a1 * b0;
+	u64 p11 = a1 * b1;
+	u64 mid = (p00 >> 32) + (p01 & 4294967295) + (p10 & 4294967295);
+	u64 lo = (p00 & 4294967295) | ((mid & 4294967295) << 32);
+	u64 hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+	if (a.hi != 0) {
+		if (b.lo > maxHi || a.hi > maxHi / (b.lo > 0 ? b.lo : 1)) {
+			return BigI(neg, maxHi, 0);
+		}
+		hi += a.hi * b.lo;
+	} else if (b.hi != 0) {
+		if (a.lo > maxHi || b.hi > maxHi / (a.lo > 0 ? a.lo : 1)) {
+			return BigI(neg, maxHi, 0);
+		}
+		hi += b.hi * a.lo;
+	}
+	if (hi >= maxHi) {
+		return BigI(neg, maxHi, 0);
+	}
+	return BigI(neg, hi, lo);
+}
+
+public (BigI, u64) bigDivModUnsigned(u64 hi, u64 lo, u64 d) {
+	if (d == 0) {
+		return (BigI.zero(), 0);
+	}
+	if (hi == 0) {
+		return (BigI(false, 0, lo / d), lo % d);
+	}
+	// Bitwise long division for full 128-bit / 64-bit exactness.
+	u64 qhi = hi / d;
+	u64 rem = hi % d;
+	u64 qlo = 0;
+	for (i64 bit = 63; bit >= 0; bit -= 1) {
+		bool topBit = (rem & 9223372036854775808) != 0;
+		rem = (rem << 1) | ((lo >> u64(bit)) & 1);
+		if (topBit || rem >= d) {
+			rem -= d;
+			qlo |= (u64(1) << u64(bit));
+		}
+	}
+	return (BigI(false, qhi, qlo), rem);
+}
+
+public BigI bigFloorDivPos(BigI a, u64 d) {
+	if (d == 0) {
+		return BigI.zero();
+	}
+	var (q, rem) = bigDivModUnsigned(a.hi, a.lo, d);
+	if (!a.neg) {
+		return q;
+	}
+	if (rem != 0) {
+		return addMag(true, q.hi, q.lo, 0, 1);
+	}
+	return q.negated();
+}
+
+public i64 bigBitLength(BigI a) {
+	if (a.isZero()) {
+		return 0;
+	}
+	u64 v = a.hi != 0 ? a.hi : a.lo;
+	i64 base = a.hi != 0 ? 64 : 0;
+	i64 bits = 0;
+	while (v != 0) {
+		bits += 1;
+		v = v >> 1;
+	}
+	return base + bits;
+}
+
+public BigI bigRShift(BigI a, i64 shift) {
+	if (shift <= 0) {
+		return a;
+	}
+	if (shift >= 128) {
+		return a.neg ? BigI.fromInt(-1) : BigI.zero();
+	}
+	// Arithmetic right shift matching Python's `a >> shift`.
+	u64 sh = u64(shift);
+	if (!a.neg) {
+		if (shift >= 64) {
+			return BigI(false, 0, a.hi >> (sh - 64));
+		}
+		u64 lo = (a.lo >> sh) | (a.hi << (64 - sh));
+		u64 hi = a.hi >> sh;
+		return BigI(false, hi, lo);
+	}
+	// For negative a, Python's `a >> shift` is `-((|a| - 1) >> shift) - 1`.
+	BigI m1 = subMag(false, a.hi, a.lo, 0, 1);
+	BigI shifted = bigRShift(m1, shift);
+	return addMag(true, shifted.hi, shifted.lo, 0, 1);
+}
+
+public const i64 DEEPEST_INEQ = 8;
+
+public string prodKey(Vector<string> vars) {
+	if (vars.isEmpty) {
+		return "";
+	}
+	Vector<string> s = vars.clone();
+	s.sort();
+	return string.join(s, "\u{2}");
+}
+
+public Vector<string> prodVars(string pk) {
+	if (pk.isEmpty) {
+		return [];
+	}
+	return pk.split("\u{2}");
+}
+
+public class IntSum {
+	public const Map<string, BigI> terms; // sorted product key -> non-zero coeff
+	public const BigI low;
+	public const BigI high;
+
+	public IntSum(Map<string, BigI> terms, BigI low, BigI high) {
+		self.terms = terms;
+		self.low = low;
+		self.high = high;
+	}
+
+	public string termsSignature() {
+		Vector<string> keys = [];
+		for (i64 i = 0; i < self.terms.length; i += 1) {
+			keys.push(self.terms.keyAt(i));
+		}
+		keys.sort();
+		StringBuilder sb = StringBuilder();
+		for (i64 i = 0; i < keys.length; i += 1) {
+			if (i > 0) {
+				sb.append("\u{3}");
+			}
+			string k = keys[i];
+			BigI c = self.terms[k] || BigI.zero();
+			sb.append(k);
+			sb.append("=");
+			sb.append(c.keyStr());
+		}
+		return sb.toString();
+	}
+
+	public bool equals(IntSum other) {
+		if (!self.low.eq(other.low) || !self.high.eq(other.high) || self.terms.length != other.terms.length) {
+			return false;
+		}
+		for (i64 i = 0; i < self.terms.length; i += 1) {
+			string k = self.terms.keyAt(i);
+			BigI? oc = other.terms[k];
+			if (oc == null || !oc.eq(self.terms.valueAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+public IntSum sumNumber(BigI low, BigI? high = null) {
+	return IntSum({}, low, high != null ? high : low);
+}
+
+public IntSum sumInt(i64 low, i64? high = null) {
+	BigI lo = BigI.fromInt(low);
+	return IntSum({}, lo, high != null ? BigI.fromInt(high) : lo);
+}
+
+public IntSum sumOnly(string varKey) {
+	Map<string, BigI> t = {};
+	t[varKey] = BigI.one();
+	return IntSum(t, BigI.zero(), BigI.zero());
+}
+
+public IntSum sumPlus(IntSum a, IntSum b, BigI by) {
+	Map<string, BigI> terms = {};
+	for (i64 i = 0; i < a.terms.length; i += 1) {
+		terms[a.terms.keyAt(i)] = a.terms.valueAt(i);
+	}
+	for (i64 i = 0; i < b.terms.length; i += 1) {
+		string pk = b.terms.keyAt(i);
+		BigI prev = terms[pk] || BigI.zero();
+		BigI next = bigAdd(prev, bigMul(b.terms.valueAt(i), by));
+		if (next.isZero()) {
+			terms.remove(pk);
+		} else {
+			terms[pk] = next;
+		}
+	}
+	BigI e1 = bigMul(b.low, by);
+	BigI e2 = bigMul(b.high, by);
+	return IntSum(terms, bigAdd(a.low, bigMin(e1, e2)), bigAdd(a.high, bigMax(e1, e2)));
+}
+
+public IntSum sumTimes(IntSum a, IntSum b) {
+	IntSum made = sumNumber(BigI.zero());
+	Vector<(string, BigI)> aItems = [];
+	for (i64 i = 0; i < a.terms.length; i += 1) {
+		aItems.push((a.terms.keyAt(i), a.terms.valueAt(i)));
+	}
+	aItems.push(("", a.low));
+	Vector<(string, BigI)> bItems = [];
+	for (i64 i = 0; i < b.terms.length; i += 1) {
+		bItems.push((b.terms.keyAt(i), b.terms.valueAt(i)));
+	}
+	bItems.push(("", b.low));
+	for ap in aItems {
+		var (aprod, acount) = ap;
+		if (acount.isZero()) {
+			continue;
+		}
+		Vector<string> av = prodVars(aprod);
+		Map<string, BigI> terms = {};
+		BigI rest = BigI.zero();
+		for bp in bItems {
+			var (bprod, bcount) = bp;
+			if (bcount.isZero()) {
+				continue;
+			}
+			Vector<string> merged = av.clone();
+			for v in prodVars(bprod) {
+				merged.push(v);
+			}
+			string mk = prodKey(merged);
+			if (mk.isEmpty) {
+				rest = bigAdd(rest, bcount);
+			} else {
+				BigI prev = terms[mk] || BigI.zero();
+				BigI nxt = bigAdd(prev, bcount);
+				if (nxt.isZero()) {
+					terms.remove(mk);
+				} else {
+					terms[mk] = nxt;
+				}
+			}
+		}
+		made = sumPlus(made, IntSum(terms, rest, rest), acount);
+	}
+	return made;
+}
+
+public class IntEnv {
+	public Map<string, (BigI, BigI)> iv = {};
+	public Map<string, IntSum> facts = {};
+	public Vector<IntSum> unequal = [];
+	public Map<string, string> concrete = {};
+	public Map<string, (BigI, BigI)> types = {};
+	public bool settled = true;
+	public bool impossible = false;
+
+	public IntEnv(Map<string, (BigI, BigI)>? sharedTypes = null) {
+		if (sharedTypes != null) {
+			self.types = sharedTypes;
+		}
+	}
+
+	public IntEnv copy() {
+		IntEnv made = IntEnv(self.types);
+		for (i64 i = 0; i < self.iv.length; i += 1) {
+			made.iv[self.iv.keyAt(i)] = self.iv.valueAt(i);
+		}
+		for (i64 i = 0; i < self.facts.length; i += 1) {
+			made.facts[self.facts.keyAt(i)] = self.facts.valueAt(i);
+		}
+		for u in self.unequal {
+			made.unequal.push(u);
+		}
+		for (i64 i = 0; i < self.concrete.length; i += 1) {
+			made.concrete[self.concrete.keyAt(i)] = self.concrete.valueAt(i);
+		}
+		made.settled = self.settled;
+		made.impossible = self.impossible;
+		return made;
+	}
+
+	public (BigI, BigI) rangeOf(string pk) {
+		BigI low = BigI.one();
+		BigI high = BigI.one();
+		for each in prodVars(pk) {
+			var found = self.iv[each] || self.types[each];
+			BigI olo = BigI.unknownLo();
+			BigI ohi = BigI.unknownHi();
+			if (found != null) {
+				var (flo, fhi) = found;
+				olo = flo;
+				ohi = fhi;
+			}
+			BigI p1 = bigMul(low, olo);
+			BigI p2 = bigMul(low, ohi);
+			BigI p3 = bigMul(high, olo);
+			BigI p4 = bigMul(high, ohi);
+			low = bigMin(bigMin(p1, p2), bigMin(p3, p4));
+			high = bigMax(bigMax(p1, p2), bigMax(p3, p4));
+		}
+		return (low, high);
+	}
+
+	public Vector<IntSum> about(string pk) {
+		Vector<IntSum> out = [];
+		for (i64 i = 0; i < self.facts.length; i += 1) {
+			IntSum f = self.facts.valueAt(i);
+			if (f.terms.has(pk)) {
+				out.push(f);
+			}
+		}
+		Vector<string> vars = prodVars(pk);
+		if (vars.length > 1) {
+			for (i64 at = 0; at < vars.length; at += 1) {
+				string each = vars[at];
+				Vector<string> rest = [];
+				for (i64 j = 0; j < vars.length; j += 1) {
+					if (j != at) {
+						rest.push(vars[j]);
+					}
+				}
+				string rpk = prodKey(rest);
+				var (rlo, _) = self.rangeOf(rpk);
+				if (rlo.ge(BigI.zero())) {
+					var (elo, ehi) = self.rangeOf(each);
+					Map<string, BigI> tHi = {};
+					tHi[each] = BigI.one();
+					Map<string, BigI> tLo = {};
+					tLo[each] = BigI.fromInt(-1);
+					Vector<IntSum> known = [
+						IntSum(tHi, ehi.negated(), ehi.negated()),
+						IntSum(tLo, elo, elo),
+					];
+					for af in self.about(each) {
+						known.push(af);
+					}
+					Map<string, BigI> rt = {};
+					rt[rpk] = BigI.one();
+					IntSum rSum = IntSum(rt, BigI.zero(), BigI.zero());
+					for kf in known {
+						out.push(sumTimes(kf, rSum));
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	public BigI highest(IntSum sum, Set<string>? replacedArg = null) {
+		if (sum.terms.isEmpty) {
+			return sum.high;
+		}
+		Set<string> replaced = replacedArg != null ? cloneSet(replacedArg) : Set<string>();
+		string product = sum.terms.keyAt(0);
+		BigI count = sum.terms.valueAt(0);
+		replaced.add(product);
+		Map<string, BigI> rest = {};
+		for (i64 i = 1; i < sum.terms.length; i += 1) {
+			rest[sum.terms.keyAt(i)] = sum.terms.valueAt(i);
+		}
+		var (plo, phi) = self.rangeOf(product);
+		BigI bound = count.gt(BigI.zero()) ? phi : plo;
+		BigI found = self.highest(IntSum(rest, BigI.zero(), bigAdd(sum.high, bigMul(count, bound))), replaced);
+		if (replaced.length <= DEEPEST_INEQ) {
+			for fact in self.about(product) {
+				BigI? byOpt = fact.terms[product];
+				if (byOpt == null || byOpt.isZero()) {
+					continue;
+				}
+				BigI by = byOpt;
+				if (by.neg != count.neg) {
+					continue;
+				}
+				if (by.hi != 0) {
+					continue;
+				}
+				var (q, rem) = bigDivModUnsigned(count.hi, count.lo, by.lo);
+				if (rem != 0) {
+					continue;
+				}
+				bool disj = true;
+				for (i64 fi = 0; fi < fact.terms.length; fi += 1) {
+					string fk = fact.terms.keyAt(fi);
+					if (fk != product && replaced.has(fk)) {
+						disj = false;
+						break;
+					}
+				}
+				if (!disj) {
+					continue;
+				}
+				BigI subRes = self.highest(sumPlus(IntSum(sum.terms, sum.high, sum.high), fact, q.negated()), replaced);
+				found = bigMin(found, subRes);
+			}
+		}
+		return found;
+	}
+
+	public (BigI, BigI) endsOf(IntSum sum) {
+		BigI lo = self.highest(sumPlus(sumNumber(BigI.zero()), sum, BigI.fromInt(-1))).negated();
+		BigI hi = self.highest(sum);
+		return (lo, hi);
+	}
+
+	public void learn(IntSum sum) {
+		for (i64 i = 0; i < sum.terms.length; i += 1) {
+			string pk = sum.terms.keyAt(i);
+			BigI count = sum.terms.valueAt(i);
+			Vector<string> vars = prodVars(pk);
+			if (vars.length == 1 && count.hi == 0 && count.lo != 0) {
+				Map<string, BigI> rest = {};
+				for (i64 j = 0; j < sum.terms.length; j += 1) {
+					if (j != i) {
+						rest[sum.terms.keyAt(j)] = sum.terms.valueAt(j).negated();
+					}
+				}
+				BigI negLow = sum.low.negated();
+				BigI most = bigFloorDivPos(self.highest(IntSum(rest, negLow, negLow)), count.lo);
+				var (elo, ehi) = self.rangeOf(pk);
+				BigI nlo = count.gt(BigI.zero()) ? elo : bigMax(elo, most.negated());
+				BigI nhi = count.gt(BigI.zero()) ? bigMin(ehi, most) : ehi;
+				if (nlo.le(nhi)) {
+					self.iv[vars[0]] = (nlo, nhi);
+				}
+			}
+		}
+		bool interesting = false;
+		for (i64 i = 0; i < sum.terms.length; i += 1) {
+			if (prodVars(sum.terms.keyAt(i)).length + sum.terms.length > 2) {
+				interesting = true;
+				break;
+			}
+		}
+		if (interesting) {
+			string sig = sum.termsSignature();
+			IntSum? prev = self.facts[sig];
+			if (prev == null || prev.low.lt(sum.low)) {
+				self.facts[sig] = IntSum(sum.terms, sum.low, sum.low);
+			}
+		}
+	}
+
+	public bool nonzero(IntSum sum) {
+		var (lo, hi) = self.endsOf(sum);
+		if (lo.gt(BigI.zero()) || hi.lt(BigI.zero())) {
+			return true;
+		}
+		for each in self.unequal {
+			var (a1, b1) = self.endsOf(sumPlus(sum, each, BigI.one()));
+			if (a1.isZero() && b1.isZero()) {
+				return true;
+			}
+			var (a2, b2) = self.endsOf(sumPlus(sum, each, BigI.fromInt(-1)));
+			if (a2.isZero() && b2.isZero()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public void drop(Function<bool(string)> changed, Map<string, i64>? grows = null) {
+		Map<string, i64> ways = grows != null ? grows : {};
+		Map<string, (BigI, BigI)> nextIv = {};
+		for (i64 i = 0; i < self.iv.length; i += 1) {
+			string k = self.iv.keyAt(i);
+			if (!changed(k)) {
+				nextIv[k] = self.iv.valueAt(i);
+			}
+		}
+		self.iv = nextIv;
+		Map<string, IntSum> nextFacts = {};
+		for (i64 i = 0; i < self.facts.length; i += 1) {
+			IntSum f = self.facts.valueAt(i);
+			bool keep = true;
+			for (i64 ti = 0; ti < f.terms.length; ti += 1) {
+				string pk = f.terms.keyAt(ti);
+				BigI count = f.terms.valueAt(ti);
+				Vector<string> vars = prodVars(pk);
+				if (vars.length == 1 && ways.has(vars[0])) {
+					i64 w = ways[vars[0]] || 0;
+					bool sameSign = (count.neg && w < 0) || (!count.neg && w > 0);
+					if (sameSign || w == 0) {
+						keep = false;
+						break;
+					}
+				} else {
+					for each in vars {
+						if (ways.has(each) || changed(each)) {
+							keep = false;
+							break;
+						}
+					}
+					if (!keep) {
+						break;
+					}
+				}
+			}
+			if (keep) {
+				nextFacts[self.facts.keyAt(i)] = f;
+			}
+		}
+		self.facts = nextFacts;
+		Vector<IntSum> nextUneq = [];
+		for u in self.unequal {
+			bool keep = true;
+			for (i64 ti = 0; ti < u.terms.length; ti += 1) {
+				for v in prodVars(u.terms.keyAt(ti)) {
+					if (ways.has(v) || changed(v)) {
+						keep = false;
+						break;
+					}
+				}
+				if (!keep) {
+					break;
+				}
+			}
+			if (keep) {
+				nextUneq.push(u);
+			}
+		}
+		self.unequal = nextUneq;
+		Map<string, string> nextConc = {};
+		for (i64 i = 0; i < self.concrete.length; i += 1) {
+			string k = self.concrete.keyAt(i);
+			if (!changed(k)) {
+				nextConc[k] = self.concrete.valueAt(i);
+			}
+		}
+		self.concrete = nextConc;
+	}
+
+	public void assign(string? varKey, IntSum? valueArg, Function<bool(string)> changed) {
+		IntSum? value = valueArg;
+		Vector<IntSum> moved = [];
+		if (varKey != null && value != null && value.terms.length == 1 && value.terms.keyAt(0) == varKey && value.terms.valueAt(0).eq(BigI.one()) && value.low.eq(value.high)) {
+			for (i64 i = 0; i < self.facts.length; i += 1) {
+				IntSum fact = self.facts.valueAt(i);
+				bool ok = true;
+				for (i64 ti = 0; ti < fact.terms.length; ti += 1) {
+					string pk = fact.terms.keyAt(ti);
+					if (pk == varKey) {
+						continue;
+					}
+					for v in prodVars(pk) {
+						if (changed(v)) {
+							ok = false;
+							break;
+						}
+					}
+					if (!ok) {
+						break;
+					}
+				}
+				if (ok) {
+					BigI coeff = fact.terms[varKey] || BigI.zero();
+					BigI shift = bigMul(coeff, value.low).negated();
+					moved.push(sumPlus(fact, sumNumber(shift), BigI.one()));
+				}
+			}
+		}
+		if (value != null) {
+			bool anyChanged = false;
+			for (i64 ti = 0; ti < value.terms.length; ti += 1) {
+				for v in prodVars(value.terms.keyAt(ti)) {
+					if (changed(v)) {
+						anyChanged = true;
+						break;
+					}
+				}
+				if (anyChanged) {
+					break;
+				}
+			}
+			if (anyChanged) {
+				var (lo, hi) = self.endsOf(value);
+				value = sumNumber(lo, hi);
+			}
+		}
+		self.drop(changed);
+		for f in moved {
+			self.facts[f.termsSignature()] = f;
+		}
+		if (varKey != null && value != null) {
+			self.learn(sumPlus(sumOnly(varKey), value, BigI.fromInt(-1)));
+			self.learn(sumPlus(value, sumOnly(varKey), BigI.fromInt(-1)));
+		}
+	}
+}
+
+public IntEnv joinEnvs(Vector<IntEnv> envs) {
+	Vector<IntEnv> live = [];
+	for e in envs {
+		if (!e.impossible) {
+			live.push(e);
+		}
+	}
+	if (live.isEmpty) {
+		return envs.isEmpty ? IntEnv() : envs[0].copy();
+	}
+	IntEnv made = live[0].copy();
+	for (i64 ei = 1; ei < live.length; ei += 1) {
+		IntEnv each = live[ei];
+		Map<string, IntSum> both = {};
+		for (i64 i = 0; i < made.facts.length; i += 1) {
+			string sig = made.facts.keyAt(i);
+			IntSum mf = made.facts.valueAt(i);
+			IntSum? ef = each.facts[sig];
+			if (ef != null) {
+				both[sig] = mf.low.le(ef.low) ? mf : ef;
+			} else if (each.highest(mf).le(BigI.zero())) {
+				both[sig] = mf;
+			}
+		}
+		for (i64 i = 0; i < each.facts.length; i += 1) {
+			string sig = each.facts.keyAt(i);
+			IntSum ef = each.facts.valueAt(i);
+			if (!both.has(sig) && made.highest(ef).le(BigI.zero())) {
+				both[sig] = ef;
+			}
+		}
+		Map<string, (BigI, BigI)> nextIv = {};
+		for (i64 i = 0; i < made.iv.length; i += 1) {
+			string k = made.iv.keyAt(i);
+			var mPair = made.iv.valueAt(i);
+			var ePair = each.iv[k];
+			if (ePair != null) {
+				var (m0, m1) = mPair;
+				var (e0, e1) = ePair;
+				nextIv[k] = (bigMin(m0, e0), bigMax(m1, e1));
+			}
+		}
+		made.iv = nextIv;
+		made.facts = both;
+		Vector<IntSum> nextUneq = [];
+		for u in made.unequal {
+			bool inOther = false;
+			for ou in each.unequal {
+				if (u.equals(ou)) {
+					inOther = true;
+					break;
+				}
+			}
+			if (inOther) {
+				nextUneq.push(u);
+			}
+		}
+		made.unequal = nextUneq;
+		Map<string, string> nextConc = {};
+		for (i64 i = 0; i < made.concrete.length; i += 1) {
+			string k = made.concrete.keyAt(i);
+			string mv = made.concrete.valueAt(i);
+			if (each.concrete[k] == mv) {
+				nextConc[k] = mv;
+			}
+		}
+		made.concrete = nextConc;
+	}
+	return made;
+}

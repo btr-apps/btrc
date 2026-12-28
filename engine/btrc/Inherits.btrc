@@ -1,0 +1,414 @@
+//! Inheritance, vtable synthesis, and whole-declaration rule dispatch (`rules.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Captures;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Elements;
+import Btrcc.FlowHelpers;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.LoopEnds;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.Rules;
+import Btrcc.Slots;
+import Btrcc.SymbolTable;
+import Btrcc.TargetMatch;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+public void checkInherits(Checker checker, Core core) {
+	Language lang = checker.language;
+	TypeTable types = checker.types;
+	Vector<CoreVal> vals = core.values || [];
+	Word name = core.word;
+	for (i64 pi = 0; pi < core.feature.parameters.length && pi < vals.length; pi += 1) {
+		if (core.feature.parameters[pi].takes == "TypeName") {
+			Word? nw = asWord(vals[pi]);
+			if (nw != null) {
+				name = nw;
+				break;
+			}
+		}
+	}
+	string ownerName = checker.owner || "";
+	Vector<ResolvedType> chain = types.chain(ownerName);
+	if (chain.isEmpty) {
+		return;
+	}
+	ResolvedType type = chain[0];
+	Vector<string> parents = [];
+	if (type.extendsType != null) {
+		parents.push(type.extendsType || "");
+	}
+	for imp in type.implementsTypes {
+		parents.push(imp);
+	}
+	for each in parents {
+		Vector<ResolvedType> pc = types.chain(each);
+		if (!pc.isEmpty && pc[0].name == type.name) {
+			throw CheckError(name, "E0129", f"'{type.word}' can't inherit from itself");
+		}
+		for inh in types.inherited(each) {
+			if (inh.name == type.name) {
+				throw CheckError(name, "E0129", f"'{type.word}' can't inherit from itself");
+			}
+		}
+	}
+	checkValueCycle(types, type, name);
+	Map<i64, string> seenVals = {};
+	Set<string> memKinds = Set<string>();
+	for p in core.feature.parameters {
+		if (p.takes == "code") {
+			memKinds.add(p.kind);
+		}
+	}
+	string? staticCat = staticInitCat(lang);
+	for node in everyNodesVal(CoreVal.Node(core)) {
+		Vector<CoreVal> nvals = node.values || [];
+		if (memKinds.has(node.feature.kind) && node.feature.declares.contains("Variable")) {
+			CoreVal? declVal = markedVal(node, "declares");
+			Word? declW = declVal != null ? asWord(declVal) : null;
+			if (declW != null) {
+				checkStaticAllowed(type, node.word, declW.text);
+			}
+			Parameter? vp = null;
+			for p in node.feature.parameters {
+				if (p.has("declares") && p.takes == "Variable") {
+					vp = p;
+					break;
+				}
+			}
+			if (node.feature.effects.isEmpty) {
+				CoreVal wc = withoutCalls(checker, CoreVal.List(nvals));
+				node.values = asList(wc) || nvals;
+				nvals = node.values || [];
+			}
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < nvals.length; pi += 1) {
+				Parameter p = node.feature.parameters[pi];
+				Core? vc = asCore(nvals[pi]);
+				if (p.takes == "value" && vc != null && node.feature.effects.isEmpty) {
+					ResolvedType? vt = vc.typeName != null ? types.get(vc.typeName) : null;
+					Target? tgt = checker.target;
+					bool hasStatics = tgt != null && targetEmit(tgt, node, types).named.has("statics");
+					bool strict = staticCat != null && ((vp != null && !vp.has("immutable")) || hasStatics || (vt != null && vt.categories.has(staticCat)) || formTarget(tgt, vt));
+					string? req = strict ? staticCat : node.feature.generics[p.kind];
+					checkConstantExpr(vc, "E0118", "", types, true, req, strict ? tgt : null);
+				}
+			}
+		}
+		if (node.feature.annotation("variant") != null) {
+			TypeShape? tsh = type.shape;
+			if (tsh != null && tsh.underlying != null) {
+				CoreVal? vwVal = markedVal(node, "declares");
+				CoreVal? vnVal = markedVal(node, "variant", "Number");
+				Word? vw = vwVal != null ? asWord(vwVal) : null;
+				Word? vn = vnVal != null ? asWord(vnVal) : null;
+				if (vw != null && vn != null) {
+					i64 vnum = i64(parseNumberLiteral(vn.text).mag);
+					if (vn.text.startsWith("-")) {
+						vnum = -vnum;
+					}
+					string? prev = seenVals[vnum];
+					if (prev != null) {
+						throw CheckError(vw, "E0111", f"'{vw.text}' has the same value ({vnum}) as '{prev}'");
+					}
+					seenVals[vnum] = vw.text;
+				}
+			} else if (node.feature.declares.contains("Function")) {
+				CoreVal? fnVal = markedVal(node, "declares");
+				FnSig? vfn = fnVal != null ? asFn(fnVal) : null;
+				if (vfn != null) {
+					i64 dot = vfn.name.lastIndexOf(".");
+					string fnShort = dot >= 0 ? vfn.name.sliceFrom(dot + 1) : vfn.name;
+					Word fnWord = Word(fnShort, node.word.token, node.word.expansion);
+					defaultParameters(checker, node, null, vfn, fnWord);
+				}
+			}
+		}
+		if (chain.length > 1) {
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < nvals.length; pi += 1) {
+				Parameter p = node.feature.parameters[pi];
+				Word? w = asWord(nvals[pi]);
+				if (p.takes == "Field" && p.has("declares") && w != null && w.text.indexOf(".") < 0) {
+					for (i64 ei = 1; ei < chain.length; ei += 1) {
+						ResolvedType each = chain[ei];
+						if (each.fields.has(w.text) || each.functions.has(w.text) || each.privateNames.has(w.text)) {
+							throw CheckError(w, "E0127", f"'{w.text}' is already a member of '{each.word}'");
+						}
+					}
+				}
+			}
+		}
+	}
+	Feature? entryFeat = lang.tables[TYPE_KIND];
+	Feature? slotFeat = lang.tables["Function"];
+	Vector<Core> entries = [];
+	Vector<Core> slots = [];
+	i64 first = 0;
+	bool emitVt = type.heap || !type.implementsTypes.isEmpty;
+	TypeShape? tsh = type.shape;
+	bool typeIsAbs = tsh != null && tsh.isAbstract;
+	bool typeHasClosing = tsh != null && !tsh.closing.isEmpty;
+	for vtPair in types.virtualTable(type.name) {
+		var (declaring, functions) = vtPair;
+		if (entryFeat != null && emitVt) {
+			Core ec = checker.newCore(entryFeat, [
+				CoreVal.WordVal(Word(declaring.name, name.token, name.expansion)),
+				CoreVal.WordVal(Word(f"{first}", name.token, name.expansion)),
+			], name);
+			string? p0of = entryFeat.parameters[0].of;
+			if (p0of != null) {
+				ec.types[p0of] = declaring.name;
+			}
+			entries.push(ec);
+		}
+		bool inChain = false;
+		for ch in chain {
+			if (ch.name == declaring.name) {
+				inChain = true;
+				break;
+			}
+		}
+		for fnPair in functions {
+			var (wordStr, function) = fnPair;
+			i64? opArity = lang.operators.has(wordStr) ? function.parameters.length : null;
+			var usedOpt = types.usedMethod(type.name, wordStr, opArity, function.accessor);
+			ResolvedType usedDecl = declaring;
+			FnSig usedFn = function;
+			if (usedOpt != null) {
+				var (ud, uf) = usedOpt;
+				if (!type.heap && uf.isMutating) {
+					throw CheckError(name, "E0131", f"'{wordStr}' of '{ud.word}' mutates its receiver and can't implement '{declaring.word}'");
+				}
+				if (uf.constraints.isEmpty && (!type.heap || uf.isVirtual || uf.overrides || uf.isInline)) {
+					usedDecl = ud;
+					usedFn = uf;
+				}
+			}
+			if (!typeIsAbs && usedFn.isAbstract && usedDecl.name != type.name) {
+				throw CheckError(name, "E0130", f"'{type.word}' needs code for '{wordStr}' of '{declaring.word}'");
+			}
+			if (usedFn.closes && typeHasClosing && usedDecl.name != type.name) {
+				throw CheckError(name, "E0141", f"'{type.word}' needs its own '{wordStr}', since it has a field to close");
+			}
+			if (!inChain && (usedFn.access != function.access || !sigsEqual(usedDecl.signature(usedFn), declaring.signature(function)))) {
+				throw CheckError(name, "E0131", f"'{wordStr}' of '{usedDecl.word}' must match '{wordStr}' of '{declaring.word}': the same parameters, the same result and the same access");
+			}
+			if (!inChain) {
+				keepsOverride(checker, Word(wordStr, name.token, name.expansion), usedDecl, usedFn, declaring, function);
+			}
+			if (slotFeat != null && emitVt) {
+				Core sc = checker.newCore(slotFeat, [CoreVal.FnVal(usedFn)], name);
+				for (i64 ai = 0; ai < usedDecl.arguments.length; ai += 1) {
+					sc.types[usedDecl.arguments.keyAt(ai)] = usedDecl.arguments.valueAt(ai);
+				}
+				sc.generics = {};
+				for (i64 gi = 0; gi < usedFn.generics.length; gi += 1) {
+					sc.generics[usedFn.generics.keyAt(gi)] = usedFn.generics.valueAt(gi);
+				}
+				Vector<string> useTypes = [];
+				for (i64 gi = 0; gi < function.generics.length; gi += 1) {
+					string? a = declaring.arguments[function.generics.keyAt(gi)];
+					if (a != null) {
+						useTypes.push(a);
+					}
+				}
+				sc.useKey = DeclUseKey(function.module, function.name, function.n, useTypes);
+				slots.push(sc);
+			}
+		}
+		first += functions.length;
+	}
+	if (slotFeat != null) {
+		for (i64 pi = 0; pi < core.feature.parameters.length && pi < vals.length; pi += 1) {
+			if (core.feature.parameters[pi].kind == slotFeat.kind) {
+				Vector<CoreVal>? lst = asList(vals[pi]);
+				if (lst != null) {
+					for (i64 ei = chain.length; ei < entries.length; ei += 1) {
+						lst.push(CoreVal.Node(entries[ei]));
+					}
+					for (i64 ei = 0; ei < chain.length && ei < entries.length; ei += 1) {
+						lst.push(CoreVal.Node(entries[ei]));
+					}
+					for s in slots {
+						lst.push(CoreVal.Node(s));
+					}
+				}
+			}
+		}
+	}
+}
+
+public void checkRules(Checker checker, Core declaration) {
+	if (checker.owner != null) {
+		Core? tn = withinNode(declaration, (Parameter p) => p.takes == "TypeName");
+		if (tn != null) {
+			checkInherits(checker, tn);
+		}
+	} else if (checker.declaredWord != null) {
+		overloadSignature(checker);
+		defaultParameters(checker, declaration);
+		if (checker.table.owner != null) {
+			checkReplaces(checker, declaration);
+		}
+	}
+	if (checker.hasLambdas) {
+		analyzeCaptures(checker, declaration);
+	}
+	elementsChange(checker, declaration);
+	readInPlace(checker, declaration);
+	bool hasPlaceType = checker.hasPlaces;
+	if (!hasPlaceType) {
+		for each in checker.table.own.concreteTypes {
+			ResolvedType? rt = checker.types.get(each);
+			if (rt != null && rt.categories.has(PLACE_CAT)) {
+				hasPlaceType = true;
+				break;
+			}
+		}
+	}
+	if (hasPlaceType) {
+		checkCopiedCells(checker, declaration);
+	}
+	if (checker.hasExhaustive) {
+		checkExhaustive(checker, CoreVal.Node(declaration));
+	}
+	if (checker.hasHandles) {
+		checkHandles(checker, CoreVal.Node(declaration));
+	}
+	for n in everyNodesVal(CoreVal.Node(declaration)) {
+		Feature? mc = checker.language.methodCall;
+		if (mc != null && n.feature.name == mc.name) {
+			FnSig? fn = calledFn(n);
+			if (fn != null && isDerivedOperatorFn(fn) && !(checker.table.own.derived && checker.table.own.accessor.isEmpty)) {
+				for pname in fn.parameters {
+					var (_, rtype) = n.resolve(checker.language, pname);
+					if (rtype != null) {
+						checkTypeSize(checker.language, checker.types, checker.table.own, n.word, rtype, false);
+					}
+				}
+			}
+		}
+		Feature? st = checker.language.setters[n.feature.name];
+		if (st != null) {
+			bool hasFn = false;
+			for p in st.parameters {
+				if (p.takes == "Function") {
+					hasFn = true;
+					break;
+				}
+			}
+			if (!hasFn) {
+				throw CheckError(n.word, "E0108", f"'{n.feature.label}' is write-only and can't be read");
+			}
+		}
+	}
+	Core? fnNode = withinNode(declaration, (Parameter p) => p.has("body"));
+	if (fnNode == null) {
+		Core? declared = withinNode(declaration, (Parameter p) => p.has("declares") && p.takes == "Variable");
+		if (declared != null && declared.feature.kind == checker.language.top) {
+			Vector<CoreVal> dvals = declared.values || [];
+			CoreVal wc = withoutCalls(checker, CoreVal.List(dvals));
+			declared.values = asList(wc) || dvals;
+			for v in declared.values || [] {
+				Core? vc = asCore(v);
+				if (vc != null) {
+					checkConstantExpr(vc, "E0118", "", checker.types, true);
+					string? data = staticInitCat(checker.language);
+					CoreVal? declM = markedVal(declared, "declares");
+					Local? dloc = declM != null ? asLocal(declM) : null;
+					ResolvedType? dt = dloc != null ? checker.types.get(dloc.typeName) : null;
+					Target? tgt = checker.target;
+					Template? emTpl = tgt != null ? targetEmit(tgt, declared, checker.types).template : null;
+					bool isData = (dt != null && data != null && dt.categories.has(data)) || formTarget(tgt, dt) || (emTpl != null && !emTpl.slots.isEmpty);
+					if (isData) {
+						checkConstantExpr(vc, "E0118", "this constant is stored in the program, so its value is written out: numbers and other constants, or structs and arrays of them", checker.types, true, data, tgt);
+					}
+				}
+			}
+		}
+		return;
+	}
+	for loPair in checker.language.leftOut {
+		var (cat, effs) = loPair;
+		bool allEff = true;
+		for (i64 ei = 0; ei < effs.length; ei += 1) {
+			if (!fnNode.feature.effects.contains(effs.get(ei))) {
+				allEff = false;
+				break;
+			}
+		}
+		if (allEff) {
+			i64 cnt = 0;
+			for each in givenLocals(fnNode) {
+				ResolvedType? rt = checker.types.get(each.typeName);
+				if (rt != null && rt.categories.has(cat)) {
+					cnt += 1;
+				}
+			}
+			if (cnt > 1 && checker.declaredWord != null) {
+				Word dw = checker.declaredWord || fnNode.word;
+				throw CheckError(dw, "E0103", f"'{dw.text}' has more than one parameter that a call leaves out");
+			}
+		}
+	}
+	CoreVal? bodyVal = markedVal(fnNode, "body");
+	string? resT = checker.resultType;
+	if (resT != null && bodyVal != null && !endsCode(bodyVal)) {
+		Word dw = checker.declaredWord || fnNode.word;
+		string sp = checker.language.spell(resT);
+		throw CheckError(dw, "E0109", f"'{dw.text}' returns {sp}, but it can reach its end without returning");
+	}
+	if (fnNode.feature.annotation("constructor") == null) {
+		return;
+	}
+	CoreVal? selfVal = markedVal(fnNode, "self");
+	Local? obj = selfVal != null ? asLocal(selfVal) : null;
+	if (obj == null || bodyVal == null) {
+		return;
+	}
+	Vector<CoreVal> before = [];
+	Vector<CoreVal> fvals = fnNode.values || [];
+	for (i64 pi = 0; pi < fnNode.feature.parameters.length && pi < fvals.length; pi += 1) {
+		Parameter p = fnNode.feature.parameters[pi];
+		if (p.takes == "code" && !p.has("body")) {
+			for item in asList(fvals[pi]) || [fvals[pi]] {
+				before.push(item);
+			}
+		}
+	}
+	Vector<CoreVal> preVals = [];
+	for pre in checker.preconditions {
+		preVals.push(CoreVal.Node(pre));
+	}
+	Vector<(Vector<CoreVal>, string)> ctorChecks = [
+		(preVals, "in a constructor's precondition"),
+		(before, "before the constructor of the type that its type extends has run"),
+	];
+	for cc in ctorChecks {
+		var (codeList, why) = cc;
+		for node in everyNodesVal(CoreVal.List(codeList)) {
+			Vector<CoreVal> nvals = node.values || [];
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < nvals.length; pi += 1) {
+				Local? lv = asLocal(nvals[pi]);
+				if (lv != null && lv.uid == obj.uid && !node.feature.parameters[pi].has("self")) {
+					throw CheckError(node.word, "E0116", f"'{obj.text}' can't be used {why}");
+				}
+			}
+		}
+	}
+	Map<string, Core> lacking = {};
+	Vector<Core> whole = [];
+	Vector<string> unset = unsetAfter(checker.types, asList(bodyVal) || [bodyVal], obj, lacking, whole);
+	if (!unset.isEmpty) {
+		Core? lc = lacking[unset[0]];
+		Word errW = lc != null ? lc.word : (checker.declaredWord || fnNode.word);
+		string fl = fieldLabel(unset[0], lacking);
+		throw CheckError(errW, "E0116", f"the constructor must set {fl}");
+	}
+}

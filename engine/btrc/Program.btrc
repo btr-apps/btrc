@@ -1,0 +1,984 @@
+//! Full end-to-end compilation driver: package discovery, memoized queries, checking, transitive generic
+//! instance discovery, whole-program effect/keeps/forward/line resolution, C emission, and toolchain build.
+//! Mirrors `stages.py`, `jobs.py`, `program.py`, and `cli.py`.
+
+import Library.System.File;
+import Btrcc.Bounds;
+import Btrcc.BtrdModel;
+import Btrcc.Captures;
+import Btrcc.Checker;
+import Btrcc.CheckerState;
+import Btrcc.CodeGenerator;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Effects;
+import Btrcc.FieldsMark;
+import Btrcc.Signatures;
+import Btrcc.Grammar;
+import Btrcc.Inference;
+import Btrcc.Inherits;
+import Btrcc.InterfaceModel;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Lowering;
+import Btrcc.LoweringPrep;
+import Btrcc.Manifest;
+import Btrcc.Meta;
+import Btrcc.ModuleParser;
+import Btrcc.Ownership;
+import Btrcc.Reader;
+import Btrcc.SymbolTable;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+import Btrcc.WriterBase;
+
+public class CheckResult {
+	public DeclEmitOut emitOut = DeclEmitOut();
+	public DeclEffectSummary? effectSum = null;
+	public Vector<(i64, string, string)> diagnostics = []; // (token, code, msg)
+	public bool isEmpty = false;
+
+	public CheckResult() {}
+}
+
+public class CompileOutput {
+	public Vector<string> diagnostics = [];
+	public Vector<string> emittedFiles = [];
+	public string? executable = null;
+
+	public CompileOutput() {}
+}
+
+public class Compiler {
+	public const Language language;
+	public const Target target;
+	public const ModuleTable table;
+	public const string profile;
+	public const bool emitLines;
+	public const string profileTpl;
+
+	// Memoization caches
+	public Map<string, ParsedFile> parsedCache = {};
+	public Map<string, ModuleScope> scopeCache = {};
+	public Map<string, Set<string>> harmlessCache = {};
+	public Map<string, ModuleSigs> sigsCache = {};
+	public Map<string, Map<string, VisibleTypeEntry>> typesCache = {};
+	public Map<string, Map<string, (string, string, bool)>> varsCache = {}; // word -> (mod, type, settable)
+	public Map<string, (bool, i64?, string?)> constValCache = {}; // "path\u{1}word" -> (done, int?, text?)
+	public Map<string, string> aliasCache = {};
+	public Map<string, CheckResult> checkCache = {};
+	public Set<string>? replacedPropsCache = null;
+	public Vector<string> reachablePaths = [];
+
+	public Compiler(string specDir, string rootPackageDir, string targetName = "", string profile = "") {
+		Language lang = loadLanguage(specDir);
+		prepareLanguage(lang);
+		Target tgt = loadTarget(lang, targetName);
+		ModuleTable tbl = loadModuleTable(lang, specDir, rootPackageDir, tgt.name);
+		self.language = lang;
+		self.target = tgt;
+		self.table = tbl;
+		self.profile = profile;
+		string prof = profile == "patch" ? "live" : profile;
+		self.emitLines = tgt.lineProfiles.has(prof.isEmpty ? "default" : prof);
+		self.profileTpl = tgt.profileTemplates.has(prof) ? f"profile_{prof}" : "";
+	}
+
+	public ParsedFile parsePath(string path) {
+		ParsedFile? cached = self.parsedCache[path];
+		if (cached != null) {
+			return cached;
+		}
+		string src = File.readText(path);
+		ParsedFile pf = parseModuleFile(self.language, path, src);
+		self.parsedCache[path] = pf;
+		return pf;
+	}
+
+	public ModuleScope scopeOf(string path) {
+		ModuleScope? cached = self.scopeCache[path];
+		if (cached != null) {
+			return cached;
+		}
+		ParsedFile pf = self.parsePath(path);
+		ModuleScope sc = self.table.scopeFor(path, pf.imports);
+		self.scopeCache[path] = sc;
+		return sc;
+	}
+
+	public Vector<string> discoverReachable() {
+		if (!self.reachablePaths.isEmpty) {
+			return self.reachablePaths;
+		}
+		Vector<string> own = [];
+		for (i64 i = 0; i < self.table.owner.length; i += 1) {
+			if (self.table.owner.valueAt(i) == self.table.rootPackage) {
+				own.push(self.table.owner.keyAt(i));
+			}
+		}
+		Vector<string> found = [];
+		Set<string> seen = Set<string>();
+		Vector<string> wanted = own;
+		while (!wanted.isEmpty) {
+			for p in wanted {
+				if (!seen.has(p)) {
+					seen.add(p);
+					found.push(p);
+				}
+			}
+			Vector<string> next = [];
+			for p in wanted {
+				ModuleScope sc = self.scopeOf(p);
+				for vis in sc.visible {
+					if (!seen.has(vis) && !next.contains(vis)) {
+						next.push(vis);
+					}
+				}
+				ParsedFile pf = self.parsePath(p);
+				for d in pf.declarations {
+					Set<string>? prel = d.mentions["Prelude"];
+					if (prel != null) {
+						for (i64 pi = 0; pi < prel.length; pi += 1) {
+							string? pp = self.table.languagePrelude[prel.get(pi)];
+							if (pp != null && !seen.has(pp) && !next.contains(pp)) {
+								next.push(pp);
+							}
+						}
+					}
+				}
+			}
+			wanted = next;
+		}
+		self.reachablePaths = found;
+		return found;
+	}
+
+	public Set<string> replacedProperties() {
+		Set<string>? cached = self.replacedPropsCache;
+		if (cached != null) {
+			return cached;
+		}
+		Set<string> rep = Set<string>();
+		for p in self.discoverReachable() {
+			ParsedFile pf = self.parsePath(p);
+			for d in pf.declarations {
+				if (d.declares.overrides && !d.declares.accessor.isEmpty && d.declares.name != null) {
+					rep.add(d.declares.name || "");
+				}
+			}
+		}
+		self.replacedPropsCache = rep;
+		return rep;
+	}
+
+	public Set<string> harmlessOf(string path) {
+		Set<string>? cached = self.harmlessCache[path];
+		if (cached != null) {
+			return cached;
+		}
+		ParsedFile pf = self.parsePath(path);
+		Set<string> h = computeHarmless(self.language, pf, self.table.isNative(path));
+		self.harmlessCache[path] = h;
+		return h;
+	}
+
+	public Map<string, (string, Vector<string>?)> annotationsOf(string path) {
+		ParsedFile pf = self.parsePath(path);
+		Map<string, (string, Vector<string>?)> out = {};
+		for pd in pf.declarations {
+			if (pd.declares.kind == "Annotation" && pd.n == 0) {
+				string nm = pd.label.startsWith("@") ? pd.label.sliceFrom(1) : pd.label;
+				Vector<string>? rule = !pd.declares.effects.isEmpty ? pd.declares.effects : null;
+				out[nm] = (pd.access, rule);
+			}
+		}
+		return out;
+	}
+
+	public (string, Vector<string>?)? annotationOf(string path, string word, bool listed = false) {
+		ModuleScope sc = self.scopeOf(path);
+		Vector<string> files = [path];
+		for vis in sc.visible {
+			files.push(vis);
+		}
+		for other in files {
+			Map<string, (string, Vector<string>?)> anns = self.annotationsOf(other);
+			var found = anns[word];
+			if (found != null) {
+				var (acc, rule) = found;
+				if (isUsableDecl(self.table, path, other, acc)) {
+					string mod = self.table.modules[other] || "";
+					string fullNm = f"{mod}.{word}";
+					if (rule == null) {
+						return (fullNm, null);
+					}
+					Set<string> expanded = Set<string>();
+					for each in rule {
+						if (each.startsWith(":")) {
+							if (!listed) {
+								var inside = self.annotationOf(other, each.sliceFrom(1), true);
+								if (inside != null) {
+									var (inNm, _) = inside;
+									expanded.add(inNm);
+								}
+							}
+						} else {
+							expanded.add(each);
+						}
+					}
+					Vector<string> sorted = expanded.toVector();
+					sorted.sort();
+					return (fullNm, sorted);
+				}
+			}
+		}
+		return null;
+	}
+
+	public Map<string, (string, Vector<string>?)> meantAnnotations(string path, Vector<ParsedDecl> decls) {
+		Set<string> names = Set<string>();
+		for d in decls {
+			Set<string>? am = d.mentions["Annotation"];
+			if (am != null) {
+				for (i64 i = 0; i < am.length; i += 1) {
+					names.add(am.get(i));
+				}
+			}
+		}
+		Map<string, (string, Vector<string>?)> known = {};
+		for (i64 i = 0; i < names.length; i += 1) {
+			string nm = names.get(i);
+			var found = self.annotationOf(path, nm);
+			if (found != null) {
+				known[f":{nm}"] = found;
+			}
+		}
+		return known;
+	}
+
+	public ModuleSigs signaturesOf(string path) {
+		ModuleSigs? cached = self.sigsCache[path];
+		if (cached != null) {
+			return cached;
+		}
+		ParsedFile pf = self.parsePath(path);
+		Map<string, (string, Vector<string>?)> knownAnns = self.meantAnnotations(path, pf.declarations);
+		for pd in pf.declarations {
+			settleDeclInterface(pd.declares, knownAnns);
+		}
+		Set<string> repProps = self.replacedProperties();
+		Set<string> again = repeatedDeclKeys(self.language, pf.declarations);
+		ModuleSigs sigs = ModuleSigs();
+		for pd in pf.declarations {
+			DeclInterface iface = pd.declares;
+			string? name = iface.name;
+			if (name == null || iface.kind == "Annotation" || again.has(f"{pd.label}\u{1}{pd.n}")) {
+				continue;
+			}
+			string nm = name;
+			var (ownerHead, _) = splitType(pd.owner || "");
+			if (iface.kind == TYPE_KIND) {
+				sigs.aliases[nm] = RawAliasSig(pd.access, iface.result || "");
+				continue;
+			}
+			if (iface.kind == "Variable") {
+				sigs.variables[nm] = RawVarSig(pd.access, iface.result || "", iface.whole);
+				continue;
+			}
+			for (i64 wi = 0; wi < iface.wholes.length; wi += 1) {
+				string fld = iface.wholes.keyAt(wi);
+				var (ft, facc, fwhole) = iface.wholes.valueAt(wi);
+				string effAcc = facc == pd.access ? facc : "";
+				sigs.variables[f"{nm}.{fld}"] = RawVarSig(effAcc, ft, fwhole);
+			}
+			if (iface.kind == "TypeName") {
+				RawTypeSig rts = RawTypeSig(nm, pd.access, iface.extendsType, iface.implementsTypes.clone(), iface.isAbstract, iface.fields.clone(), iface.staticFields.clone(), iface.categories.clone(), iface.referenceCounted, iface.feature, iface.generics.clone());
+				rts.underlying = iface.underlying;
+				if (!iface.variants.isEmpty) {
+					rts.variants = iface.variants;
+				}
+				rts.spare = iface.spare;
+				rts.traced = iface.traced.clone();
+				rts.closing = iface.closing.clone();
+				rts.align = iface.align;
+				rts.layoutName = iface.layoutName;
+				rts.consts = iface.consts;
+				for vf in iface.variantFunctions {
+					FnSig vfs = FnSig();
+					vfs.name = f"{nm}.{vf.name}";
+					vfs.n = 0;
+					vfs.access = pd.access;
+					vfs.parameters = vf.parameters.clone();
+					vfs.result = nm;
+					vfs.isObject = false;
+					for gp in iface.generics {
+						var (gn, gc) = gp;
+						vfs.generics[gn] = gc;
+					}
+					vfs.declaredIn = nm;
+					vfs.tag = vf.tag;
+					vfs.labels = vf.labels.clone();
+					vfs.defaults = vf.defaults.clone();
+					rts.functions[vf.name] = [vfs];
+				}
+				sigs.types[nm] = rts;
+				continue;
+			}
+			RawTypeSig? ownerRt = !ownerHead.isEmpty ? sigs.types[ownerHead] : null;
+			FnSig fn = declToFnSig(pd, iface, ownerRt);
+			if (fn.stored && repProps.has(nm)) {
+				fn.isInline = false;
+				fn.isVirtual = fn.stored;
+			}
+			if (ownerHead.isEmpty || iface.isConstructor) {
+				if (!ownerHead.isEmpty && pd.access == "public" && ownerRt != null) {
+					fn.access = ownerRt.access;
+				}
+				Vector<FnSig>? bucket = sigs.functions[nm];
+				if (bucket == null) {
+					sigs.functions[nm] = [fn];
+				} else {
+					bucket.push(fn);
+				}
+			} else if (ownerRt != null) {
+				Vector<FnSig>? bucket = ownerRt.functions[nm];
+				if (bucket == null) {
+					ownerRt.functions[nm] = [fn];
+				} else {
+					bucket.push(fn);
+				}
+			}
+		}
+		// Compute `others`, `safe`, `mine` for `fields.mark`
+		ModuleScope sc = self.scopeOf(path);
+		Set<string> others = Set<string>();
+		Set<string> safe = Set<string>();
+		Set<string> mine = self.harmlessOf(path);
+		for (i64 i = 0; i < mine.length; i += 1) {
+			safe.add(mine.get(i));
+		}
+		for other in sc.visible {
+			ParsedFile opf = self.parsePath(other);
+			for d in opf.declarations {
+				i64 dot = d.label.lastIndexOf(".");
+				others.add(dot >= 0 ? d.label.sliceFrom(dot + 1) : d.label);
+			}
+			Set<string> oh = self.harmlessOf(other);
+			for (i64 i = 0; i < oh.length; i += 1) {
+				safe.add(oh.get(i));
+			}
+		}
+		markFixedAndAlone(self.language, pf.declarations, sigs, others, safe, mine);
+		self.sigsCache[path] = sigs;
+		return sigs;
+	}
+
+	public (i64?, string?) constValueOf(string path, string word, Set<string>? seenArg = null) {
+		string ck = f"{path}\u{1}{word}";
+		var cached = self.constValCache[ck];
+		if (cached != null) {
+			var (_, ci, ct) = cached;
+			return (ci, ct);
+		}
+		Set<string> seen = seenArg != null ? cloneSet(seenArg) : Set<string>();
+		if (seen.has(ck)) {
+			return (null, null);
+		}
+		seen.add(ck);
+		ModuleSigs sigs = self.signaturesOf(path);
+		RawVarSig? own = sigs.variables[word];
+		if (own == null || own.whole == null || (own.whole || "").isEmpty) {
+			self.constValCache[ck] = (true, null, null);
+			return (null, null);
+		}
+		string text = own.whole || "";
+		if (text.startsWith("\"")) {
+			self.constValCache[ck] = (true, null, text);
+			return (null, text);
+		}
+		Vector<string> names = lengthNamesIn(text);
+		Vector<string> files = [path];
+		if (!names.isEmpty) {
+			ModuleScope sc = self.scopeOf(path);
+			for (i64 i = sc.visible.length - 1; i >= 0; i -= 1) {
+				files.push(sc.visible[i]);
+			}
+		}
+		Map<string, i64> intVals = {};
+		Vector<string> usedTypes = [own.typeText];
+		for nm in names {
+			string? foundFile = null;
+			string foundType = "";
+			for f in files {
+				RawVarSig? rv = self.signaturesOf(f).variables[nm];
+				if (rv != null && isUsableDecl(self.table, path, f, rv.access)) {
+					foundFile = f;
+					foundType = rv.typeText;
+					break;
+				}
+			}
+			if (foundFile == null) {
+				self.constValCache[ck] = (true, null, null);
+				return (null, null);
+			}
+			var (ci, ct) = self.constValueOf(foundFile, nm, seen);
+			if (ct != null) {
+				string? resText = text == nm ? ct : null;
+				self.constValCache[ck] = (true, null, resText);
+				return (null, resText);
+			}
+			if (ci == null) {
+				self.constValCache[ck] = (true, null, null);
+				return (null, null);
+			}
+			intVals[nm] = ci;
+			usedTypes.push(foundType);
+		}
+		i64? res = evalWholeNumber(self.language.types, text, intVals, usedTypes);
+		self.constValCache[ck] = (true, res, null);
+		return (res, null);
+	}
+
+	Map<string, VisibleTypeEntry> nameableOf(string path) {
+		ModuleScope sc = self.scopeOf(path);
+		Vector<string> files = sc.visible.clone();
+		files.push(path);
+		Map<string, VisibleTypeEntry> found = {};
+		for other in files {
+			ModuleSigs sigs = self.signaturesOf(other);
+			string mod = self.table.modules[other] || "";
+			for (i64 vi = 0; vi < sigs.variables.length; vi += 1) {
+				string w = sigs.variables.keyAt(vi);
+				RawVarSig rv = sigs.variables.valueAt(vi);
+				if (rv.whole != null && isUsableDecl(self.table, path, other, rv.access)) {
+					var (ci, _) = self.constValueOf(other, w);
+					if (ci != null) {
+						found[w] = VisibleTypeEntry(other, mod, ci, null);
+					}
+				}
+			}
+			for (i64 ai = 0; ai < sigs.aliases.length; ai += 1) {
+				string w = sigs.aliases.keyAt(ai);
+				RawAliasSig ra = sigs.aliases.valueAt(ai);
+				if (isUsableDecl(self.table, path, other, ra.access)) {
+					found[w] = VisibleTypeEntry(other, mod, null, ra.aliasText);
+				}
+			}
+			for (i64 ti = 0; ti < sigs.types.length; ti += 1) {
+				string w = sigs.types.keyAt(ti);
+				RawTypeSig rt = sigs.types.valueAt(ti);
+				if (isUsableDecl(self.table, path, other, rt.access)) {
+					found[w] = VisibleTypeEntry(other, mod, null, null);
+				}
+			}
+		}
+		return found;
+	}
+
+	string resolveAlias(string path, string word, Set<string>? seenArg = null) {
+		string ak = f"{path}\u{1}{word}";
+		string? cached = self.aliasCache[ak];
+		if (cached != null) {
+			return cached;
+		}
+		Set<string> seen = seenArg != null ? cloneSet(seenArg) : Set<string>();
+		if (seen.has(ak)) {
+			return word;
+		}
+		seen.add(ak);
+		RawAliasSig? ra = self.signaturesOf(path).aliases[word];
+		if (ra == null) {
+			return word;
+		}
+		Map<string, VisibleTypeEntry> found = self.nameableOf(path);
+		for (i64 i = 0; i < found.length; i += 1) {
+			string w = found.keyAt(i);
+			VisibleTypeEntry ve = found.valueAt(i);
+			if (ve.aliasTarget != null && ra.aliasText.indexOf(w) >= 0) {
+				ve.aliasTarget = self.resolveAlias(ve.path, w, seen);
+			}
+		}
+		string res = fullTypeName(found, ra.aliasText);
+		self.aliasCache[ak] = res;
+		return res;
+	}
+
+	public Map<string, VisibleTypeEntry> visibleTypesOf(string path) {
+		Map<string, VisibleTypeEntry>? cached = self.typesCache[path];
+		if (cached != null) {
+			return cached;
+		}
+		Map<string, VisibleTypeEntry> found = self.nameableOf(path);
+		for (i64 i = 0; i < found.length; i += 1) {
+			string w = found.keyAt(i);
+			VisibleTypeEntry ve = found.valueAt(i);
+			if (ve.aliasTarget != null) {
+				ve.aliasTarget = self.resolveAlias(ve.path, w);
+			}
+		}
+		self.typesCache[path] = found;
+		return found;
+	}
+
+	public Map<string, (string, string, bool)> visibleVarsOf(string path) {
+		Map<string, (string, string, bool)>? cached = self.varsCache[path];
+		if (cached != null) {
+			return cached;
+		}
+		ModuleScope sc = self.scopeOf(path);
+		Vector<string> files = sc.visible.clone();
+		files.push(path);
+		Map<string, (string, string, bool)> found = {};
+		for other in files {
+			ModuleSigs sigs = self.signaturesOf(other);
+			Map<string, VisibleTypeEntry> vis = self.visibleTypesOf(other);
+			string mod = self.table.modules[other] || "";
+			for (i64 i = 0; i < sigs.variables.length; i += 1) {
+				string w = sigs.variables.keyAt(i);
+				RawVarSig rv = sigs.variables.valueAt(i);
+				if (isUsableDecl(self.table, path, other, rv.access)) {
+					found[w] = (mod, fullTypeName(vis, rv.typeText), rv.whole == null);
+				}
+			}
+		}
+		self.varsCache[path] = found;
+		return found;
+	}
+
+	public Vector<FnSig> resolveNames(string path, string name, bool named = false) {
+		ModuleScope sc = self.scopeOf(path);
+		Vector<FnSig> ownFns = self.signaturesOf(path).functions[name] || [];
+		Vector<(string, FnSig)> found = [];
+		if (!ownFns.isEmpty) {
+			for fn in ownFns {
+				found.push((path, fn));
+			}
+		} else {
+			for other in sc.visible {
+				for fn in self.signaturesOf(other).functions[name] || [] {
+					found.push((other, fn));
+				}
+			}
+		}
+		string ownRoot = self.table.owner[path] || "";
+		Vector<string> prelList = self.table.implicit[ownRoot] || [];
+		Vector<(string, FnSig)> explicit = [];
+		for pair in found {
+			var (other, _) = pair;
+			if (!prelList.contains(other)) {
+				explicit.push(pair);
+			}
+		}
+		Vector<(string, FnSig)> active = !explicit.isEmpty ? explicit : found;
+		Vector<FnSig> out = [];
+		for pair in active {
+			var (other, fn) = pair;
+			string mod = self.table.modules[other] || "";
+			Map<string, VisibleTypeEntry> vis = self.visibleTypesOf(other);
+			out.push(qualifyFnSig(mod, vis, fn, named, self.table.packageName(other)));
+		}
+		return out;
+	}
+
+	public TypeShape? shapeOf(string path, string word, bool named, bool own) {
+		ModuleSigs sigs = self.signaturesOf(path);
+		RawTypeSig? rts = sigs.types[word];
+		if (rts == null) {
+			return null;
+		}
+		Vector<FnSig> ctors = sigs.functions[word] || [];
+		string mod = self.table.modules[path] || "";
+		Map<string, VisibleTypeEntry> vis = self.visibleTypesOf(path);
+		return buildTypeShape(self.language, rts, ctors, mod, self.table.packageName(path), word, vis, named, own, self.table.isNative(path));
+	}
+
+	public Set<string> privateMembersOf(string path, string word) {
+		Set<string> out = Set<string>();
+		RawTypeSig? rts = self.signaturesOf(path).types[word];
+		if (rts == null) {
+			return out;
+		}
+		for f in rts.fields {
+			if (f.access == "private" && f.name.indexOf(".") < 0) {
+				out.add(f.name);
+			}
+		}
+		for sf in rts.staticFields {
+			if (sf.access == "private") {
+				out.add(sf.name);
+			}
+		}
+		for (i64 fi = 0; fi < rts.functions.length; fi += 1) {
+			for fn in rts.functions.valueAt(fi) {
+				if (fn.access == "private") {
+					out.add(rts.functions.keyAt(fi));
+					break;
+				}
+			}
+		}
+		return out;
+	}
+
+	public CheckResult checkDecl(string path, string label, i64 n, Vector<string> concreteTypes = []) {
+		return self.checkDeclImpl(path, label, n, concreteTypes, Set<i64>());
+	}
+
+	CheckResult checkDeclImpl(string path, string label, i64 n, Vector<string> concreteTypes, Set<i64> mutated) {
+		string joinedT = string.join(concreteTypes, ",");
+		string ck = f"{path}\u{1}{label}\u{1}{n}\u{1}{joinedT}";
+		if (mutated.isEmpty) {
+			CheckResult? cached = self.checkCache[ck];
+			if (cached != null) {
+				return cached;
+			}
+		}
+		if (!concreteTypes.isEmpty) {
+			CheckResult gen = self.checkDeclImpl(path, label, n, [], Set<i64>());
+			if (!gen.diagnostics.isEmpty) {
+				CheckResult empty = CheckResult();
+				empty.isEmpty = true;
+				return empty;
+			}
+		}
+		ParsedFile pf = self.parsePath(path);
+		ParsedDecl? pdOpt = null;
+		for d in pf.declarations {
+			if (d.label == label && d.n == n) {
+				pdOpt = d;
+				break;
+			}
+		}
+		if (pdOpt == null) {
+			CheckResult empty = CheckResult();
+			empty.isEmpty = true;
+			return empty;
+		}
+		ParsedDecl pd = pdOpt;
+		string mod = self.table.modules[path] || "";
+		DeclInterface iface = pd.declares;
+		Set<string> repProps = self.replacedProperties();
+		bool effInline = iface.isInline;
+		if (iface.stored && iface.name != null && repProps.has(iface.name || "")) {
+			effInline = false;
+		}
+		bool namedArg = pd.mentions.has("Arguments");
+		Set<string> askedSet = cloneSet(pd.mentions["Function"] || Set<string>());
+		if (iface.kind == "Function" && pd.owner == null) {
+			askedSet.add(label);
+		}
+		Map<string, VisibleTypeEntry> visible = self.visibleTypesOf(path);
+		Map<string, (string, string, bool)> allVars = self.visibleVarsOf(path);
+		Map<string, Vector<FnSig>> functions = {};
+		for (i64 ai = 0; ai < askedSet.length; ai += 1) {
+			string nm = askedSet.get(ai);
+			Vector<FnSig> resolved = self.resolveNames(path, nm, namedArg);
+			if (!resolved.isEmpty) {
+				functions[nm] = resolved;
+			}
+		}
+		Map<string, Local> variables = {};
+		Set<string> tnMentions = pd.mentions["TypeName"] || Set<string>();
+		for (i64 ti = 0; ti < tnMentions.length; ti += 1) {
+			string w = tnMentions.get(ti);
+			var vinfo = allVars[w];
+			if (vinfo != null) {
+				var (vmod, vtype, vsettable) = vinfo;
+				string? vpath = self.table.names[vmod];
+				i64? ci = null;
+				string? ct = null;
+				if (vpath != null) {
+					var (ci2, ct2) = self.constValueOf(vpath, w);
+					ci = ci2;
+					ct = ct2;
+				}
+				variables[w] = Local(w, vtype, false, true, vmod, ci, -1, null, vsettable, ct);
+			}
+		}
+		Set<string> mentioned = cloneSet(tnMentions);
+		var (owHead, _) = splitType(pd.owner || "");
+		if (!owHead.isEmpty) {
+			mentioned.add(owHead);
+		}
+		if (iface.kind == "TypeName" && iface.name != null) {
+			mentioned.add(iface.name || "");
+		}
+		Set<string> typeMentions = pd.mentions[TYPE_KIND] || Set<string>();
+		Map<string, string> typeNames = {};
+		for (i64 mi = 0; mi < mentioned.length; mi += 1) {
+			string w = mentioned.get(mi);
+			VisibleTypeEntry? ve = visible[w];
+			if (ve != null && (ve.lengthVal == null || typeMentions.has(w))) {
+				typeNames[w] = fullTypeName(visible, w);
+			}
+		}
+		string ownWord = !owHead.isEmpty ? owHead : (iface.kind == "TypeName" ? (iface.name || "") : "");
+		string ownType = !ownWord.isEmpty ? f"{mod}.{ownWord}" : "";
+		Vector<string> usedTexts = [];
+		for (i64 i = 0; i < typeNames.length; i += 1) {
+			usedTexts.push(typeNames.valueAt(i));
+		}
+		for ct in concreteTypes {
+			usedTexts.push(ct);
+		}
+		for (i64 i = 0; i < variables.length; i += 1) {
+			usedTexts.push(variables.valueAt(i).typeName);
+		}
+		for (i64 i = 0; i < functions.length; i += 1) {
+			for fn in functions.valueAt(i) {
+				for p in fn.parameters {
+					usedTexts.push(p);
+				}
+				if (fn.result != null) {
+					usedTexts.push(fn.result || "");
+				}
+			}
+		}
+		Map<string, TypeShape> shapes = {};
+		Set<string> seenShapes = Set<string>();
+		Set<string> wanted = namedTypeHeads(usedTexts);
+		Set<string>? prelMentions = pd.mentions["Prelude"];
+		if (prelMentions != null) {
+			string home = self.table.owner[path] || "";
+			Set<string> prelRoots = Set<string>();
+			if (self.table.isPreludePkg(home)) {
+				prelRoots.add(home);
+			}
+			for dep in self.table.uses[home] || [] {
+				if (self.table.isPreludePkg(dep)) {
+					prelRoots.add(dep);
+				}
+			}
+			for (i64 pi = 0; pi < prelMentions.length; pi += 1) {
+				string pfull = prelMentions.get(pi);
+				i64 dot = pfull.lastIndexOf(".");
+				if (dot < 0) {
+					continue;
+				}
+				string pmod = pfull.slice(0, dot);
+				string pword = pfull.sliceFrom(dot + 1);
+				string? ppath = self.table.names[pmod];
+				if (ppath == null) {
+					continue;
+				}
+				string powner = self.table.owner[ppath] || "";
+				if (!prelRoots.has(powner)) {
+					continue;
+				}
+				TypeShape? sh = self.shapeOf(ppath, pword, namedArg, pfull == ownType);
+				if (sh != null && (sh.access == "public" || powner == home)) {
+					shapes[pfull] = sh;
+					seenShapes.add(pfull);
+					for refT in shapeReferencedTypes(sh).toVector() {
+						if (!seenShapes.has(refT)) {
+							wanted.add(refT);
+						}
+					}
+				}
+			}
+		}
+		while (!wanted.isEmpty) {
+			Vector<string> batch = wanted.toVector();
+			batch.sort();
+			wanted = Set<string>();
+			for fullT in batch {
+				seenShapes.add(fullT);
+				i64 dot = fullT.lastIndexOf(".");
+				if (dot < 0) {
+					continue;
+				}
+				string tmod = fullT.slice(0, dot);
+				string tword = fullT.sliceFrom(dot + 1);
+				string? tpath = self.table.names[tmod];
+				if (tpath == null) {
+					continue;
+				}
+				TypeShape? sh = self.shapeOf(tpath, tword, namedArg, fullT == ownType);
+				if (sh != null) {
+					shapes[fullT] = sh;
+					for refT in shapeReferencedTypes(sh).toVector() {
+						if (!seenShapes.has(refT)) {
+							wanted.add(refT);
+						}
+					}
+				}
+			}
+		}
+		// Mark private members on ancestors of ownType
+		Vector<string> ancestors = [ownType];
+		TypeShape? curSh = shapes[ownType];
+		while (curSh != null && curSh.extendsType != null) {
+			var (parent, _) = splitType(curSh.extendsType || "");
+			if (shapes.has(parent) && !ancestors.contains(parent)) {
+				ancestors.push(parent);
+				curSh = shapes[parent];
+			} else {
+				break;
+			}
+		}
+		for (i64 ai = 1; ai < ancestors.length; ai += 1) {
+			string anc = ancestors[ai];
+			i64 dot = anc.lastIndexOf(".");
+			if (dot < 0) {
+				continue;
+			}
+			string? apath = self.table.names[anc.slice(0, dot)];
+			TypeShape? ash = shapes[anc];
+			if (apath != null && ash != null) {
+				Set<string> priv = self.privateMembersOf(apath, anc.sliceFrom(dot + 1));
+				for (i64 pi = 0; pi < priv.length; pi += 1) {
+					ash.privateNames.add(priv.get(pi));
+				}
+			}
+		}
+		Map<string, (string, Vector<string>?)> knownAnns = self.meantAnnotations(path, [pd]);
+		settleDeclInterface(iface, knownAnns);
+		FnSig own = buildOwnFnSig(mod, self.table.packageName(path), label, n, concreteTypes, iface);
+		own.isInline = effInline;
+		string? qualOwner = pd.owner != null ? fullTypeName(visible, pd.owner) : null;
+		SymbolTable sym = SymbolTable(self.language, mod, own, qualOwner, functions, shapes, typeNames, variables, self.table.isNative(path), self.table.generated[path] || [], knownAnns);
+		Checker checker = Checker(self.language, sym, self.target);
+		for (i64 mi = 0; mi < mutated.length; mi += 1) {
+			checker.mutatedTokens.add(mutated.get(mi));
+		}
+		AstNode tree = pd.tree;
+		i64? inlPat = self.language.inlineMember;
+		if (tree.tag == AST_NODE && inlPat != null && tree.pattern == inlPat && !own.isInline && !tree.children.isEmpty) {
+			tree = tree.children[0];
+		}
+		if (own.derived && sym.owner != null) {
+			ResolvedType ownerT = checker.types.require(sym.owner || "");
+			FnSig? resolved = resolvedDerivedFn(ownerT, own);
+			if (resolved == null) {
+				CheckResult empty = CheckResult();
+				empty.isEmpty = true;
+				if (mutated.isEmpty) {
+					self.checkCache[ck] = empty;
+				}
+				return empty;
+			}
+			own = resolved;
+			sym.own = resolved;
+		}
+		string enclosing = self.target.symbol(mod, own.name, own.concreteTypes, own.n);
+		Writer writer = Writer(self.target, checker.types, enclosing, null, self.emitLines, self.profileTpl, own, pd.contracts);
+		CheckResult res = CheckResult();
+		try {
+			Core checked = checkDeclaration(checker, tree);
+			checkRules(checker, checked);
+			// Closure mutation retry
+			bool needRetry = false;
+			for (i64 ri = 0; ri < checker.reliedTokens.length; ri += 1) {
+				i64 tok = checker.reliedTokens.keyAt(ri);
+				if (checker.mutatedTokens.has(tok) && !mutated.has(tok)) {
+					needRetry = true;
+					break;
+				}
+			}
+			if (needRetry) {
+				Set<i64> nextMut = Set<i64>();
+				for (i64 mi = 0; mi < checker.mutatedTokens.length; mi += 1) {
+					nextMut.add(checker.mutatedTokens.get(mi));
+				}
+				return self.checkDeclImpl(path, label, n, concreteTypes, nextMut);
+			}
+			checkOwnership(checker, checked);
+			checkBounds(checker, checked);
+			res.effectSum = summarizeEffects(checker, checked);
+			if (!own.generics.isEmpty && own.concreteTypes.isEmpty) {
+				res.isEmpty = true;
+				if (mutated.isEmpty) {
+					self.checkCache[ck] = res;
+				}
+				return res;
+			}
+			writer.owned = checker.ownedParams;
+			writer.taken = checker.takenCoreIds;
+			readFieldsRewrite(checker, checked);
+			writer.borrowedLocals = borrowedLocals(checker, checked, writer.taken);
+			if (self.profileTpl.isEmpty) {
+				writer.onlyCalled = onlyCalledParams(checker, checked);
+				writer.reached = checker.reached;
+			}
+			DeclEmitOut emitted = emitDeclaration(writer, checked);
+			if (checker.owner != null) {
+				ResolvedType ot = checker.types.require(checker.owner || "");
+				emitted.forward.layoutDep = (writer.symbol(ot), writer.typeDeps(ot));
+			}
+			if (own.isInline) {
+				emitted.forward.isInline = true;
+			}
+			res.emitOut = emitted;
+		} catch (CheckError err) {
+			// Check closure assignment retry on error
+			if (!checker.reliedTokens.isEmpty) {
+				Set<string> inClos = Set<string>();
+				checker.collectClosureAssigned(tree, inClos);
+				Set<i64> newlyMut = Set<i64>();
+				for (i64 mi = 0; mi < mutated.length; mi += 1) {
+					newlyMut.add(mutated.get(mi));
+				}
+				bool added = false;
+				for (i64 ci = 0; ci < inClos.length; ci += 1) {
+					string item = inClos.get(ci);
+					i64 z = item.indexOf("\u{0}");
+					if (z < 0) {
+						continue;
+					}
+					string nm = item.slice(0, z);
+					i64 start = i64(parseNumberLiteral(item.sliceFrom(z + 1)).mag);
+					i64 bestTok = -1;
+					for (i64 ri = 0; ri < checker.reliedTokens.length; ri += 1) {
+						i64 rtok = checker.reliedTokens.keyAt(ri);
+						if (checker.reliedTokens.valueAt(ri) == nm && rtok < start && rtok > bestTok) {
+							bestTok = rtok;
+						}
+					}
+					if (bestTok >= 0 && !mutated.has(bestTok)) {
+						newlyMut.add(bestTok);
+						added = true;
+					}
+				}
+				if (added) {
+					return self.checkDeclImpl(path, label, n, concreteTypes, newlyMut);
+				}
+			}
+			Vector<string> loc = locatedError(err);
+			i64 errTok = !loc.isEmpty ? i64(parseNumberLiteral(loc[0]).mag) : err.word.token;
+			string errCode = loc.length > 1 ? loc[1] : err.code;
+			string errMsg = loc.length > 2 ? loc[2] : err.message();
+			res.diagnostics.push((errTok, errCode, errMsg));
+		}
+		if (mutated.isEmpty) {
+			self.checkCache[ck] = res;
+		}
+		return res;
+	}
+
+	public i64 lineOfDeclToken(string path, string label, i64 n, i64 tok) {
+		ParsedFile pf = self.parsePath(path);
+		i64 first = 0;
+		Vector<i64>? tbl = null;
+		for d in pf.declarations {
+			if (d.label == label && d.n == n) {
+				first = d.first;
+				tbl = d.tokens;
+				break;
+			}
+		}
+		i64 idx = first + ((tbl != null && tok < tbl.length) ? tbl[tok] : tok);
+		Tokens? tks = pf.tokens;
+		if (tks == null || tks.starts.isEmpty) {
+			return 1;
+		}
+		if (idx >= tks.starts.length) {
+			idx = tks.starts.length - 1;
+		}
+		if (idx < 0) {
+			return 1;
+		}
+		var (line, _) = tokenLocation(pf.source, tks.starts[idx]);
+		return line;
+	}
+
+}

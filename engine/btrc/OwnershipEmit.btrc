@@ -1,0 +1,751 @@
+//! Ownership codegen helpers (`ownership.py` codegen half) and `@exclusive` `let_go` (`exclusive.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.ClosureEmit;
+import Btrcc.CodeGenerator;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lowering;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.Slots;
+import Btrcc.TargetMatch;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+import Btrcc.UnwindEmit;
+import Btrcc.WriterBase;
+
+public bool isRcPassthrough(Writer w, Core core, Parameter param) {
+	Emit ce = targetEmit(w.target, core, w.types);
+	Template? tpl = (!w.profileTpl.isEmpty && ce.named.has(w.profileTpl)) ? ce.named[w.profileTpl] : ce.template;
+	bool passSlot = tpl != null && tpl.passthrough && !tpl.slots.isEmpty && tpl.slots[0].name == param.name;
+	return (core.feature.cast && !core.feature.ownsResult) || isMutReceiver(core, param) || passSlot;
+}
+
+public Local? returnedLocal(Writer w, Core core) {
+	CoreVal? valOpt = markedVal(core, "result");
+	Core? val = valOpt != null ? asCore(valOpt) : null;
+	Local? local = val != null ? variableOf(sourceCore(w, val)) : null;
+	if (local == null || local.boxed) {
+		return null;
+	}
+	for sc in w.scopes {
+		if (sc.contains(local)) {
+			return local;
+		}
+	}
+	return null;
+}
+
+public void placeInto(Writer w, Core core, Emit emit) {
+	Template? where = emit.named["place"];
+	Vector<CoreVal> vals = core.values || [];
+	if (where == null || where.slots.isEmpty || vals.isEmpty) {
+		return;
+	}
+	Core? lastC = asCore(vals[vals.length - 1]);
+	if (lastC == null) {
+		return;
+	}
+	Core value = sourceCore(w, lastC);
+	if (w.held.has(value.id) || !targetEmit(w.target, value, w.types).named.has("into")) {
+		return;
+	}
+	for (i64 i = 0; i < vals.length - 1; i += 1) {
+		Core? c = asCore(vals[i]);
+		if (c != null && !repeatableCore(w.types, c)) {
+			return;
+		}
+	}
+	w.places[value.id] = where.fill((Slot sl) => {
+		var (t, _, _) = emitSlot(w, core, sl);
+		return t;
+	});
+}
+
+public bool returnStays(Writer w, Core core) {
+	if (w.moved != null) {
+		return true;
+	}
+	Vector<CoreVal> vals = core.values || [];
+	Local? loc = null;
+	for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+		if (core.feature.parameters[i].has("result")) {
+			Core? c = asCore(vals[i]);
+			if (c != null) {
+				loc = variableOf(c);
+				break;
+			}
+		}
+	}
+	if (loc == null) {
+		return false;
+	}
+	ResolvedType? lt = w.types.get(loc.typeName);
+	return loc.module == null && !loc.boxed && !loc.byRef && (lt == null || !lt.referenceCounted);
+}
+
+public bool movesRef(Writer w, Core core, Parameter param, Core source) {
+	Feature feat = core.feature;
+	AfterLine? line = w.hoisted[source.id];
+	Vector<AfterLine> after = w.statements[w.statements.length - 1].after;
+	bool returns = param.has("result") && w.inReturn;
+	Local? srcVar = variableOf(source);
+	Local? movedLoc = w.moved;
+	if (returns && srcVar != null && movedLoc != null && srcVar.uid == movedLoc.uid) {
+		return true;
+	}
+	Core takenCore = itselfExpr(w.target.language, source);
+	Local? local = w.taken.has(takenCore.id) ? variableOf(takenCore) : null;
+	bool localInScope = false;
+	if (local != null && !local.boxed) {
+		for sc in w.scopes {
+			if (sc.contains(local)) {
+				localInScope = true;
+				break;
+			}
+		}
+	}
+	i64 lineIdx = -1;
+	if (line != null) {
+		for (i64 i = 0; i < after.length; i += 1) {
+			if (after[i] == line) {
+				lineIdx = i;
+				break;
+			}
+		}
+	}
+	bool handedMatch = false;
+	if (lineIdx >= 0) {
+		for each in handedExclusive(core) {
+			if (sourceCore(w, each).id == source.id) {
+				handedMatch = true;
+				break;
+			}
+		}
+	}
+	if (localInScope || handedMatch) {
+		if (localInScope && local != null) {
+			w.gave.push((true, local, null));
+		} else if (line != null) {
+			w.gave.push((false, null, line));
+		}
+		return true;
+	}
+	if (lineIdx < 0) {
+		return false;
+	}
+	if (feat.generated == "temporary") {
+		after.removeAt(lineIdx);
+		return !feat.parameters.isEmpty && feat.parameters.length > 1 && param.name == feat.parameters[1].name;
+	}
+	bool hasCodeParam = false;
+	for p in feat.parameters {
+		if (p.takes == "code") {
+			hasCodeParam = true;
+			break;
+		}
+	}
+	ResolvedType? ct = core.typeName != null ? w.types.get(core.typeName) : null;
+	if (!returns && ((feat.declares.isEmpty && feat.assigns.isEmpty) || hasCodeParam || (feat.kind == VALUE_KIND && (ct == null || !ct.isVoid)))) {
+		return false;
+	}
+	after[lineIdx].isGiven = true;
+	return true;
+}
+
+public string besideMut(Writer w, string name) {
+	Feature? mf = w.target.language.mutatingFeat;
+	if (mf == null) {
+		return "";
+	}
+	Vector<Emit>? ems = w.target.emits[mf.name];
+	if (ems == null || ems.isEmpty) {
+		return "";
+	}
+	Template? tpl = ems[ems.length - 1].named[name];
+	return tpl != null ? tpl.fill((Slot sl) => w.helper(sl.named || "")) : "";
+}
+
+public string placeOwner(Writer w, CoreVal placeArg) {
+	CoreVal place = placeArg;
+	while (true) {
+		Core? pc = asCore(place);
+		if (pc == null) {
+			break;
+		}
+		Vector<CoreVal> pvals = pc.values || [];
+		CoreVal? inner = null;
+		for (i64 i = 0; i < pc.feature.parameters.length && i < pvals.length; i += 1) {
+			if (pc.feature.parameters[i].takes == "value") {
+				inner = pvals[i];
+				break;
+			}
+		}
+		if (inner != null) {
+			Core? ic = asCore(inner);
+			Local? il = asLocal(inner);
+			string? itn = ic != null ? ic.typeName : (il != null ? il.typeName : null);
+			ResolvedType? it = itn != null ? w.types.get(itn) : null;
+			if (it != null && it.heap) {
+				if (ic != null) {
+					var (t, _, _) = emitNode(w, ic);
+					return t;
+				}
+				if (il != null) {
+					return emitLocal(w, il);
+				}
+			}
+			place = inner;
+		} else {
+			Local? vl = variableOf(pc, true);
+			place = vl != null ? CoreVal.LocalVal(vl) : CoreVal.NoneVal;
+			break;
+		}
+	}
+	Local? loc = asLocal(place);
+	if (loc != null) {
+		if (loc.byRef) {
+			return besideMut(w, "inside");
+		}
+		if (w.boxedActive.has(loc)) {
+			return w.rawLocal(loc);
+		}
+	}
+	return "";
+}
+
+public string handedLarge(Writer w, Core core, CoreVal value, string text, bool? keptArg = null, string place = "") {
+	Core? vc = asCore(value);
+	Local? vl = asLocal(value);
+	string? vtn = vc != null ? vc.typeName : (vl != null ? vl.typeName : null);
+	if (vtn == null || vtn.isEmpty) {
+		return "";
+	}
+	Emit? large = targetByAddress(w.target, w.types, vtn);
+	if (large == null || !core.feature.callable.isEmpty) {
+		return "";
+	}
+	CallParts? parts = callParts(core);
+	if (parts == null || parts.fn.hasNativeNames) {
+		return "";
+	}
+	bool matched = false;
+	for a in parts.args {
+		Core? ac = asCore(a);
+		Local? al = asLocal(a);
+		if ((vc != null && ac != null && vc.id == ac.id) || (vl != null && al != null && vl.uid == al.uid)) {
+			matched = true;
+			break;
+		}
+	}
+	if (!matched && !parts.fn.isMutating && parts.receiver != null) {
+		Core? rc = asCore(parts.receiver || CoreVal.NoneVal);
+		Local? rl = asLocal(parts.receiver || CoreVal.NoneVal);
+		if ((vc != null && rc != null && vc.id == rc.id) || (vl != null && rl != null && vl.uid == rl.uid)) {
+			matched = true;
+		}
+	}
+	if (!matched) {
+		return "";
+	}
+	bool kept = false;
+	if (keptArg != null) {
+		kept = keptArg == true;
+	} else {
+		Local? r = rootLocal(w.types, value);
+		StaticFieldInfo? sf = vc != null ? staticFieldOf(w.types, vc) : null;
+		if (sf != null) {
+			kept = sf.constant;
+		} else if (r != null) {
+			Vector<Local> muts = mutatedLocals(w.types, everyNodesVal(CoreVal.Node(core)));
+			kept = !r.boxed && !r.weak && !r.byRef && !w.envMap.has(r) && !muts.contains(r);
+		}
+	}
+	if (!kept && vc != null) {
+		string stays = staysExpr(w, CoreVal.Node(core), vc);
+		if (!stays.isEmpty) {
+			return w.addressed(large, "either", vtn, place.isEmpty ? text : place, stays, text);
+		}
+	}
+	return w.addressed(large, kept ? "address" : "made", vtn, text);
+}
+
+public string ownerSlot(Writer w, Core core, Slot slot) {
+	Vector<CoreVal> vals = core.values || [];
+	if (!core.feature.assigns.isEmpty) {
+		var (pi, _) = core.feature.assigns[0];
+		if (pi < vals.length) {
+			return placeOwner(w, vals[pi]);
+		}
+		return "";
+	}
+	bool declares = core.feature.declares.contains("Function");
+	CoreVal? place = null;
+	if (declares) {
+		place = markedVal(core, "self");
+	} else {
+		i64? ri = receiverIndex(core);
+		if (ri != null && ri < vals.length) {
+			place = vals[ri];
+		}
+	}
+	if (place == null) {
+		return "";
+	}
+	Core? pc = asCore(place);
+	Local? pl = asLocal(place);
+	string? ptn = pc != null ? pc.typeName : (pl != null ? pl.typeName : null);
+	if (!countedType(w.types, ptn)) {
+		return "";
+	}
+	if (declares) {
+		return slot.separator + besideMut(w, slot.named != null ? "inside" : "insideParameter");
+	}
+	string po = placeOwner(w, place);
+	return slot.separator + (po.isEmpty ? besideMut(w, "nobody") : po);
+}
+
+bool changeableOperand(Writer w, Core core, Set<Local> mutated) {
+	if (lastsInPlace(w.types, CoreVal.Node(core), mutated)) {
+		return false;
+	}
+	for node in everyNodesVal(CoreVal.Node(core)) {
+		if (calledFn(node) != null || node.feature.callable == "apply") {
+			return true;
+		}
+		if (node.feature.annotation("lvalue") != null) {
+			Vector<CoreVal> nvals = node.values || [];
+			bool isPart = false;
+			if (!nvals.isEmpty) {
+				if (asLocal(nvals[0]) != null) {
+					isPart = true;
+				} else {
+					Core? c0 = asCore(nvals[0]);
+					ResolvedType? rt0 = c0 != null && c0.typeName != null ? w.types.get(c0.typeName) : null;
+					if (rt0 != null && !rt0.heap) {
+						for p in node.feature.parameters {
+							if (p.takes == "Field") {
+								isPart = true;
+								break;
+							}
+						}
+					}
+				}
+			}
+			if (!isPart) {
+				return true;
+			}
+		}
+		for v in node.values || [] {
+			Local? l = asLocal(v);
+			if (l != null && (l.boxed || l.weak || l.byRef || l.module != null || mutated.has(l))) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool namedTwice(TypeTable types, Core core, Core owner) {
+	if (simplePlace(types, CoreVal.Node(owner))) {
+		return false;
+	}
+	Vector<CoreVal> vals = core.values || [];
+	Vector<i64> changed = [];
+	if (isMutating(core) || core.feature.setterFor != null) {
+		i64? ri = receiverIndex(core);
+		if (ri != null) {
+			changed.push(ri);
+		}
+	}
+	for pair in core.feature.assigns {
+		var (pi, _) = pair;
+		changed.push(pi);
+	}
+	for pi in changed {
+		if (pi < vals.length) {
+			Core? pc = asCore(vals[pi]);
+			if (pc != null && countedType(types, pc.typeName) && pc.id != owner.id) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool inPlaceOperand(TypeTable types, Core core, Parameter param, Core value) {
+	Core? proj = projectedOf(types, core);
+	bool isProj = proj != null && proj.id == value.id && value.feature.annotation("lvalue") != null;
+	return param.has("lvalue") || isMutReceiver(core, param) || isPlaceExpr(types, value) || isProj;
+}
+
+Vector<(Parameter, Core)> evalValues(TypeTable types, Core core) {
+	Vector<(Parameter, Core)> out = [];
+	for pair in inOrderOperands(core) {
+		var (p, v) = pair;
+		if (inPlaceOperand(types, core, p, v)) {
+			for sub in evalValues(types, v) {
+				out.push(sub);
+			}
+		} else {
+			out.push((p, v));
+		}
+	}
+	return out;
+}
+
+Core readingLocal(Writer w, Local local, Word word) {
+	Feature reads = w.target.language.reads || Feature("", "", null, {}, [], [], null, "");
+	Core made = Core(-local.uid - 1000000, reads, [CoreVal.LocalVal(local)], word);
+	made.typeName = local.typeName;
+	made.types[reads.result] = local.typeName;
+	return made;
+}
+
+bool codeRunsOtherOrMut(TypeTable types, CoreVal code) {
+	for n in everyNodesVal(code) {
+		if (runsOtherCode(types, n) || isMutating(n)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public (string, Core)? firstOperand(Writer w, Core core) {
+	Feature feat = core.feature;
+	TypeTable types = w.types;
+	bool itself = isMutating(core);
+	Vector<CoreVal> vals = core.values || [];
+	Vector<(string, Core)> owners = [];
+	if (itself || feat.setterFor != null) {
+		i64? ri = receiverIndex(core);
+		if (ri != null) {
+			var ow = ownerOf(types, core, ri);
+			if (ow != null) {
+				owners.push(ow);
+			}
+		}
+	}
+	if (owners.isEmpty) {
+		for pair in feat.assigns {
+			var (pi, _) = pair;
+			var ow = ownerOf(types, core, pi, false);
+			if (ow != null) {
+				owners.push(ow);
+			}
+		}
+	}
+	(string, Core)? kept = null;
+	for ow in owners {
+		var (_, oc) = ow;
+		if (!w.held.has(oc.id)) {
+			kept = ow;
+			break;
+		}
+	}
+	if (kept != null) {
+		var (_, kCore) = kept;
+		i64 callUses = 0;
+		for n in everyNodesVal(CoreVal.Node(core)) {
+			if (calledFn(n) != null) {
+				for nv in n.values || [] {
+					Core? nvc = asCore(nv);
+					if (nvc != null && nvc.id == kCore.id) {
+						callUses += 1;
+						break;
+					}
+				}
+			}
+		}
+		if ((itself && codeRunsOtherOrMut(types, CoreVal.Node(core))) || namedTwice(types, core, kCore) || callUses > 1) {
+			return kept;
+		}
+	}
+	Vector<(Parameter, Core)> written = [];
+	if (!itself) {
+		for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = feat.parameters[pi];
+			if (p.takes == "Variable" && !p.has("declares") && !p.has("result")) {
+				Core? vc = asCore(vals[pi]);
+				if (vc != null) {
+					written.push((p, vc));
+				} else {
+					Local? vl = asLocal(vals[pi]);
+					if (vl != null) {
+						written.push((p, readingLocal(w, vl, core.word)));
+					}
+				}
+			}
+		}
+	}
+	for pair in evalValues(types, core) {
+		written.push(pair);
+	}
+	if (written.length < 2 || feat.condition != null || feat.loops || !feat.generated.isEmpty) {
+		return null;
+	}
+	if (feat.kind == VALUE_KIND && targetEmit(w.target, core, types).named.has("hoisted")) {
+		return null;
+	}
+	Vector<bool> ran = [];
+	bool anyRan = false;
+	Vector<CoreVal> allWrittenVals = [];
+	for pair in written {
+		var (_, ec) = pair;
+		allWrittenVals.push(CoreVal.Node(ec));
+		bool r = codeRunsOtherOrMut(types, CoreVal.Node(ec));
+		ran.push(r);
+		if (r) {
+			anyRan = true;
+		}
+	}
+	Set<Local> mutated = anyRan ? assignedLocals(CoreVal.List(allWrittenVals), types) : Set<Local>();
+	Vector<bool> reads = [];
+	for pair in written {
+		var (_, ec) = pair;
+		reads.push(anyRan && changeableOperand(w, ec, mutated));
+	}
+	Vector<Core> found = [];
+	for (i64 at = 0; at < written.length; at += 1) {
+		bool laterReads = false;
+		bool laterRan = false;
+		for (i64 j = at + 1; j < written.length; j += 1) {
+			if (reads[j]) {
+				laterReads = true;
+			}
+			if (ran[j]) {
+				laterRan = true;
+			}
+		}
+		if ((ran[at] && laterReads) || (reads[at] && laterRan)) {
+			var (_, ec) = written[at];
+			found.push(ec);
+		}
+	}
+	bool sameOrder = false;
+	Vector<(Parameter, Core)> io = inOrderOperands(core);
+	Vector<(Parameter, Core)> ops = operandsOf(core);
+	if (io.length == ops.length) {
+		sameOrder = true;
+		for (i64 i = 0; i < io.length; i += 1) {
+			var (_, c1) = io[i];
+			var (_, c2) = ops[i];
+			if (c1.id != c2.id) {
+				sameOrder = false;
+				break;
+			}
+		}
+	}
+	while (!found.isEmpty && sameOrder && throwsCore(w, sourceCore(w, found[found.length - 1]))) {
+		found.pop();
+	}
+	for pair in written {
+		var (param, each) = pair;
+		bool inFound = false;
+		for f in found {
+			if (f.id == each.id) {
+				inFound = true;
+				break;
+			}
+		}
+		if (inFound && !w.held.has(each.id)) {
+			if (param.takes == "Variable") {
+				i64? pidx = feat.byName[param.name];
+				if (pidx != null && pidx < vals.length) {
+					vals[pidx] = CoreVal.Node(each);
+				}
+			}
+			return (param.name, each);
+		}
+	}
+	return null;
+}
+
+public (string, i64, string) holdFirst(Writer w, Core core, string name, Core owner) {
+	Feature tmpFeat = w.target.language.temporary || core.feature;
+	i64 copyId = -owner.id - 2000000 - w.temporaries;
+	Core kept = Core(copyId, owner.feature, owner.values, owner.word);
+	kept.become(owner);
+	string otn = owner.typeName || "";
+	ResolvedType? ort = w.types.get(otn);
+	if (ort != null && ort.referenceCounted) {
+		string lasting = staysExpr(w, CoreVal.Node(core), owner);
+		if (!lasting.isEmpty) {
+			w.lasting[kept.id] = lasting;
+		}
+	}
+	Local loc = Local(name, otn, false, true, null, null, -1, null, false, null, -owner.id - 3000000 - w.temporaries);
+	w.held[owner.id] = readingLocal(w, loc, owner.word);
+	Core made = Core(copyId - 1, tmpFeat, [CoreVal.LocalVal(loc), CoreVal.Node(kept), CoreVal.Node(core)], core.word);
+	made.typeName = core.typeName;
+	made.types[tmpFeat.result] = core.typeName || "";
+	string? p0of = tmpFeat.parameters[0].of;
+	if (p0of != null) {
+		made.types[p0of] = otn;
+	}
+	var res = emitCore(w, made);
+	w.held.remove(owner.id);
+	return res;
+}
+
+public string chosenSlot(Writer w, Core core, Emit emit, Slot slot) {
+	i64? idx = emit.named.has("hoisted") ? core.feature.byName[slot.name] : null;
+	if (idx == null || core.feature.parameters[idx].takes != "value") {
+		var (t, _, _) = emitSlot(w, core, slot);
+		return t;
+	}
+	w.statements.push(w.newFrame());
+	var (text, _, _) = emitSlot(w, core, slot);
+	Vector<CoreVal> vals = core.values || [];
+	Core? valCore = idx < vals.length ? asCore(vals[idx]) : null;
+	var (before, after) = popStatement(w);
+	StmtFrame cur = w.statements[w.statements.length - 1];
+	for b in before {
+		cur.before.push(b);
+	}
+	if (!after.isEmpty && valCore != null && valCore.typeName != null) {
+		string vtn = valCore.typeName || "";
+		ResolvedType? vt = w.types.get(vtn);
+		if (vt != null && vt.referenceCounted) {
+			Core src = sourceCore(w, valCore);
+			if (ownsFeature(src.feature) || w.hoisted.has(src.id)) {
+				string? lastLine = after.pop();
+				if (lastLine != null) {
+					cur.after.push(AfterLine(lastLine));
+				}
+			} else {
+				text = holdTemp(w, vtn, text, true);
+			}
+		}
+	}
+	if (after.isEmpty) {
+		return text;
+	}
+	w.temporaries += 1;
+	string num = f"{w.temporaries}";
+	Map<string, string> texts = {};
+	texts["n"] = num;
+	texts[slot.name] = text;
+	Map<string, Vector<string>> subs = {};
+	subs[f"{slot.name}\u{1}after"] = after;
+	Template? hTpl = emit.named["hoisted"];
+	if (hTpl != null) {
+		cur.before.push(w.fillControl(hTpl, texts, null, subs, core.types));
+	}
+	Template? refTpl = emit.named["hoistRef"];
+	return refTpl != null ? w.fillControl(refTpl, texts) : text;
+}
+
+public (string, i64, string) fillWeak(Writer w, string named, string typeName = "", Map<string, string>? vals = null) {
+	Feature? feat = w.target.language.weakDeclare;
+	if (feat == null) {
+		return ("", 0, "");
+	}
+	Vector<Emit> ems = w.target.emits[feat.name] || [];
+	Vector<Emit> lastOnly = !ems.isEmpty ? [ems[ems.length - 1]] : [];
+	Word curW = w.currentWord || Word("", 0, Expansion(0));
+	Emit em = targetFirst(w.target, lastOnly, (Emit unused) => true, curW, () => f"'{feat.label}'");
+	for inc in em.includes {
+		w.includes.add(inc);
+	}
+	Template? tpl = em.named[named];
+	if (tpl == null) {
+		return ("", 0, "");
+	}
+	Map<string, string> typesMap = {};
+	for (i64 i = 0; i < feat.generics.length; i += 1) {
+		typesMap[feat.generics.keyAt(i)] = typeName;
+	}
+	return (w.fillControl(tpl, vals, null, null, typesMap), tpl.precedence, tpl.opSymbol);
+}
+
+public (string, i64, string) maybeWeakLoad(Writer w, Core core, (string, i64, string) res) {
+	Core? skip = w.skipWeak;
+	if ((skip == null || core.id != skip.id) && isWeakExpr(w.types, core)) {
+		var (txt, _, _) = res;
+		Map<string, string> vals = {};
+		vals["expr"] = txt;
+		return fillWeak(w, "load", core.typeName || "", vals);
+	}
+	return res;
+}
+
+public (string, i64, string) emitWeakAssign(Writer w, Core core) {
+	var (placeIdx, valIdxOpt) = core.feature.assigns[0];
+	i64 valIdx = valIdxOpt || 0;
+	Vector<CoreVal> vals = core.values || [];
+	Core? leftCore = placeIdx < vals.length ? asCore(vals[placeIdx]) : null;
+	if (leftCore == null || valIdx >= core.feature.parameters.length || valIdx >= vals.length) {
+		return ("", 0, "");
+	}
+	Parameter valParam = core.feature.parameters[valIdx];
+	Core? savedSkip = w.skipWeak;
+	bool savedWeak = w.inWeak;
+	w.skipWeak = leftCore;
+	var (rawLeft, _, _) = emitNode(w, leftCore);
+	w.skipWeak = savedSkip;
+	w.inWeak = true;
+	var (valText, _, _) = emitValue(w, core, valParam, vals[valIdx], Slot(valParam.name));
+	w.inWeak = savedWeak;
+	string po = placeOwner(w, CoreVal.Node(leftCore));
+	Map<string, string> fvals = {};
+	fvals["expr"] = rawLeft;
+	fvals["value"] = valText;
+	fvals["owner"] = po.isEmpty ? besideMut(w, "nobody") : po;
+	return fillWeak(w, "store", leftCore.typeName || "", fvals);
+}
+
+public Vector<string>? letGoExclusive(Writer w, Core core, i64 first) {
+	if (first >= w.gave.length || w.target.language.converts(core.feature)) {
+		return null;
+	}
+	Vector<(bool, Local?, AfterLine?)> given = [];
+	for (i64 i = first; i < w.gave.length; i += 1) {
+		given.push(w.gave[i]);
+	}
+	while (w.gave.length > first) {
+		w.gave.pop();
+	}
+	StmtFrame top = w.statements[w.statements.length - 1];
+	Vector<AfterLine> filtered = [];
+	for al in top.after {
+		bool remove = false;
+		for g in given {
+			var (isLoc, _, gLine) = g;
+			if (!isLoc && gLine != null && al == gLine) {
+				remove = true;
+				break;
+			}
+		}
+		if (!remove) {
+			filtered.push(al);
+		}
+	}
+	Vector<string> lines = [];
+	Emit? hEmit = w.handlerEmit();
+	Template? empTpl = hEmit != null ? hEmit.named["emptied"] : null;
+	for g in given {
+		var (isLoc, loc, _) = g;
+		if (isLoc && loc != null && empTpl != null) {
+			Map<string, string> fvals = {};
+			fvals["expr"] = emitLocal(w, loc);
+			fvals["value"] = w.emitType(loc.typeName, "empty");
+			fvals["ret"] = w.emitType(loc.typeName, null);
+			lines.push(w.fillControl(empTpl, fvals));
+		}
+	}
+	top.after.clear();
+	for l in lines {
+		top.after.push(AfterLine(l));
+	}
+	for al in filtered {
+		top.after.push(al);
+	}
+	return core.feature.kind == VALUE_KIND ? lines : null;
+}

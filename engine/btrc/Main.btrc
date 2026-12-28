@@ -1,0 +1,239 @@
+//! `btrcc`: self-hosted BTRC compiler entrypoint.
+
+import Library.Core.Data.JSON;
+import Library.System.{Directory, File, Path, Process};
+import Btrcc.BtrdModel;
+import Btrcc.BuildDriver;
+import Btrcc.Grammar;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Parser;
+import Btrcc.Program;
+import Btrcc.Templates;
+
+string findSpecDir(string explicitSpec) {
+	if (!explicitSpec.isEmpty) {
+		return explicitSpec;
+	}
+	string cwd = Directory.current();
+	string cur = cwd;
+	for (i64 depth = 0; depth < 8; depth += 1) {
+		string cand = Path.join(cur, "spec");
+		if (File.exists(Path.join(cand, "schema.btrd"))) {
+			return cand;
+		}
+		string parent = Path.parent(cur);
+		if (parent == cur) {
+			break;
+		}
+		cur = parent;
+	}
+	string exeDir = Path.parent(Process.executablePath());
+	cur = exeDir;
+	for (i64 depth = 0; depth < 8; depth += 1) {
+		string cand = Path.join(cur, "spec");
+		if (File.exists(Path.join(cand, "schema.btrd"))) {
+			return cand;
+		}
+		string parent = Path.parent(cur);
+		if (parent == cur) {
+			break;
+		}
+		cur = parent;
+	}
+	throw Error("could not locate spec/schema.btrd; pass --spec <specDir>");
+}
+
+i32 cmdDumpSpec(string specDir, string targetName) {
+	Language lang = loadLanguage(specDir);
+	Target target = loadTarget(lang, targetName);
+	Vector<JSONValue> kwList = [];
+	Vector<string> kws = lang.keywords.toVector();
+	kws.sort();
+	for k in kws {
+		kwList.push(JSONValue.Text(k));
+	}
+	Vector<JSONValue> symList = [];
+	for s in lang.symbols {
+		symList.push(JSONValue.Text(s));
+	}
+	Vector<JSONValue> typeList = [];
+	Vector<string> tnames = lang.types.keys();
+	tnames.sort();
+	for t in tnames {
+		typeList.push(JSONValue.Text(t));
+	}
+	Vector<JSONValue> featList = [];
+	for f in lang.features {
+		featList.push(JSONValue.Text(f.name));
+	}
+	Vector<JSONValue> targetList = [];
+	Vector<string> tgs = lang.targets.keys();
+	tgs.sort();
+	for t in tgs {
+		targetList.push(JSONValue.Text(t));
+	}
+	Vector<JSONValue> idList = [];
+	Vector<string> ids = target.identifiers.toVector();
+	ids.sort();
+	for id in ids {
+		idList.push(JSONValue.Text(id));
+	}
+	Map<string, JSONValue> obj = {};
+	obj["language"] = JSONValue.Text(lang.name);
+	obj["top"] = JSONValue.Text(lang.top);
+	obj["target"] = JSONValue.Text(target.name);
+	obj["keywords"] = JSONValue.Array(kwList);
+	obj["symbols"] = JSONValue.Array(symList);
+	obj["types"] = JSONValue.Array(typeList);
+	obj["features"] = JSONValue.Array(featList);
+	obj["targets"] = JSONValue.Array(targetList);
+	Grammar? g = lang.grammar;
+	obj["patterns"] = JSONValue.Int(g != null ? g.patterns.length : 0);
+	obj["identifiers"] = JSONValue.Array(idList);
+	Console.print(JSON.stringify(JSONValue.Object(obj), sortKeys = true));
+	return 0;
+}
+
+i32 cmdDumpLex(string specDir, string filePath) {
+	Language lang = loadLanguage(specDir);
+	string src = File.readText(filePath);
+	LexTable table = lang.lexTable || LexTable(lang.symbols);
+	Tokens toks = lexWith(src, table);
+	Vector<JSONValue> items = [];
+	for (i64 i = 0; i < toks.kinds.length; i += 1) {
+		items.push(JSONValue.Array([
+			JSONValue.Int(i64(toks.kinds[i])),
+			JSONValue.Int(toks.starts[i]),
+			JSONValue.Int(toks.ends[i]),
+			JSONValue.Text(toks.words[i]),
+		]));
+	}
+	Console.print(JSON.stringify(JSONValue.Array(items)));
+	return 0;
+}
+
+i32 cmdDumpParse(string specDir, string filePath) {
+	Language lang = loadLanguage(specDir);
+	string src = File.readText(filePath);
+	LexTable table = lang.lexTable || LexTable(lang.symbols);
+	Tokens toks = lexWith(src, table);
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		throw Error("language grammar was not initialized");
+	}
+	SourceParser parser = SourceParser(toks, g);
+	Vector<(i64, AstNode)> decls = parser.declarations(lang.top);
+	Vector<JSONValue> items = [];
+	for item in decls {
+		var (tokIdx, node) = item;
+		items.push(JSONValue.Array([
+			JSONValue.Int(tokIdx),
+			astToJson(node),
+		]));
+	}
+	Console.print(JSON.stringify(JSONValue.Array(items)));
+	return 0;
+}
+
+i32 cmdEmit(string specDir, string pkgPath, string outDirArg, string targetName, string profile) {
+	Compiler comp = Compiler(specDir, pkgPath, targetName, profile);
+	string outDir = outDirArg.isEmpty ? Path.join(Path.join(pkgPath, "build"), comp.target.name) : outDirArg;
+	CompileOutput res = runEmitOrCheck(comp, outDir);
+	if (!res.diagnostics.isEmpty) {
+		for d in res.diagnostics {
+			Console.printError(d);
+		}
+		return 1;
+	}
+	return 0;
+}
+
+i32 cmdCheck(string specDir, string pkgPath, string targetName, string profile) {
+	Compiler comp = Compiler(specDir, pkgPath, targetName, profile);
+	CompileOutput res = runEmitOrCheck(comp, null);
+	if (!res.diagnostics.isEmpty) {
+		for d in res.diagnostics {
+			Console.printError(d);
+		}
+		return 1;
+	}
+	return 0;
+}
+
+i32 cmdBuild(string specDir, string pkgPath, string outDirArg, string targetName, string profile) {
+	Compiler comp = Compiler(specDir, pkgPath, targetName, profile);
+	string outDir = outDirArg.isEmpty ? Path.join(Path.join(pkgPath, "build"), comp.target.name) : outDirArg;
+	CompileOutput res = buildExecutable(comp, outDir);
+	if (!res.diagnostics.isEmpty) {
+		for d in res.diagnostics {
+			Console.printError(d);
+		}
+		return 1;
+	}
+	string? exe = res.executable;
+	if (exe != null) {
+		Console.print(exe);
+	}
+	return 0;
+}
+
+i32 main(Vector<string> args) {
+	if (args.length < 2) {
+		Console.printError("usage: btrcc <emit|check|build|dump-spec|dump-lex|dump-parse> <path> [--out <dir>] [--target <name>] [--profile <name>] [--spec <dir>]");
+		return 2;
+	}
+	string cmd = args[1];
+	string specDir = "";
+	string targetName = "";
+	string profile = "";
+	string outDir = "";
+	Vector<string> positional = [];
+	i64 i = 2;
+	while (i < args.length) {
+		string a = args[i];
+		if ((a == "--language" || a == "--spec") && i + 1 < args.length) {
+			specDir = args[i + 1];
+			i += 2;
+		} else if (a == "--target" && i + 1 < args.length) {
+			targetName = args[i + 1];
+			i += 2;
+		} else if (a == "--profile" && i + 1 < args.length) {
+			profile = args[i + 1];
+			i += 2;
+		} else if (a == "--out" && i + 1 < args.length) {
+			outDir = args[i + 1];
+			i += 2;
+		} else {
+			positional.push(a);
+			i += 1;
+		}
+	}
+	try {
+		string resolvedSpec = findSpecDir(specDir);
+		if (cmd == "dump-spec") {
+			return cmdDumpSpec(resolvedSpec, targetName);
+		}
+		if (cmd == "dump-lex" && !positional.isEmpty) {
+			return cmdDumpLex(resolvedSpec, positional[0]);
+		}
+		if (cmd == "dump-parse" && !positional.isEmpty) {
+			return cmdDumpParse(resolvedSpec, positional[0]);
+		}
+		if (cmd == "emit" && !positional.isEmpty) {
+			return cmdEmit(resolvedSpec, positional[0], outDir, targetName, profile);
+		}
+		if (cmd == "check" && !positional.isEmpty) {
+			return cmdCheck(resolvedSpec, positional[0], targetName, profile);
+		}
+		if (cmd == "build" && !positional.isEmpty) {
+			return cmdBuild(resolvedSpec, positional[0], outDir, targetName, profile);
+		}
+		Console.printError(f"unknown command or missing path: {cmd}");
+		return 2;
+	} catch (Error err) {
+		Console.printError(err.message());
+		return 1;
+	}
+}

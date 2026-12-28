@@ -1,0 +1,449 @@
+//! On-demand generic/qualified type resolution table (`symbol_table.py`: Types).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Languages;
+import Btrcc.Reader;
+
+public class TypeTable {
+	public const Language language;
+	public const Map<string, ResolvedType> map = {};
+	public const Map<string, ResolvedType> generic = {};
+	public string starting = "";
+	public bool hasNative = false;
+	public const Set<string> deriving = Set<string>();
+	public string lastError = "";
+
+	public TypeTable(Language language, Map<string, TypeShape> shapes) {
+		self.language = language;
+		for (i64 i = 0; i < language.types.length; i += 1) {
+			TypeInfo ti = language.types.valueAt(i);
+			if (ti.isNative) {
+				self.hasNative = true;
+			}
+			self.map[language.types.keyAt(i)] = ResolvedType.fromTypeInfo(ti);
+		}
+		for (i64 i = 0; i < language.generic.length; i += 1) {
+			self.generic[language.generic.keyAt(i)] = ResolvedType.fromTypeInfo(language.generic.valueAt(i));
+		}
+		Vector<ResolvedType> users = [];
+		for (i64 i = 0; i < shapes.length; i += 1) {
+			string sname = shapes.keyAt(i);
+			TypeShape sh = shapes.valueAt(i);
+			ResolvedType made = ResolvedType.fromShape(sname, sh, null, language);
+			Set<string>? preCats = language.preludeIs[sname];
+			if (preCats != null) {
+				for (i64 ci = 0; ci < preCats.length; ci += 1) {
+					made.categories.add(preCats.get(ci));
+				}
+			}
+			if (!sh.generics.isEmpty) {
+				self.generic[sname] = made;
+			} else {
+				self.map[sname] = made;
+				users.push(made);
+			}
+		}
+		for u in users {
+			u.referenceCounted = self.resolveRc(u.name, Set<string>());
+		}
+		for u in users {
+			resolveDerived(self, u);
+		}
+	}
+
+	public bool resolveRc(string name, Set<string> visiting) {
+		if (visiting.has(name)) {
+			return false;
+		}
+		ResolvedType? found = self.get(name);
+		if (found == null) {
+			return false;
+		}
+		visiting.add(name);
+		TypeShape? sh = found.shape;
+		if (!found.isUser || sh == null || sh.referenceCounted != 0) {
+			return found.referenceCounted;
+		}
+		for part in valuePartsOf(found) {
+			if (self.resolveRc(part, visiting)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public ResolvedType? get(string? name) {
+		if (name == null || name.isEmpty) {
+			return null;
+		}
+		ResolvedType? hit = self.map[name];
+		if (hit != null) {
+			return hit;
+		}
+		u8 c0 = name.byteAt(0);
+		if (name.contains("<") || name.contains("!") || (c0 >= '0' && c0 <= '9') || c0 == '@') {
+			return self.instantiate(name, false);
+		}
+		return null;
+	}
+
+	public bool has(string? name) {
+		return self.get(name) != null;
+	}
+
+	public ResolvedType require(string name) {
+		ResolvedType? found = self.get(name);
+		if (found == null) {
+			throw LanguageError(f"unknown type '{name}': {self.lastError}");
+		}
+		return found;
+	}
+
+	public ResolvedType? instantiate(string name, bool written = false) {
+		self.lastError = "";
+		if (name.startsWith("@") && name.contains("!")) {
+			var (forbidsVec, base) = splitQualifiers(name);
+			if (forbidsVec.isEmpty) {
+				self.lastError = f"effect qualifier on '{self.language.spell(base)}' must restrict an effect";
+				return null;
+			}
+			ResolvedType? inner = self.get(base);
+			if (inner == null) {
+				self.instantiate(base, written);
+				return null;
+			}
+			Set<string> forbids = Set<string>();
+			for f in forbidsVec {
+				forbids.add(f);
+			}
+			Set<string> limits = Set<string>();
+			for f in forbidsVec {
+				if (self.language.restrictions.has(f)) {
+					limits.add(f);
+				}
+			}
+			if (!limits.isEmpty && !(forbids.length == limits.length && writersOn(self, inner.name))) {
+				self.lastError = f"'{self.language.spell(name)}' is no type: {inner.described} has nothing that restricts those effects";
+				return null;
+			}
+			if (limits.isEmpty && !self.language.closureCategory.isEmpty && !inner.categories.has(self.language.closureCategory)) {
+				self.lastError = f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {articleA(self.language.closureCategory)}";
+				return null;
+			}
+			TypeShape? ish = inner.shape;
+			ResolvedType made = ResolvedType(name, cloneSet(inner.categories));
+			if (!limits.isEmpty && ish != null) {
+				Map<string, string>? iargs = inner.arguments.isEmpty ? null : inner.arguments;
+				made = ResolvedType.fromShape(name, ish, iargs, self.language);
+				made.categories = cloneSet(inner.categories);
+				made.functions = inner.functions;
+			}
+			made.category = inner.category;
+			made.instanceOf = inner.instanceOf;
+			made.isNative = inner.isNative;
+			made.arguments = inner.arguments;
+			made.packArguments = inner.packArguments;
+			made.isVoid = inner.isVoid;
+			made.referenceCounted = inner.referenceCounted;
+			made.heap = inner.heap;
+			made.forbids = forbids;
+			made.baseType = inner.baseType || inner.name;
+			made.word = self.language.spell(name);
+			made.described = made.word;
+			self.map[name] = made;
+			return made;
+		}
+		u8 c0 = name.byteAt(0);
+		if ((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '@') {
+			for tn in findTypeNames(name) {
+				if (!tn.isEmpty && !(tn.byteAt(0) >= '0' && tn.byteAt(0) <= '9') && !self.map.has(tn)) {
+					self.lastError = f"'{self.language.spell(tn)}' isn't a length";
+					return null;
+				}
+			}
+			Set<string> lcats = Set<string>();
+			lcats.add(LENGTH_CAT);
+			ResolvedType lt = ResolvedType(name, lcats);
+			self.map[name] = lt;
+			return lt;
+		}
+		var (head, args) = splitType(name);
+		ResolvedType? gen = self.generic[head];
+		string word = lastDotPart(head);
+		if (gen == null) {
+			self.lastError = self.map.has(head) ? f"'{word}' isn't a generic type" : f"unknown type '{word}'";
+			return null;
+		}
+		i64 splitAt = gen.generics.length - (gen.variadic != null ? 1 : 0);
+		i64 fixed = splitAt > gen.minArgs ? splitAt : gen.minArgs;
+		if (args.length < fixed || (gen.variadic == null && args.length != fixed)) {
+			string need = gen.variadic != null ? f"at least {fixed}" : f"{fixed}";
+			string sfx = fixed != 1 ? "s" : "";
+			self.lastError = f"'{word}' takes {need} type argument{sfx}, not {args.length}";
+			return null;
+		}
+		for (i64 i = 0; i < args.length; i += 1) {
+			i64 pIdx = i < splitAt ? i : splitAt;
+			string paramName = gen.generics.keyAt(pIdx);
+			string? cat = gen.generics.valueAt(pIdx);
+			string argStr = args[i];
+			ResolvedType? argT = self.get(argStr);
+			if (cat == LENGTH_CAT && (argT == null || !argT.categories.has(LENGTH_CAT))) {
+				self.lastError = f"'{self.language.spell(argStr)}' isn't a length";
+				return null;
+			}
+			if (argT == null) {
+				self.instantiate(argStr, false);
+				return null;
+			}
+			if (cat != null && !argT.categories.has(cat)) {
+				resolveDerived(self, argT);
+			}
+			if (argT.isVoid && (argT.instanceOf != null || paramName != (gen.allowsVoid || "")) && (written || paramName != (gen.valueless || ""))) {
+				self.lastError = f"'{self.language.spell(name)}' is no type: {self.language.spell(argStr)} has no values";
+				return null;
+			}
+			if ((cat != null && !argT.categories.has(cat)) || (argT.categories.has(LENGTH_CAT) && cat != LENGTH_CAT)) {
+				string wantCat = cat || "type";
+				self.lastError = f"'{self.language.spell(name)}' is no type: it takes {articleA(wantCat)}, not {self.language.spell(argStr)}";
+				return null;
+			}
+		}
+		Map<string, string> given = {};
+		for (i64 i = 0; i < splitAt; i += 1) {
+			given[gen.generics.keyAt(i)] = args[i];
+		}
+		Map<string, Vector<string>> packGiven = {};
+		string? gvar = gen.variadic;
+		if (gvar != null) {
+			Vector<string> rest = [];
+			for (i64 i = splitAt; i < args.length; i += 1) {
+				rest.push(args[i]);
+			}
+			packGiven[gvar] = rest;
+		}
+		TypeShape? gsh = gen.shape;
+		if (gsh != null) {
+			ResolvedType made = ResolvedType.fromShape(name, gsh, given, self.language);
+			made.described = self.language.spell(name);
+			self.map[name] = made;
+			made.referenceCounted = self.resolveRc(name, Set<string>());
+			resolveDerived(self, made);
+			return made;
+		}
+		ResolvedType made = ResolvedType(name, cloneSet(gen.categories));
+		made.category = gen.category;
+		made.instanceOf = head;
+		made.isNative = gen.isNative;
+		made.components = gen.components;
+		if (gen.isNative) {
+			self.hasNative = true;
+		}
+		made.arguments = given;
+		made.packArguments = packGiven;
+		bool anyVoid = false;
+		for (i64 i = 0; i < args.length; i += 1) {
+			i64 pIdx = i < splitAt ? i : splitAt;
+			string pn = gen.generics.keyAt(pIdx);
+			ResolvedType? at = self.get(args[i]);
+			if (at != null && at.isVoid && pn != (gen.allowsVoid || "")) {
+				anyVoid = true;
+			}
+		}
+		made.isVoid = anyVoid;
+		made.word = self.language.spell(name);
+		made.described = made.word;
+		made.heap = gen.heap;
+		bool rc = gen.heap;
+		if (!rc) {
+			for cp in gen.counted {
+				string? single = given[cp];
+				if (single != null && self.resolveRc(single, Set<string>())) {
+					rc = true;
+					break;
+				}
+				Vector<string>? pk = packGiven[cp];
+				if (pk != null) {
+					for item in pk {
+						if (self.resolveRc(item, Set<string>())) {
+							rc = true;
+							break;
+						}
+					}
+				}
+				if (rc) {
+					break;
+				}
+			}
+		}
+		made.referenceCounted = rc;
+		self.map[name] = made;
+		if (!gen.derives.isEmpty) {
+			resolveDerived(self, made);
+		}
+		return made;
+	}
+
+	public Vector<ResolvedType> chain(string? nameArg) {
+		Vector<ResolvedType> found = [];
+		if (nameArg == null || nameArg.isEmpty) {
+			return found;
+		}
+		var (_, base) = splitQualifiers(nameArg);
+		string? cur = base;
+		Set<string> seen = Set<string>();
+		while (cur != null && !cur.isEmpty && !seen.has(cur)) {
+			ResolvedType? t = self.get(cur);
+			if (t == null || !t.isUser) {
+				break;
+			}
+			seen.add(cur);
+			found.push(t);
+			cur = t.extendsType;
+		}
+		return found;
+	}
+
+	public Vector<ResolvedType> inherited(string name) {
+		Vector<ResolvedType> ch = self.chain(name);
+		Vector<ResolvedType> found = [];
+		Set<string> seen = Set<string>();
+		for (i64 i = 0; i < ch.length; i += 1) {
+			seen.add(ch[i].name);
+			if (i > 0) {
+				found.push(ch[i]);
+			}
+		}
+		Vector<string> wanted = [];
+		for t in ch {
+			for imp in t.implementsTypes {
+				wanted.push(imp);
+			}
+		}
+		i64 wi = 0;
+		while (wi < wanted.length) {
+			string each = wanted[wi];
+			wi += 1;
+			if (seen.has(each)) {
+				continue;
+			}
+			ResolvedType? t = self.get(each);
+			if (t != null && t.isUser) {
+				seen.add(each);
+				found.push(t);
+				for imp in t.implementsTypes {
+					wanted.push(imp);
+				}
+			}
+		}
+		return found;
+	}
+
+	public bool subtype(string found, string wanted) {
+		ResolvedType? one = self.get(found);
+		ResolvedType? other = self.get(wanted);
+		if (one == null || other == null) {
+			return false;
+		}
+		string b1 = one.baseType || one.name;
+		string b2 = other.baseType || other.name;
+		if (b1 == b2) {
+			bool diffForbids = one.forbids.length != other.forbids.length;
+			if (!diffForbids) {
+				for (i64 i = 0; i < one.forbids.length; i += 1) {
+					if (!other.forbids.has(one.forbids.get(i))) {
+						diffForbids = true;
+						break;
+					}
+				}
+			}
+			if (!diffForbids) {
+				return false;
+			}
+			if (!allowsQualifiers(self.language, one.forbids, other.forbids)) {
+				return false;
+			}
+			bool otherInBox = true;
+			for (i64 i = 0; i < other.forbids.length; i += 1) {
+				if (!self.language.boxEffects.has(other.forbids.get(i))) {
+					otherInBox = false;
+					break;
+				}
+			}
+			return otherInBox || endsLaterForbids(self.language, other.forbids) || !endsLaterForbids(self.language, one.forbids);
+		}
+		string? io1 = one.instanceOf;
+		string? io2 = other.instanceOf;
+		if (io1 != null && io2 != null && io1 == io2) {
+			ResolvedType? gen = self.generic[io1];
+			if (gen != null && gen.variadic != null) {
+				return false;
+			}
+			if (one.arguments.length != other.arguments.length) {
+				return false;
+			}
+			for (i64 i = 0; i < one.arguments.length; i += 1) {
+				string g = one.arguments.valueAt(i);
+				string e = other.arguments.valueAt(i);
+				if (g != e && !self.subtype(g, e)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		bool inInh = false;
+		for inh in self.inherited(found) {
+			if (inh.name == other.name) {
+				inInh = true;
+				break;
+			}
+		}
+		return inInh && preservesReadOnly(self, one, other);
+	}
+
+	public Vector<(ResolvedType, Vector<(string, FnSig)>)> virtualTable(string name) {
+		Vector<ResolvedType> ch = self.chain(name);
+		Vector<ResolvedType> inh = self.inherited(name);
+		Vector<ResolvedType> order = [];
+		for (i64 i = ch.length - 1; i >= 0; i -= 1) {
+			order.push(ch[i]);
+		}
+		for (i64 i = ch.length > 0 ? ch.length - 1 : 0; i < inh.length; i += 1) {
+			order.push(inh[i]);
+		}
+		Vector<(ResolvedType, Vector<(string, FnSig)>)> out = [];
+		for t in order {
+			Vector<string> words = t.functions.keys();
+			words.sort();
+			Vector<(string, FnSig)> vfns = [];
+			for w in words {
+				Vector<FnSig>? flist = t.functions[w];
+				if (flist != null) {
+					for fn in flist {
+						if (fn.isVirtual) {
+							vfns.push((w, fn));
+						}
+					}
+				}
+			}
+			out.push((t, vfns));
+		}
+		return out;
+	}
+
+	public (ResolvedType, FnSig)? usedMethod(string name, string word, i64? arity = null, string accessor = "") {
+		for t in self.chain(name) {
+			Vector<FnSig>? flist = t.functions[word];
+			if (flist != null) {
+				for fn in flist {
+					if (fn.accessor == accessor && (arity == null || fn.parameters.length == arity)) {
+						return (t, fn);
+					}
+				}
+			}
+		}
+		return null;
+	}
+}

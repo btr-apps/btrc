@@ -1,0 +1,914 @@
+//! `.btrd` language loader and feature/overload resolver, mirroring `loader.py` and `languages.py`.
+
+import Library.System.Path;
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+
+void resolveTargets(Language lang) {
+	Map<string, Declaration> targetDecls = {};
+	for (i64 i = 0; i < lang.targets.length; i += 1) {
+		string tname = lang.targets.keyAt(i);
+		Declaration? td = lang.targets.valueAt(i).target;
+		if (td != null) {
+			targetDecls[tname] = td;
+		}
+	}
+	for pair in extendedChain("target", targetDecls) {
+		var (name, parent) = pair;
+		TargetFile? pfile = lang.targets[parent];
+		TargetFile? cfile = lang.targets[name];
+		if (pfile == null || cfile == null) {
+			continue;
+		}
+		Declaration? pdecl = pfile.target;
+		Declaration? cdecl = cfile.target;
+		if (pdecl == null || cdecl == null) {
+			continue;
+		}
+		Set<string> cSingle = Set<string>();
+		for a in cdecl.annotations {
+			if (isSingleTargetAnnotation(a.name)) {
+				cSingle.add(a.name);
+			}
+		}
+		Vector<Annotation> mergedAnns = [];
+		for a in pdecl.annotations {
+			if (a.name != "default" && a.name != "extends" && a.name != "partial" && !cSingle.has(a.name)) {
+				mergedAnns.push(a);
+			}
+		}
+		mergedAnns.extend(cdecl.annotations);
+		cdecl.annotations = mergedAnns;
+		for (i64 gi = 0; gi < pfile.templates.length; gi += 1) {
+			string group = pfile.templates.keyAt(gi);
+			Map<string, Vector<Declaration>> theirs = pfile.templates.valueAt(gi);
+			Map<string, Vector<Declaration>>? ownOpt = cfile.templates[group];
+			Map<string, Vector<Declaration>> own = ownOpt != null ? ownOpt : {};
+			Vector<string> ownKeys = own.keys();
+			Map<string, Vector<Declaration>> merged = {};
+			for (i64 ti = 0; ti < theirs.length; ti += 1) {
+				string each = theirs.keyAt(ti);
+				i64 idxInOwn = ownKeys.indexOf(each);
+				if (idxInOwn >= 0) {
+					for (i64 bi = 0; bi < idxInOwn; bi += 1) {
+						string bk = ownKeys[bi];
+						if (!theirs.has(bk)) {
+							Vector<Declaration>? bv = own[bk];
+							if (bv != null) {
+								merged[bk] = bv;
+							}
+						}
+					}
+				}
+				Vector<Declaration>? ov = own[each];
+				merged[each] = ov != null ? ov : theirs.valueAt(ti);
+			}
+			for (i64 oi = 0; oi < own.length; oi += 1) {
+				merged[own.keyAt(oi)] = own.valueAt(oi);
+			}
+			cfile.templates[group] = merged;
+		}
+	}
+}
+
+void resolveFeature(Language lang, Feature feature) {
+	string where = f"{feature.where}: '{feature.name}'";
+	Annotation? shorthand = feature.annotation("reducible");
+	Annotation? irr = feature.annotation("irreducible");
+	Annotation? implicit = feature.annotation("coercion");
+	Annotation? setter = feature.annotation("assignTarget");
+	Annotation? errAnn = feature.annotation("compileError");
+	Annotation? syntax = irr != null ? irr : shorthand;
+	Annotation? overload = feature.annotation("overload");
+	Annotation? gen = feature.annotation("synthesized");
+	if (gen != null) {
+		Set<string> gwords = gen.words();
+		feature.generated = gwords.isEmpty ? "" : gwords.get(0);
+	}
+	feature.precedence = syntax != null ? syntax.number("precedence") : null;
+	feature.right = syntax != null && syntax.words().has("right");
+	if (feature.of != null && (lang.generic.has(feature.result) || lang.preludeGeneric.has(feature.result))) {
+		feature.result = f"{feature.result}<{feature.of}>";
+		feature.of = null;
+	}
+	if (feature.result == "Function" || feature.result == "Arguments") {
+		feature.kind = feature.result;
+		feature.namedArgument = feature.annotation("namedArgument") != null;
+	} else {
+		feature.kind = VALUE_KIND;
+		if (lang.kinds.contains(feature.result) || feature.result == TYPE_KIND) {
+			feature.kind = feature.result;
+		}
+	}
+	if (overload != null && feature.kind == "Function") {
+		feature.overloads = overload.texts();
+		feature.overloadCategory = overload.namedText("category");
+	} else if (overload != null) {
+		feature.derived = true;
+		feature.last = !overload.values.isEmpty;
+	}
+	string? featOf = feature.of;
+	if (feature.kind == TYPE_KIND && featOf != null && !feature.generics.has(featOf)) {
+		var (head, written) = splitType(featOf);
+		bool named = false;
+		for p in feature.parameters {
+			if (p.kind == "TypeName" && p.of == head) {
+				named = true;
+			}
+		}
+		string key = named ? "" : head;
+		if (!lang.spelled.has(key)) {
+			lang.spelled[key] = feature;
+		}
+		if (!named) {
+			TypeInfo? ginfo = lang.generic[head];
+			if (ginfo != null) {
+				i64 req = written.length - (feature.variadic != null ? 1 : 0);
+				if (req > ginfo.minArgs) {
+					ginfo.minArgs = req;
+				}
+			}
+		}
+	}
+	Vector<string> names = [];
+	for p in feature.parameters {
+		names.push(p.name);
+		if (p.of != null && (lang.generic.has(p.kind) || lang.preludeGeneric.has(p.kind))) {
+			p.kind = f"{p.kind}<{p.of}>";
+			p.of = null;
+		}
+		bool isTyped = lang.typed(p.kind, feature.generics);
+		p.takes = lang.kinds.contains(p.kind) ? "code" : (isTyped ? "value" : p.kind);
+		lang.meta.check(p.annotations, p.takes);
+		Annotation? sub = p.annotation("subtype");
+		if (sub != null && !sub.values.isEmpty) {
+			p.subtype = lang.qualify(annValueText(sub.values[0]));
+		}
+		if (p.has("declares")) {
+			feature.declares.push(p.takes);
+		}
+	}
+	if (errAnn != null && shorthand != null) {
+		feature.errorTexts = errAnn.texts();
+	}
+	parseFeaturePattern(feature, syntax, names, where);
+	for (i64 i = 0; i < feature.parameters.length; i += 1) {
+		if (feature.parameters[i].has("parts") || feature.parameters[i].has("tests")) {
+			feature.repeats.add(i);
+		}
+	}
+	Annotation? ctx = feature.annotation("contextual");
+	if (ctx != null) {
+		for v in ctx.values {
+			feature.contextual.add(annValueText(v));
+		}
+	}
+	feature.defaultArgument = feature.generated == "defaultArgument";
+	feature.defaultValue = feature.annotation("defaultValue") != null;
+	for p in feature.parameters {
+		if (p.has("loop")) {
+			feature.loops = true;
+			Annotation? la = p.annotation("loop");
+			if (la != null && !la.values.isEmpty && feature.endless.isEmpty) {
+				feature.endless = annValueText(la.values[0]);
+			}
+		}
+	}
+	if (setter != null) {
+		feature.setterFor = annValueText(setter.values[0]);
+		feature.part = setter.namedText("part");
+		feature.partCall = setter.namedText("around");
+	}
+	for (i64 i = 0; i < feature.parameters.length; i += 1) {
+		Parameter p = feature.parameters[i];
+		bool isUnw = false;
+		for a in p.annotations {
+			if (isUnwrittenAnnotation(a.name)) {
+				isUnw = true;
+				break;
+			}
+		}
+		if (!isUnw && ((p.has("super") && !p.has("memberOf")) || ((p.has("binds") || p.has("variant")) && p.takes == "Number") || (p.has("result") && p.takes == "Variable"))) {
+			isUnw = true;
+		}
+		if (isUnw) {
+			feature.unwritten.push(i);
+		}
+		if (p.takes == "Function" && !p.has("declares") && !p.has("defaultValue")) {
+			feature.calls.push(i);
+			if (feature.callee == null && !isUnw && !p.has("memberOf")) {
+				feature.callee = i;
+			}
+		}
+		if (p.has("super") && !p.has("memberOf")) {
+			feature.inherits = true;
+		}
+		if (p.has("counted") && feature.counted == null) {
+			feature.counted = i;
+		}
+	}
+	feature.cast = implicit != null && implicit.words().has("subtype");
+	feature.table = feature.generated == "virtualTable";
+	Annotation? endsAnn = feature.annotation("terminates");
+	feature.exits = (endsAnn != null && endsAnn.values.isEmpty && endsAnn.named.isEmpty) || feature.annotation("exits") != null;
+	Map<i64, i64> positions = {};
+	for (i64 pos = 0; pos < feature.order.length; pos += 1) {
+		positions[feature.order[pos]] = pos;
+	}
+	for (i64 i = 0; i < feature.parameters.length; i += 1) {
+		Parameter p = feature.parameters[i];
+		Annotation? wt = p.annotation("whenTrue");
+		Annotation? wf = p.annotation("whenFalse");
+		Annotation? gAnn = wt != null ? wt : wf;
+		if (gAnn != null && !gAnn.values.isEmpty) {
+			i64 targetIdx = names.indexOf(annValueText(gAnn.values[0]));
+			i64? targetPos = positions[targetIdx];
+			if (targetPos != null) {
+				feature.condition = targetPos;
+				p.guard = wt != null;
+			}
+		}
+	}
+	if (shorthand == null) {
+		Vector<i64> places = [];
+		Vector<i64> kept = [];
+		for (i64 i = 0; i < feature.parameters.length; i += 1) {
+			Parameter p = feature.parameters[i];
+			if (p.has("lvalue") || (p.has("declares") && p.takes == "Variable")) {
+				places.push(i);
+			}
+		}
+		if (!places.isEmpty) {
+			Parameter firstPlace = feature.parameters[places[0]];
+			string? fpOf = firstPlace.of;
+			for (i64 i = 0; i < feature.parameters.length; i += 1) {
+				Parameter p = feature.parameters[i];
+				if (p.has("retains") && (p.kind == firstPlace.kind || (fpOf != null && p.kind == fpOf))) {
+					kept.push(i);
+				}
+			}
+		}
+		for pl in places {
+			i64? k = (places.length == 1 && kept.length == 1) ? kept[0] : null;
+			feature.assigns.push((pl, k));
+		}
+	}
+	feature.accessor = firstWordOf(feature.annotation("accessor"));
+	feature.logic = firstWordOf(feature.annotation("logic"));
+	feature.contract = firstWordOf(feature.annotation("contract"));
+	feature.callable = firstWordOf(feature.annotation("callable"));
+	feature.bounds = firstWordOf(feature.annotation("bounds"));
+	feature.proven = firstWordOf(feature.annotation("proven"));
+	feature.closes = feature.annotation("closes") != null;
+	feature.constraint = feature.annotation("constraint") != null;
+	feature.alignWrap = feature.annotation("align") != null;
+	feature.mutatingWrap = feature.annotation("mutating") != null;
+	Annotation? exh = feature.annotation("exhaustive");
+	if (exh != null && !exh.words().has("wildcard")) {
+		for (i64 i = 0; i < feature.parameters.length; i += 1) {
+			if (feature.parameters[i].has("matches") && feature.parameters[i].takes == "value") {
+				feature.scrutinee = i;
+				break;
+			}
+		}
+	}
+	Annotation? effAnn = feature.annotation("effect");
+	if (effAnn != null) {
+		for v in effAnn.values {
+			feature.effects.push(annValueText(v));
+		}
+	}
+	Annotation? forbAnn = feature.annotation("forbids");
+	if (forbAnn != null) {
+		for v in forbAnn.values {
+			feature.forbids.push(annValueText(v));
+		}
+	}
+	feature.scoped = feature.annotation("scope") != null;
+	feature.ownsResult = feature.annotation("retains") != null;
+	Annotation? hAnn = feature.annotation("handles");
+	if (hAnn != null && !hAnn.values.isEmpty) {
+		feature.hasHandles = true;
+		feature.handlesEffect = annValueText(hAnn.values[0]);
+		feature.handlesGuarded = names.indexOf(hAnn.namedText("guarded") || "");
+		feature.handlesHandlers = names.indexOf(hAnn.namedText("handlers") || "");
+		feature.handlesCleanup = names.indexOf(hAnn.namedText("cleanup") || "");
+	}
+	Annotation? weakAnn = feature.annotation("weak");
+	if (weakAnn != null) {
+		feature.weak = true;
+		if (!weakAnn.values.isEmpty) {
+			feature.weakCategory = annValueText(weakAnn.values[0]);
+		}
+	}
+	Annotation? prvAnn = feature.annotation("proven");
+	if (prvAnn != null) {
+		feature.otherwise = prvAnn.namedText("otherwise");
+	}
+	Annotation? arAnn = feature.annotation("arity");
+	if (arAnn != null && arAnn.values.length >= 2) {
+		i64 pi = names.indexOf(annValueText(arAnn.values[0]));
+		switch (arAnn.values[1]) {
+			case AnnValue.Number(n):
+				i64? iv = n.asI64();
+				if (pi >= 0 && iv != null) {
+					feature.exact[pi] = iv;
+				}
+			default:
+				break;
+		}
+	}
+	Annotation? compAnn = feature.annotation("components");
+	if (compAnn != null) {
+		feature.components = compAnn.texts();
+	}
+	Vector<Annotation> derAnns = [];
+	for a in feature.annotations {
+		if (a.name == "derives") {
+			derAnns.push(a);
+		}
+	}
+	feature.derives = parseDerives(derAnns);
+	if (feature.kind == VALUE_KIND) {
+		feature.result = lang.qualify(feature.result) || feature.result;
+	}
+	for p in feature.parameters {
+		if (p.takes == "value") {
+			p.kind = lang.qualify(p.kind) || p.kind;
+			Annotation? pf = p.annotation("forbids");
+			if (pf != null) {
+				Vector<string> pforb = [];
+				for v in pf.values {
+					pforb.push(annValueText(v));
+				}
+				p.kind = qualifyType(pforb, p.kind);
+			}
+		}
+		if (p.of != null) {
+			p.of = lang.qualify(p.of);
+		}
+	}
+}
+
+string firstWordOf(Annotation? ann) {
+	if (ann == null) {
+		return "";
+	}
+	Set<string> ws = ann.words();
+	return ws.isEmpty ? "" : ws.get(0);
+}
+
+/// Loads `specDir` (`.btrd` schema, language, and target files) and builds its grammar and tables.
+public Language loadLanguage(string specDir) {
+	SchemaMeta meta = SchemaMeta(specDir, true);
+	Language lang = Language(meta);
+	Set<string> featNames = Set<string>();
+	Map<string, string> targetDirs = {};
+	Vector<(string, string)> files = specBtrdFiles(specDir);
+	for pair in files {
+		var (fullPath, rel) = pair;
+		Vector<BtrdItem> items = readBtrdFile(fullPath, rel);
+		Vector<string> targetNames = [];
+		for item in items {
+			switch (item) {
+				case BtrdItem.Decl(d):
+					if (d.keyword == "target") {
+						targetNames.push(d.name);
+					}
+				default:
+					break;
+			}
+		}
+		string parentDir = Path.parent(rel);
+		if (parentDir == ".") {
+			parentDir = "";
+		}
+		string? owner = null;
+		if (!targetNames.isEmpty) {
+			string tname = targetNames[0];
+			if (!lang.targets.has(tname)) {
+				lang.targets[tname] = TargetFile();
+			}
+			string subDir = parentDir.isEmpty ? tname : Path.join(parentDir, tname);
+			targetDirs[subDir] = tname;
+			owner = tname;
+		} else {
+			owner = targetDirs[parentDir];
+		}
+		for item in items {
+			switch (item) {
+				case BtrdItem.Decl(d):
+					lang.declare(d, owner);
+				case BtrdItem.Feat(f):
+					if (owner != null) {
+						throw LanguageError(f"{f.where}: a target's file declares no features");
+					}
+					if (featNames.has(f.name)) {
+						throw LanguageError(f"{f.where}: '{f.name}' is already declared");
+					}
+					lang.meta.check(f.annotations, "feature");
+					lang.features.push(f);
+					featNames.add(f.name);
+			}
+		}
+	}
+	for (i64 i = 0; i < lang.types.length; i += 1) {
+		TypeInfo t = lang.types.valueAt(i);
+		for (i64 c = 0; c < t.categories.length; c += 1) {
+			lang.categories.add(t.categories.get(c));
+		}
+	}
+	for (i64 i = 0; i < lang.generic.length; i += 1) {
+		TypeInfo g = lang.generic.valueAt(i);
+		for (i64 c = 0; c < g.categories.length; c += 1) {
+			lang.categories.add(g.categories.get(c));
+		}
+		if (g.flattens) {
+			lang.flattens.add(g.name);
+		}
+	}
+	resolveTargets(lang);
+	for f in lang.features {
+		for a in f.annotations {
+			if (a.name == "is") {
+				for v in a.values {
+					f.categories.push(annValueText(v));
+				}
+			}
+		}
+		for p in f.parameters {
+			Annotation? va = p.annotation("variant");
+			if (va != null && va.namedText("zeroCategory") != null && lang.limitedZero.isEmpty) {
+				lang.limitedCategories = f.categories.clone();
+				lang.limitedZero = va.namedText("zeroCategory") || "";
+			}
+		}
+	}
+	registerCategories(lang);
+	Set<string> symSet = Set<string>();
+	for (i64 i = 0; i < ALONE_CHARS.length; i += 1) {
+		symSet.add(string.fromByte(ALONE_CHARS.byteAt(i)));
+	}
+	symSet.add(".");
+	for f in lang.features {
+		resolveFeature(lang, f);
+		if (f.kind == "Function") {
+			Annotation? irr = f.annotation("irreducible");
+			if (irr != null) {
+				string opName = irr.text();
+				lang.operators[opName] = f;
+				string? opCat = f.overloadCategory;
+				if (opCat != null) {
+					lang.operatorCategories[opName] = opCat;
+					Annotation? ov = f.annotation("overload");
+					string? keyCat = ov != null ? ov.namedText("key") : null;
+					string? hashMethod = ov != null ? ov.namedText("hash") : null;
+					if (keyCat != null && hashMethod != null) {
+						i64 dot = hashMethod.indexOf(".");
+						string ifaceShort = dot >= 0 ? hashMethod.slice(0, dot) : hashMethod;
+						string ifaceFull = lang.prelude[ifaceShort] || ifaceShort;
+						lang.keys[opName] = KeySpec(keyCat, ifaceFull, hashMethod);
+					}
+				}
+			}
+		}
+		for lit in partLiterals(f.parts) {
+			if (isIdentifier(lit)) {
+				if (!f.contextual.has(lit)) {
+					lang.keywords.add(lit);
+				}
+			} else {
+				symSet.add(lit);
+			}
+		}
+	}
+	for (i64 i = 0; i < lang.lists.length; i += 1) {
+		symSet.add(lang.lists.get(i));
+	}
+	Vector<string> syms = symSet.toVector();
+	syms.sort();
+	lang.symbols = syms;
+	lang.lexTable = LexTable(syms);
+	finishLanguageTables(lang);
+	lang.grammar = Grammar(lang);
+	bindOverloads(lang);
+	return lang;
+}
+
+void registerCategories(Language lang) {
+	Set<string> nonHeap = Set<string>();
+	Set<string> heap = Set<string>();
+	for (i64 i = 0; i < lang.types.length; i += 1) {
+		TypeInfo t = lang.types.valueAt(i);
+		if (!t.heap) {
+			for (i64 c = 0; c < t.categories.length; c += 1) {
+				nonHeap.add(t.categories.get(c));
+			}
+		}
+	}
+	for (i64 i = 0; i < lang.generic.length; i += 1) {
+		TypeInfo g = lang.generic.valueAt(i);
+		for d in g.derives {
+			for r in d.required {
+				lang.categories.add(r);
+			}
+			lang.categories.add(d.grant);
+		}
+		if (!g.counted.isEmpty || g.heap) {
+			for (i64 c = 0; c < g.categories.length; c += 1) {
+				lang.countedCategories.add(g.categories.get(c));
+			}
+		}
+		if (g.heap) {
+			for (i64 c = 0; c < g.categories.length; c += 1) {
+				heap.add(g.categories.get(c));
+			}
+		}
+	}
+	for f in lang.features {
+		for a in f.annotations {
+			if (a.name == "derives") {
+				for v in a.values {
+					lang.categories.add(annValueText(v));
+				}
+				string? gr = a.namedText("grant");
+				if (gr != null) {
+					lang.categories.add(gr);
+				}
+			}
+		}
+		Annotation? ov = f.annotation("overload");
+		if (ov != null) {
+			string? cat = ov.namedText("category");
+			if (cat != null) {
+				lang.categories.add(cat);
+				lang.countedCategories.add(cat);
+			}
+			string? key = ov.namedText("key");
+			if (key != null) {
+				lang.categories.add(key);
+				lang.countedCategories.add(key);
+			}
+		}
+		Annotation? rc = f.annotation("referenceCounted");
+		for p in f.parameters {
+			if (p.has("variant")) {
+				Annotation? va = p.annotation("variant");
+				if (va != null) {
+					for (i64 ni = 0; ni < va.named.length; ni += 1) {
+						lang.categories.add(annValueText(va.named.valueAt(ni)));
+					}
+				}
+			}
+			if (p.kind == "TypeName" && p.has("declares")) {
+				Vector<string> dcats = [];
+				string? pof = p.of;
+				if (pof != null) {
+					string? gc = f.generics[pof];
+					if (gc != null) {
+						dcats.push(gc);
+					}
+				}
+				for c in f.categories {
+					dcats.push(c);
+				}
+				for c in dcats {
+					lang.categories.add(c);
+					if (rc != null) {
+						lang.countedCategories.add(c);
+						if (rc.values.isEmpty) {
+							heap.add(c);
+						} else {
+							nonHeap.add(c);
+						}
+					} else {
+						nonHeap.add(c);
+					}
+				}
+			}
+		}
+	}
+	lang.categories.add(LENGTH_CAT);
+	lang.heapCategories = heap.differenceWith(nonHeap);
+}
+
+void finishLanguageTables(Language lang) {
+	Set<string> allKinds = Set<string>();
+	Set<string> nonEffKinds = Set<string>();
+	Set<string> forbidKinds = Set<string>();
+	Set<string> namedAnnKinds = Set<string>();
+	for f in lang.features {
+		lang.byName[f.name] = f;
+		allKinds.add(f.kind);
+		if (f.annotation("variant") != null) {
+			lang.variantKinds.add(f.kind);
+		}
+		for p in f.parameters {
+			if (p.takes == "Annotation" && !p.has("declares")) {
+				namedAnnKinds.add(f.kind);
+			}
+		}
+		if (f.kind == TYPE_KIND) {
+			for fb in f.forbids {
+				lang.restrictions.add(fb);
+			}
+		}
+		if (!f.forbids.isEmpty) {
+			forbidKinds.add(f.kind);
+		}
+		Annotation? fa = f.annotation("fieldAccessor");
+		if (fa != null) {
+			Set<string> ws = fa.words();
+			if (!ws.isEmpty) {
+				lang.fieldAccessors[ws.get(0)] = f.name;
+			}
+		}
+	}
+	for f in lang.features {
+		if (f.effects.isEmpty && f.forbids.isEmpty && !namedAnnKinds.has(f.kind)) {
+			nonEffKinds.add(f.kind);
+		}
+	}
+	for (i64 i = 0; i < allKinds.length; i += 1) {
+		string k = allKinds.get(i);
+		if (k != VALUE_KIND && k != TYPE_KIND && k != lang.top && !nonEffKinds.has(k)) {
+			lang.effectKinds.add(k);
+			if (!forbidKinds.has(k)) {
+				lang.producedKinds.add(k);
+			}
+		}
+	}
+	for (i64 i = 0; i < lang.types.length; i += 1) {
+		if (lang.types.valueAt(i).isVoid) {
+			lang.voidType = lang.types.keyAt(i);
+			break;
+		}
+	}
+	lang.structural.add(lang.top);
+	Set<string> inType = Set<string>();
+	Set<string> inOther = Set<string>();
+	for f in lang.features {
+		if (f.declares.contains("TypeName")) {
+			for p in f.parameters {
+				if (p.takes == "code") {
+					lang.structural.add(p.kind);
+				}
+			}
+		}
+		string? setFor = f.setterFor;
+		if (setFor != null) {
+			lang.setters[setFor] = f;
+		}
+		if (lang.methodCall == null && f.body == null && f.errorTexts == null && f.parameters.length == 4 && f.parameters[0].takes == "value" && f.parameters[1].takes == "Function" && f.parameters[2].takes == "TypeArguments" && f.parameters[3].takes == "Arguments" && f.parameters[1].has("memberOf") && !f.parameters[1].has("super")) {
+			lang.methodCall = f;
+		}
+		if (f.table && !f.parameters.isEmpty) {
+			lang.tables[f.parameters[0].takes] = f;
+		}
+		Annotation? co = f.annotation("coercion");
+		if (co != null) {
+			if (co.words().has("narrowed")) {
+				lang.narrowed.push(f);
+			} else {
+				lang.implicit.push(f);
+			}
+		}
+		if (f.generated == "temporary") {
+			lang.temporary = f;
+		}
+		if (f.generated == "sequence") {
+			lang.sequence = f;
+		}
+		if (f.namedArgument) {
+			lang.namedArgument = f;
+		}
+		if (f.defaultArgument) {
+			lang.defaultArgument = f;
+		}
+		if (f.generated == "unreachable") {
+			lang.unreachable = f;
+		}
+		if (f.hasHandles) {
+			lang.handler = f;
+			lang.errorEffect = f.handlesEffect;
+		}
+		if (f.generated == "cell") {
+			lang.cell = f;
+		}
+		if (f.mutatingWrap && lang.mutatingFeat == null) {
+			lang.mutatingFeat = f;
+		}
+		if (f.callable == "statements") {
+			lang.blockLambda = f;
+		}
+		if (f.weak && f.declares.contains("Variable")) {
+			lang.weakDeclare = f;
+		}
+		if (f.weak) {
+			for e in f.effects {
+				if (!lang.weakEffects.contains(e)) {
+					lang.weakEffects.push(e);
+				}
+			}
+		}
+		if (f.annotation("lvalue") != null && f.parameters.length == 1 && f.parameters[0].takes == "Variable") {
+			lang.reads = f;
+		}
+		if (lang.member == null && f.annotation("lvalue") != null && f.parameters.length == 2 && f.parameters[0].takes == "value" && f.parameters[1].takes == "Field") {
+			lang.member = f;
+		}
+		if (f.annotation("endsLater") != null) {
+			Set<string> el = Set<string>();
+			for fb in f.forbids {
+				el.add(fb);
+			}
+			lang.endsLater.push(el);
+		}
+		if (f.annotation("waits") != null) {
+			for e in f.effects {
+				lang.waits.add(f"{e}:{f.label}");
+			}
+		}
+		for p in f.parameters {
+			if (p.takes == "String") {
+				lang.texts.add(f.result);
+			}
+			if (p.takes == "code") {
+				if (f.kind == TYPE_KIND) {
+					inType.add(p.kind);
+				} else {
+					inOther.add(p.kind);
+				}
+			}
+			Annotation? wo = p.annotation("without");
+			if (wo != null && !wo.values.isEmpty) {
+				Set<string> effs = Set<string>();
+				for e in f.effects {
+					effs.add(e);
+				}
+				lang.leftOut.push((annValueText(wo.values[0]), effs));
+			}
+		}
+		if (!f.forbids.isEmpty) {
+			if (lang.effectKinds.has(f.kind) || f.kind == TYPE_KIND) {
+				lang.forbidLabels.push((f.forbids, f.label));
+			}
+			Annotation? ce = f.annotation("compileError");
+			if (ce != null && !ce.texts().isEmpty) {
+				lang.advice.push((f.forbids, ce.texts()[0]));
+			}
+		}
+		if (lang.returnStmt == null && f.body == null) {
+			for p in f.parameters {
+				if (p.has("result") && p.takes == "value") {
+					lang.returnStmt = f;
+					break;
+				}
+			}
+		}
+	}
+	lang.forbidLabels.sortBy((a, b) => {
+		var (fa, la) = a;
+		var (fb, lb) = b;
+		if (fa.length != fb.length) {
+			return fb.length - fa.length;
+		}
+		return la < lb ? -1 : (la == lb ? 0 : 1);
+	});
+	lang.typeKinds = inType.differenceWith(inOther);
+	Feature? rs = lang.returnStmt;
+	if (rs != null) {
+		lang.statementKind = rs.kind;
+		for f in lang.features {
+			if (f.body == null && f.kind == rs.kind && f.parameters.length == 1 && f.parameters[0].takes == "value" && f.generics.has(f.parameters[0].kind) && !f.exits) {
+				lang.exprStmt = f;
+				break;
+			}
+		}
+	}
+	Feature? cell = lang.cell;
+	if (cell != null) {
+		for p in cell.parameters {
+			Annotation? ea = p.annotation("effect");
+			if (ea != null) {
+				for v in ea.values {
+					lang.boxEffects.add(annValueText(v));
+				}
+			}
+		}
+	}
+	if (!lang.boxEffects.isEmpty) {
+		for f in lang.features {
+			for p in f.parameters {
+				var (qs, _) = splitQualifiers(p.kind);
+				bool sub = true;
+				for (i64 bi = 0; bi < lang.boxEffects.length; bi += 1) {
+					if (!qs.contains(lang.boxEffects.get(bi))) {
+						sub = false;
+						break;
+					}
+				}
+				if (sub) {
+					var (h, _) = splitType(f.result);
+					lang.tasks.add(h);
+				}
+			}
+		}
+	}
+	Feature? bl = lang.blockLambda;
+	if (bl != null) {
+		string bk = "";
+		for p in bl.parameters {
+			if (p.has("body")) {
+				bk = p.kind;
+				break;
+			}
+		}
+		for f in lang.features {
+			if (f.body == null && f.kind == bk && f.parameters.length == 1 && (f.scoped || f.parameters[0].has("scope"))) {
+				lang.blockFeat = f;
+				break;
+			}
+		}
+		var (bh, _) = splitType(bl.result);
+		TypeInfo? ct = lang.generic[bh];
+		if (ct != null) {
+			lang.closureCategory = ct.category || "";
+		}
+	}
+	for f in lang.implicit {
+		var (h, _) = splitType(f.result);
+		TypeInfo? g = lang.generic[h];
+		if (g != null) {
+			string? gcat = g.category;
+			if (gcat != null) {
+				lang.wraps.add(gcat);
+			}
+		}
+	}
+}
+
+void bindOverloads(Language lang) {
+	Grammar? g = lang.grammar;
+	if (g == null) {
+		return;
+	}
+	Map<string, (i64, i64)> bySyntax = {};
+	for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+		Feature f = g.patterns[pat][0];
+		Annotation? syn = f.annotation("irreducible") || f.annotation("reducible");
+		if (syn != null && f.kind == VALUE_KIND) {
+			string txt = syn.text();
+			if (!bySyntax.has(txt)) {
+				i64 ops = 0;
+				for idx in f.order {
+					if (f.parameters[idx].takes == "value") {
+						ops += 1;
+					}
+				}
+				bySyntax[txt] = (pat, ops - 1);
+			}
+		}
+	}
+	Map<string, i64> bySetter = {};
+	for (i64 i = 0; i < lang.setters.length; i += 1) {
+		Feature sf = lang.setters.valueAt(i);
+		i64 ops = 0;
+		for p in sf.parameters {
+			if (p.takes == "value") {
+				ops += 1;
+			}
+		}
+		bySetter[sf.name] = ops - 1;
+	}
+	for (i64 i = 0; i < lang.operators.length; i += 1) {
+		string opName = lang.operators.keyAt(i);
+		Feature f = lang.operators.valueAt(i);
+		string? fof = f.of;
+		string? fixed = (fof == null || f.generics.has(fof)) ? null : fof;
+		for target in f.overloads {
+			(i64, i64)? synHit = bySyntax[target];
+			if (synHit != null) {
+				var (pat, arity) = synHit;
+				lang.patternOperators[pat] = PatternOperatorInfo(opName, arity, f.overloadCategory, fixed);
+				f.arities.add(arity);
+			} else {
+				i64? setArity = bySetter[target];
+				if (setArity != null) {
+					lang.setterOperators[target] = PatternOperatorInfo(opName, setArity, f.overloadCategory, fixed);
+					f.arities.add(setArity);
+				}
+			}
+		}
+	}
+	for (i64 i = 0; i < lang.patternOperators.length; i += 1) {
+		i64 pat = lang.patternOperators.keyAt(i);
+		for f in g.patterns[pat] {
+			lang.opFeats.add(f.name);
+		}
+	}
+}

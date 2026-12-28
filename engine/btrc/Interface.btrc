@@ -1,0 +1,514 @@
+//! Declaration interface extraction (`interface.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.Meta;
+import Btrcc.Reader;
+
+void variantInterface(Language lang, Vector<(Parameter, AstNode)> params, DeclInterface found) {
+	string owner = found.name || "";
+	string access = found.access;
+	for pair in params {
+		var (p, ch) = pair;
+		if (p.has("declares") && p.kind == "Field" && ch.tag == AST_LEAF) {
+			string? lit = null;
+			bool neg = false;
+			for op in params {
+				var (p2, c2) = op;
+				if (p2.kind == "Number" && c2.tag == AST_LEAF) {
+					lit = c2.text;
+					neg = p2.has("negative");
+					break;
+				}
+			}
+			found.fields.push(FieldDecl(ch.text, owner, access, false, ch.at, false));
+			found.rawVariants.push(RawVariant(ch.text, ch.at, lit, neg));
+		} else if (p.has("declares") && p.kind == "Function" && ch.tag == AST_LEAF) {
+			DeclInterface sub = DeclInterface();
+			sub.name = ch.text;
+			sub.access = access;
+			for op in params {
+				var (p2, c2) = op;
+				if (p2.takes == "code") {
+					for item in astNodes(c2) {
+						if (item.tag == AST_NODE) {
+							extractInterface(lang, item, sub, access);
+						}
+					}
+				}
+			}
+			for e in sub.errors {
+				found.errors.push(e);
+			}
+			if (sub.parameters.isEmpty) {
+				found.errors.push((ch.at, f"'{ch.text}' needs at least one parameter"));
+			}
+			found.rawVariants.push(RawVariant(ch.text, ch.at, null, false, sub.parameters, sub.labels, sub.defaults));
+		}
+	}
+}
+
+public void extractInterface(Language lang, AstNode node, DeclInterface found, string access = "", bool inlined = false, string accessor = "", bool weak = false, bool closes = false, (i64, i64?)? rng = null, bool mut = false, i64 align = 0) {
+	Grammar? g = lang.grammar;
+	if (g == null || node.tag != AST_NODE) {
+		return;
+	}
+	Feature feature = g.patterns[node.pattern][0];
+	Vector<(Parameter, AstNode)> params = childrenOf(lang, node);
+	string said = "";
+	if (feature.annotation("public") != null) {
+		said = "public";
+	} else if (feature.annotation("private") != null) {
+		said = "private";
+	}
+	if (said.isEmpty) {
+		for pair in params {
+			var (_, ch) = pair;
+			for each in astNodes(ch) {
+				if (each.tag == AST_NODE && each.children.isEmpty) {
+					Feature wf = g.patterns[each.pattern][0];
+					if (wf.annotation("public") != null) {
+						said = "public";
+						break;
+					} else if (wf.annotation("private") != null) {
+						said = "private";
+						break;
+					}
+				}
+			}
+			if (!said.isEmpty) {
+				break;
+			}
+		}
+	}
+	if (!said.isEmpty && !access.isEmpty && !node.children.isEmpty) {
+		found.errors.push((node.at, f"a declaration says once who can use it, and '{feature.label}' says it again"));
+	}
+	string curAccess = !said.isEmpty ? said : access;
+	bool isInline = feature.annotation("inline") != null;
+	string acc = feature.accessor;
+	bool isDerivesWrap = !feature.derives.isEmpty && !feature.declares.contains("TypeName");
+	Annotation? exportedAnn = feature.annotation("exported");
+	if ((isInline && inlined) || (feature.weak && weak) || (feature.closes && closes) || (feature.mutatingWrap && mut) || (feature.alignWrap && align != 0) || (isDerivesWrap && found.layoutName != null) || (exportedAnn != null && found.exported != null)) {
+		found.errors.push((node.at, f"'{feature.label}' is already on this declaration"));
+	}
+	if (!acc.isEmpty && !accessor.isEmpty) {
+		found.errors.push((node.at, f"'{feature.label}' can't be combined with another property accessor"));
+	}
+	bool curInline = isInline || inlined;
+	string curAccessor = !acc.isEmpty ? acc : accessor;
+	bool curWeak = feature.weak || weak;
+	bool curCloses = feature.closes || closes;
+	bool curMut = feature.mutatingWrap || mut;
+	i64 curAlign = align;
+	(i64, i64?)? curRng = rng;
+	if (isDerivesWrap) {
+		found.layoutName = feature.name;
+	}
+	Vector<i64> intNums = [];
+	for pair in params {
+		var (p, ch) = pair;
+		if (p.takes == "Number" && ch.tag == AST_LEAF) {
+			NumBound nb = parseNumberLiteral(ch.text);
+			if (!nb.isFloat) {
+				intNums.push(nb.isNeg ? -i64(nb.mag) : i64(nb.mag));
+			}
+		}
+	}
+	if (feature.alignWrap && !intNums.isEmpty) {
+		curAlign = intNums[0];
+		if (curAlign < 1 || curAlign > 4096 || (curAlign & (curAlign - 1)) != 0) {
+			found.errors.push((node.at, f"alignment must be a power of two from 1 to 4096, not {curAlign}"));
+			curAlign = -1;
+		}
+	}
+	bool hasEffBeforeLast = false;
+	for (i64 pi = 0; pi + 1 < feature.parameters.length; pi += 1) {
+		if (lang.effectKinds.has(feature.parameters[pi].kind)) {
+			hasEffBeforeLast = true;
+			break;
+		}
+	}
+	bool isEffectWrap = !feature.order.isEmpty && feature.parameters[feature.order[feature.order.length - 1]].kind == feature.kind && hasEffBeforeLast;
+	if (isEffectWrap) {
+		for (i64 pi = 0; pi + 1 < params.length; pi += 1) {
+			var (p, ch) = params[pi];
+			if (lang.effectKinds.has(p.kind) && ch.tag == AST_NODE) {
+				collectEffectsAst(lang, ch, found.effects, found.forbids);
+				found.promises.push(g.patterns[ch.pattern][0].name);
+			}
+		}
+	} else {
+		for e in feature.effects {
+			if (!found.effects.contains(e)) {
+				found.effects.push(e);
+			}
+		}
+		for fb in feature.forbids {
+			if (!found.forbids.contains(fb)) {
+				found.forbids.push(fb);
+			}
+		}
+	}
+	if (feature.annotation("test") != null) {
+		found.testLimits = !intNums.isEmpty ? intNums : [0];
+	}
+	if (exportedAnn != null && !exportedAnn.values.isEmpty) {
+		for pair in params {
+			var (p, ch) = pair;
+			if (p.takes == "String" && ch.tag == AST_LEAF && ch.text.length >= 2) {
+				found.exported = (ch.text.slice(1, ch.text.length - 1), annValueText(exportedAnn.values[0]));
+				break;
+			}
+		}
+	}
+	i64 fieldsBefore = found.fields.length;
+	Map<string, string> writtenTypes = {};
+	for pair in params {
+		var (p, ch) = pair;
+		if (p.kind == TYPE_KIND) {
+			string? pof = p.of;
+			if (pof != null) {
+				writtenTypes[pof] = writtenType(lang, ch);
+			}
+		}
+	}
+	string? valConst = null;
+	for pair in params {
+		var (p, ch) = pair;
+		if (p.takes == "value" && ch.tag == AST_NODE) {
+			string c = constantExpr(lang, ch);
+			if (c.isEmpty) {
+				c = quotedExpr(lang, ch);
+			}
+			if (!c.isEmpty) {
+				valConst = c;
+			}
+			break;
+		}
+	}
+	bool hasBodyOrDecl = false;
+	bool hasSelf = false;
+	bool hasBodyParam = false;
+	bool hasVirtParam = false;
+	for p in feature.parameters {
+		if (p.has("body") || p.has("declares")) {
+			hasBodyOrDecl = true;
+		}
+		if (p.has("self")) {
+			hasSelf = true;
+		}
+		if (p.has("body")) {
+			hasBodyParam = true;
+		}
+		if (p.has("virtual")) {
+			hasVirtParam = true;
+		}
+	}
+	if (hasBodyOrDecl) {
+		if (found.label.isEmpty) {
+			found.label = feature.label;
+		}
+		if (feature.annotation("entry") != null) {
+			found.entry = true;
+		}
+	}
+	if (hasSelf) {
+		found.isObject = true;
+	}
+	if (hasBodyParam || feature.annotation("extern") != null) {
+		found.hasBody = true;
+	}
+	if (feature.annotation("constructor") != null) {
+		found.isConstructor = true;
+	}
+	if (feature.annotation("abstract") != null) {
+		found.isAbstract = true;
+	}
+	if (feature.annotation("overrides") != null) {
+		found.overrides = true;
+	}
+	if (feature.annotation("native") != null && feature.declares.contains("Function")) {
+		found.hasNativeNames = true;
+	}
+	if (feature.constraint) {
+		AstNode? tnNode = null;
+		AstNode? catNode = null;
+		for pair in params {
+			var (p, ch) = pair;
+			if (p.takes == "TypeName") {
+				tnNode = ch;
+			} else if (p.takes == "OfType") {
+				catNode = ch;
+			}
+		}
+		if (tnNode != null && catNode != null) {
+			found.rawConstraints.push((tnNode.text, catNode.text, tnNode.at));
+		}
+	}
+	if (feature.bounds == "min" && intNums.length == 1) {
+		curRng = (intNums[0], null);
+	} else if (feature.bounds == "range" && intNums.length == 2) {
+		curRng = (intNums[0], intNums[1]);
+	}
+	if (!feature.proven.isEmpty) {
+		Vector<string> pnames = [];
+		for pair in params {
+			var (p, ch) = pair;
+			if (p.takes == "Name" && ch.tag == AST_LEAF) {
+				pnames.push(ch.text);
+			}
+		}
+		if (!pnames.isEmpty) {
+			found.proven.push((feature.proven, pnames.length == 2 ? pnames[0] : "", pnames[pnames.length - 1]));
+		}
+	}
+	if (feature.annotation("variant") != null) {
+		variantInterface(lang, params, found);
+		return;
+	}
+	for pair in params {
+		var (p, ch) = pair;
+		if (p.has("body") || (isEffectWrap && p.kind != feature.kind)) {
+			continue;
+		}
+		bool hasOfTypeCat = false;
+		string? genCat = null;
+		if (p.has("declares") && p.kind == "TypeName") {
+			for op in params {
+				var (p2, c2) = op;
+				if (p2.kind == "OfType" && p2.of == p.of) {
+					hasOfTypeCat = true;
+					Vector<AstNode> ns = astNodes(c2);
+					if (!ns.isEmpty && ns[0].tag == AST_LEAF) {
+						genCat = ns[0].text;
+					}
+					break;
+				}
+			}
+		}
+		if (p.has("declares") && p.kind == "TypeName" && hasOfTypeCat) {
+			found.rawGenerics.push((ch.text, genCat, ch.at));
+		} else if (p.has("declares") && (p.kind == "Function" || p.kind == "TypeName" || feature.kind == lang.top)) {
+			Annotation? rcAnn = feature.annotation("referenceCounted");
+			found.name = p.kind == "Annotation" ? f"@{ch.text}" : ch.text;
+			found.token = ch.at;
+			found.access = curAccess;
+			found.feature = feature.name;
+			found.kind = feature.annotation("alias") == null ? p.kind : TYPE_KIND;
+			string? pof = p.of;
+			found.result = pof != null ? (writtenTypes[pof] || pof) : null;
+			found.categories = [];
+			if (pof != null) {
+				string? gc = feature.generics[pof];
+				if (gc != null) {
+					found.categories.push(gc);
+				}
+			}
+			for cat in feature.categories {
+				found.categories.push(cat);
+			}
+			if (rcAnn == null) {
+				found.referenceCounted = -1;
+			} else if (!rcAnn.values.isEmpty) {
+				found.referenceCounted = 0; // value struct
+			} else {
+				found.referenceCounted = 1; // heap class
+			}
+			string? consKind = lang.constructed;
+			found.constructed = false;
+			if (consKind != null) {
+				for fp in feature.parameters {
+					if (fp.kind == consKind) {
+						found.constructed = true;
+						break;
+					}
+				}
+			}
+			if (p.kind == "Function") {
+				bool isVirt = hasVirtParam && curAccess != "private" && !curInline && found.rawConstraints.isEmpty && found.testLimits == null;
+				found.isVirtual = isVirt;
+				found.isInline = curInline;
+				found.isMutating = curMut;
+				found.accessor = curAccessor;
+				found.closes = curCloses;
+				if (curAccessor != "set" && curRng != null) {
+					found.resultRange = curRng;
+				}
+				curCloses = false;
+				curRng = null;
+			}
+			if (p.kind == "TypeName") {
+				if (curAlign > 0) {
+					found.align = curAlign;
+				}
+				curAccess = "";
+				curAccessor = "";
+				curInline = false;
+				curWeak = false;
+				curCloses = false;
+				curMut = false;
+				curRng = null;
+				curAlign = 0;
+				for fp in feature.parameters {
+					Annotation? va = fp.annotation("variant");
+					if (va != null) {
+						string? sc = va.namedText("category");
+						if (sc != null) {
+							found.spareCategory = sc;
+						}
+						string? zc = va.namedText("zeroCategory");
+						if (zc != null) {
+							found.zeroCategory = zc;
+						}
+					}
+				}
+			}
+			if (p.kind == "Variable") {
+				found.whole = valConst;
+			}
+		} else if (p.has("declares") && p.kind == "Field") {
+			AstNode? initTree = null;
+			AstNode? typeTree = null;
+			for op in params {
+				var (p2, c2) = op;
+				if (p2.takes == "value" && !astNodes(c2).isEmpty && initTree == null) {
+					initTree = c2;
+				}
+				if (p2.kind == TYPE_KIND && typeTree == null) {
+					typeTree = c2;
+				}
+			}
+			string? pof = p.of;
+			string ft = pof != null ? (writtenTypes[pof] || pof) : "";
+			found.fields.push(FieldDecl(ch.text, ft, curAccess, initTree == null, ch.at, curWeak, typeTree, initTree));
+		} else if (p.has("declares") && p.kind == "Variable" && found.kind == "TypeName") {
+			string? pof = p.of;
+			string ft = pof != null ? (writtenTypes[pof] || pof) : "";
+			found.staticFields.push(StaticFieldDecl(ch.text, ft, curAccess, p.has("immutable"), ch.at));
+			if (p.has("immutable") && valConst != null) {
+				found.wholes[ch.text] = (ft, curAccess, valConst);
+			}
+		} else if (p.has("trace") && ch.tag == AST_LEAF) {
+			found.traced.push(ch.text);
+		} else if (p.has("declares") && ch.tag == AST_LEAF) {
+			Annotation? givAnn = p.annotation("given");
+			string? pof = p.of;
+			string pt = pof != null ? (writtenTypes[pof] || pof) : "";
+			if (givAnn != null && !givAnn.values.isEmpty) {
+				pt = f"{annValueText(givAnn.values[0])}<{pt}>";
+			}
+			i64 paramIdx = found.parameters.length;
+			found.parameters.push(pt);
+			found.labels.push(ch.text);
+			if (curCloses) {
+				found.closesParams.push(paramIdx);
+			}
+			if (curRng != null) {
+				var (rlo, rhi) = curRng;
+				found.paramRanges.push((paramIdx, rlo, rhi));
+			}
+			if (feature.defaultValue) {
+				found.defaults.push(paramIdx);
+				for op in params {
+					var (p2, c2) = op;
+					if (p2.takes == "value") {
+						found.defaultConstants.push(settledDefault(lang, c2));
+						if (c2.tag == AST_NODE) {
+							Feature gf = g.patterns[c2.pattern][0];
+							bool hasPlace = false;
+							for gp in gf.parameters {
+								if (gp.has("place")) {
+									hasPlace = true;
+									break;
+								}
+							}
+							if (hasPlace) {
+								found.placed[paramIdx] = [f"{c2.pattern}"];
+							}
+						}
+						break;
+					}
+				}
+			}
+			if (found.hasNativeNames) {
+				found.nativeNames.push(ch.text);
+			}
+		}
+		if (p.has("extends")) {
+			string? pof = p.of;
+			string? et = pof != null ? writtenTypes[pof] : null;
+			if (et != null && !et.isEmpty) {
+				found.extendsType = et;
+			}
+		}
+		if (p.has("underlying")) {
+			string? pof = p.of;
+			string? ut = pof != null ? writtenTypes[pof] : null;
+			if (ut != null && !ut.isEmpty) {
+				found.underlying = ut;
+			}
+		}
+		if (p.has("implements")) {
+			string? pof = p.of;
+			string? it = pof != null ? writtenTypes[pof] : null;
+			if (it != null && !it.isEmpty) {
+				found.implementsTypes.push(it);
+			}
+		}
+		if (lang.variantKinds.has(p.kind) && astNodes(ch).isEmpty) {
+			string nm = found.name || "";
+			found.errors.push((node.at, f"'{nm}' needs at least one variant"));
+		}
+		if (p.takes == "value" || p.takes == TYPE_KIND) {
+			continue;
+		}
+		for each in astNodes(ch) {
+			if (each.tag == AST_NODE && lang.producedKinds.has(p.kind) && !isEffectWrap) {
+				collectEffectsAst(lang, each, found.effects, found.effects);
+			} else if (each.tag == AST_NODE) {
+				extractInterface(lang, each, found, curAccess, curInline, curAccessor, curWeak, curCloses, curRng, curMut, curAlign);
+			}
+		}
+	}
+	bool isImm = feature.annotation("immutable") != null;
+	if (isImm || feature.bounds == "min" || feature.bounds == "range") {
+		for (i64 fi = fieldsBefore; fi < found.fields.length; fi += 1) {
+			string fname = found.fields[fi].name;
+			if (!fname.contains(".")) {
+				if (isImm) {
+					found.consts[fname] = null;
+				} else if (found.consts.has(fname)) {
+					found.consts[fname] = curRng;
+				}
+			}
+		}
+	}
+	if (feature.closes && found.referenceCounted == 1) {
+		for (i64 fi = fieldsBefore; fi < found.fields.length; fi += 1) {
+			string fname = found.fields[fi].name;
+			if (!fname.contains(".")) {
+				found.closing.push(fname);
+			}
+		}
+	}
+	if (!feature.contract.isEmpty) {
+		found.contractTokens.push(node.at);
+	}
+	if (feature.annotation("lazy") != null && !found.parameters.isEmpty) {
+		found.lazy.push(found.parameters.length - 1);
+	}
+	Annotation? exAnn = feature.annotation("exclusive");
+	if (exAnn != null) {
+		bool alone = byItself(lang, node) != null;
+		if (!alone || found.accessor == "set") {
+			if (!found.parameters.isEmpty) {
+				found.exclusiveParams.push(found.parameters.length - 1);
+			}
+		} else {
+			found.exclusive = !exAnn.values.isEmpty ? "self" : "result";
+		}
+	}
+}

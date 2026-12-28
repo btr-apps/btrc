@@ -1,0 +1,708 @@
+//! Target loader, operator precedence scanner, and module renderer, mirroring `templates.py`.
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Text.Regex;
+import Btrcc.BtrdModel;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Slots;
+
+public class Target {
+	public const Language language;
+	public const string name;
+	public const bool partial;
+	public const string extendsName;
+	public const bool foreign;
+	public const Map<string, Vector<string>> stages;
+	public const Set<string> lineProfiles;
+	public Vector<string> flags = [];
+	public const Vector<Regex> reserved = [];
+	public const string separator;
+	public const string entries;
+	public const string format;
+	public const bool hasCast;
+	public const Vector<string> endings = [];
+	public const Map<string, BinaryOpSpec> binary = {};
+	public const Set<string> unary = Set<string>();
+	public const i64 unaryPrecedence;
+	public const Set<string> clarify = Set<string>();
+	public Vector<string> scanSymbols = [];
+	public const Set<string> identifiers = Set<string>();
+	public Template? fileTemplate = null;
+	public const string extension;
+	public const string lineTemplate;
+	public Template? headerTemplate = null;
+	public const Vector<string> sections = [];
+	public const Set<string> profileTemplates = Set<string>();
+	public const Map<string, (i64, i64)> calls = {};
+	public const Map<string, PlainTypeEmit> types = {};
+	public const Map<string, Vector<Declaration>> natives;
+	public Map<string, (string, Feature, bool)> supplies = {};
+	public const Map<string, Vector<Emit>> helpers = {};
+	public const Map<string, Vector<Emit>> typeHelpers = {};
+	public const Map<string, Vector<Emit>> emits = {};
+	public const Map<string, Vector<Emit>> generic = {};
+	public const Vector<string>? escaped;
+	public const Vector<string> sized = [];
+	public const Vector<string> kept = [];
+
+	public Target(Language language, string name, TargetFile file) {
+		Declaration decl = file.target || Declaration("target", name, [], name);
+		self.language = language;
+		self.name = name;
+		self.partial = !decl.all("partial").isEmpty;
+		Annotation? ext = decl.optionalOnly("extends");
+		string extName = (ext != null && !ext.values.isEmpty) ? annValueText(ext.values[0]) : "";
+		self.extendsName = extName;
+		self.foreign = !extName.isEmpty && defaultSystemOf(decl) != hostSystemName();
+		var (st, lp) = parseTargetFlags(decl);
+		self.stages = st;
+		self.lineProfiles = lp;
+		self.separator = decl.only("separator").text();
+		Annotation? ent = decl.optionalOnly("entries");
+		self.entries = (ent != null && !ent.values.isEmpty) ? annValueText(ent.values[0]) : "";
+		Annotation? fmt = decl.optionalOnly("format");
+		self.format = fmt != null ? (fmt.words().isEmpty ? "" : fmt.words().get(0)) : "";
+		bool hc = false;
+		i64 maxUnary = 0;
+		for each in decl.all("unary") {
+			if (each.words().has("cast")) {
+				hc = true;
+			}
+			i64 up = each.number("precedence") || 0;
+			if (up > maxUnary) {
+				maxUnary = up;
+			}
+		}
+		self.hasCast = hc;
+		self.unaryPrecedence = maxUnary;
+		Annotation layoutAnn = decl.only("file");
+		self.extension = layoutAnn.namedText("extension") || "";
+		self.lineTemplate = layoutAnn.namedText("line") || "";
+		Map<string, Vector<Declaration>>? natTpls = file.templates["native"];
+		self.natives = natTpls != null ? natTpls : {};
+		self.escaped = buildByteEscapes(decl);
+		// Now all `const` fields are initialized; populate collections and templates.
+		self.flags = self.flagsOf("compile");
+		for each in decl.all("reserved") {
+			for pat in each.texts() {
+				self.reserved.push(Regex.compile(f"^(?:{pat})$"));
+			}
+		}
+		for each in decl.all("unary") {
+			for sym in each.texts() {
+				self.unary.add(sym);
+			}
+		}
+		for (i64 sz = 1; sz < self.separator.length; sz += 1) {
+			self.endings.push(self.separator.slice(0, sz));
+		}
+		for each in decl.all("binary") {
+			Set<string> ws = each.words();
+			i64 prec = each.number("precedence") || 0;
+			string? fam = each.namedText("family");
+			bool r = ws.has("right");
+			bool assoc = ws.has("associative");
+			for sym in each.texts() {
+				self.binary[sym] = BinaryOpSpec(prec, fam, r, assoc);
+			}
+		}
+		for each in decl.all("clarify") {
+			Vector<string> pair = each.texts();
+			if (pair.length >= 2) {
+				self.clarify.add(f"{pair[0]}\u{1}{pair[1]}");
+			}
+		}
+		Set<string> allOps = Set<string>();
+		for (i64 i = 0; i < self.binary.length; i += 1) {
+			allOps.add(self.binary.keyAt(i));
+		}
+		for (i64 i = 0; i < self.unary.length; i += 1) {
+			allOps.add(self.unary.get(i));
+		}
+		Vector<string> opList = allOps.toVector();
+		opList.sortBy((string a, string b) => b.length - a.length);
+		self.scanSymbols = opList;
+		Template ft = Template(layoutAnn.text(), self);
+		self.fileTemplate = ft;
+		Annotation? hdr = decl.optionalOnly("header");
+		if (hdr != null) {
+			self.headerTemplate = Template(hdr.text(), self);
+		}
+		for sl in ft.slots {
+			if (!isTargetLayoutBuiltin(sl.name)) {
+				self.sections.push(sl.name);
+			}
+		}
+		Set<string> allProfs = Set<string>();
+		for (i64 i = 0; i < self.stages.length; i += 1) {
+			string k = self.stages.keyAt(i);
+			i64 sep = k.indexOf("\u{1}");
+			if (sep >= 0) {
+				allProfs.add(k.sliceFrom(sep + 1));
+			}
+		}
+		Map<string, Vector<Declaration>>? irrTpls = file.templates["irreducible"];
+		if (irrTpls != null) {
+			for (i64 i = 0; i < irrTpls.length; i += 1) {
+				for each in irrTpls.valueAt(i) {
+					Annotation? em = each.optionalOnly("emit");
+					if (em != null) {
+						for (i64 ni = 0; ni < em.named.length; ni += 1) {
+							string k = em.named.keyAt(ni);
+							if (k.startsWith("profile_") && allProfs.has(k.sliceFrom(8))) {
+								self.profileTemplates.add(k.sliceFrom(8));
+							}
+						}
+					}
+				}
+			}
+		}
+		Map<string, Feature> cores = {};
+		for f in language.features {
+			if (f.body == null && f.kind != TYPE_KIND && f.kind != "Function" && f.kind != "Arguments" && !language.typeKinds.has(f.kind) && f.errorTexts == null) {
+				cores[f.name] = f;
+				i64 fnIdx = -1;
+				i64 argIdx = -1;
+				for (i64 pi = 0; pi < f.parameters.length; pi += 1) {
+					if (f.parameters[pi].takes == "Function" && fnIdx < 0) {
+						fnIdx = pi;
+					} else if (f.parameters[pi].takes == "Arguments" && argIdx < 0) {
+						argIdx = pi;
+					}
+				}
+				if (fnIdx >= 0 && argIdx >= 0) {
+					self.calls[f.name] = (fnIdx, argIdx);
+				}
+			}
+		}
+		Map<string, Vector<Declaration>>? typeTpls = file.templates["type"];
+		Map<string, Vector<Declaration>>? helperTpls = file.templates[HELPER_SLOT];
+		if (typeTpls != null) {
+			for (i64 i = 0; i < language.types.length; i += 1) {
+				string tname = language.types.keyAt(i);
+				Vector<Declaration>? written = typeTpls[tname];
+				if (written == null || written.isEmpty) {
+					continue;
+				}
+				if (!written[0].all("partial").isEmpty) {
+					continue;
+				}
+				Declaration last = written[written.length - 1];
+				Annotation em = last.only("emit");
+				Vector<(string, string)> needs = [];
+				for sec in self.sections {
+					string? val = em.namedText(sec);
+					if (val != null) {
+						needs.push((sec, val));
+					}
+				}
+				self.types[tname] = PlainTypeEmit(em, includesOf(last), needs);
+			}
+		}
+		if (helperTpls != null) {
+			for (i64 i = 0; i < helperTpls.length; i += 1) {
+				string hname = helperTpls.keyAt(i);
+				Vector<Declaration> written = helperTpls.valueAt(i);
+				Vector<Emit> made = self.compileHelper(hname, written);
+				if (written[0].generics.isEmpty) {
+					self.helpers[hname] = made;
+				} else {
+					self.typeHelpers[hname] = made;
+				}
+			}
+		}
+		// Reserve identifiers from all native templates upfront (matching `templates.py` lines 182-184).
+		for (i64 i = 0; i < self.natives.length; i += 1) {
+			for each in self.natives.valueAt(i) {
+				if (!each.all("emit").isEmpty) {
+					Annotation em = each.only("emit");
+					Template ignoredEm = Template(em.text(), self);
+					for (i64 ni = 0; ni < em.named.length; ni += 1) {
+						Template ignoredNamed = Template(annValueText(em.named.valueAt(ni)), self);
+					}
+				}
+			}
+		}
+		if (irrTpls != null) {
+			for (i64 i = 0; i < irrTpls.length; i += 1) {
+				string fname = irrTpls.keyAt(i);
+				Vector<Declaration> written = irrTpls.valueAt(i);
+				if (!written[0].all("partial").isEmpty && written[0].all("when").isEmpty) {
+					continue;
+				}
+				Feature? feat = cores[fname];
+				if (feat == null) {
+					continue;
+				}
+				self.emits[fname] = self.compileTemplates(feat.name, feat.generics, feat.parameters, feat.table, self.featureDeclares(feat, written), written);
+				bool hasSizeWhen = false;
+				bool hasInitNamed = false;
+				for w in written {
+					for wh in w.all("when") {
+						if (wh.values.length >= 2) {
+							switch (wh.values[1]) {
+								case AnnValue.Number(_):
+									hasSizeWhen = true;
+								default:
+									break;
+							}
+						}
+					}
+					for em in w.all("emit") {
+						if (em.named.has("init")) {
+							hasInitNamed = true;
+						}
+					}
+				}
+				if (hasSizeWhen) {
+					self.sized.push(fname);
+				}
+				if (hasInitNamed) {
+					self.kept.push(fname);
+				}
+			}
+		}
+		if (typeTpls != null) {
+			for (i64 i = 0; i < language.generic.length; i += 1) {
+				string gname = language.generic.keyAt(i);
+				TypeInfo gtype = language.generic.valueAt(i);
+				Vector<Declaration>? written = typeTpls[gname];
+				if (written == null || written.isEmpty) {
+					continue;
+				}
+				if (!written[0].all("partial").isEmpty && written[0].all("when").isEmpty) {
+					continue;
+				}
+				self.generic[gname] = self.compileTemplates(gtype.name, gtype.generics, [], false, false, written);
+			}
+		}
+	}
+
+	private bool featureDeclares(Feature f, Vector<Declaration> written) {
+		for p in f.parameters {
+			if (p.has("declares") && (p.takes == "Function" || p.takes == "TypeName" || p.takes == "Field")) {
+				return true;
+			}
+		}
+		if (f.annotation("public") != null || f.annotation("private") != null) {
+			return true;
+		}
+		if (f.kind == "Declaration" || f.kind == "Member") {
+			for w in written {
+				Annotation? em = w.optionalOnly("emit");
+				if (em != null && em.named.has("declarations")) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private Vector<Emit> compileHelper(string hname, Vector<Declaration> written) {
+		Map<string, string?> gens = written[0].generics;
+		Vector<Emit> made = self.compileTemplates(hname, gens, [], false, false, written);
+		string? firstParam = gens.isEmpty ? null : gens.keyAt(0);
+		for each in made {
+			each.param = firstParam;
+		}
+		return made;
+	}
+
+	public Vector<Emit> compileTemplates(string ownerName, Map<string, string?> generics, Vector<Parameter> params, bool isTable, bool declaresSomething, Vector<Declaration> written) {
+		Vector<(i64, i64, i64, i64, Declaration)> ranked = [];
+		for (i64 idx = 0; idx < written.length; idx += 1) {
+			Declaration d = written[idx];
+			Vector<Annotation> whens = d.all("when");
+			bool mut = !d.all("mutating").isEmpty;
+			if (whens.isEmpty && !mut) {
+				ranked.push((1, 0, 0, idx, d));
+			} else {
+				i64 exact = 0;
+				for w in whens {
+					bool allExact = true;
+					for (i64 vi = 1; vi < w.values.length; vi += 1) {
+						if (!self.language.types.has(annValueText(w.values[vi]))) {
+							allExact = false;
+							break;
+						}
+					}
+					if (allExact) {
+						exact += 1;
+					}
+				}
+				ranked.push((0, -exact, -(whens.length + (mut ? 1 : 0)), idx, d));
+			}
+		}
+		ranked.sortBy((a, b) => {
+			var (a0, a1, a2, a3, _) = a;
+			var (b0, b1, b2, b3, _) = b;
+			if (a0 != b0) {
+				return a0 - b0;
+			}
+			if (a1 != b1) {
+				return a1 - b1;
+			}
+			if (a2 != b2) {
+				return a2 - b2;
+			}
+			return a3 - b3;
+		});
+		Vector<Declaration> ordered = [];
+		for r in ranked {
+			var (_, _, _, _, d) = r;
+			ordered.push(d);
+		}
+		// Resolve `{next}` in reverse order.
+		for (i64 at = ordered.length - 1; at >= 0; at -= 1) {
+			Declaration each = ordered[at];
+			if (each.all("emit").isEmpty) {
+				continue;
+			}
+			for (i64 j = at + 1; j < ordered.length; j += 1) {
+				Declaration later = ordered[j];
+				if (!later.all("emit").isEmpty && each.narrows(later)) {
+					each.only("emit").follow(later.only("emit"));
+					break;
+				}
+			}
+		}
+		Vector<Emit> made = [];
+		for each in ordered {
+			made.push(Emit(self, ownerName, generics, params, isTable, declaresSomething, each));
+		}
+		if (!made.isEmpty) {
+			Emit fallback = made[made.length - 1];
+			if (fallback.whenConds.isEmpty && !fallback.mutating) {
+				Set<string> skip = Set<string>();
+				for s in self.sections {
+					skip.add(s);
+				}
+				skip.add("before");
+				skip.add("after");
+				for (i64 i = 0; i < made.length - 1; i += 1) {
+					Emit cur = made[i];
+					if (!cur.partial) {
+						for (i64 ni = 0; ni < fallback.named.length; ni += 1) {
+							string k = fallback.named.keyAt(ni);
+							if (!skip.has(k) && !cur.named.has(k)) {
+								cur.named[k] = fallback.named.valueAt(ni);
+							}
+						}
+					}
+				}
+			}
+		}
+		return made;
+	}
+
+	public Vector<string> scanString(string text) {
+		Vector<string> out = [];
+		i64 i = 0;
+		i64 n = text.length;
+		while (i < n) {
+			u8 ch = text.byteAt(i);
+			if (ASCII.isSpace(ch)) {
+				i += 1;
+				continue;
+			}
+			if (ch == '"' || ch == '\'') {
+				i64 pos = i + 1;
+				bool closed = false;
+				while (pos < n) {
+					u8 c = text.byteAt(pos);
+					if (c == '\\' && pos + 1 < n) {
+						pos += 2;
+					} else if (c == ch) {
+						pos += 1;
+						closed = true;
+						break;
+					} else {
+						pos += 1;
+					}
+				}
+				if (closed) {
+					out.push(text.slice(i, pos));
+					i = pos;
+					continue;
+				}
+			}
+			if (isIdentContinue(ch)) {
+				i64 end = i + 1;
+				while (end < n && isIdentContinue(text.byteAt(end))) {
+					end += 1;
+				}
+				out.push(text.slice(i, end));
+				i = end;
+				continue;
+			}
+			string? matchedOp = null;
+			for op in self.scanSymbols {
+				if (i + op.length <= n && text.slice(i, i + op.length) == op) {
+					matchedOp = op;
+					break;
+				}
+			}
+			if (matchedOp != null) {
+				out.push(matchedOp);
+				i += matchedOp.length;
+				continue;
+			}
+			out.push(string.fromByte(ch));
+			i += 1;
+		}
+		return out;
+	}
+
+	public (i64, string) scanTokens(Vector<ScanToken> tokens) {
+		i64 precedence = 0;
+		string opSymbol = "";
+		i64 depth = 0;
+		for (i64 index = 0; index < tokens.length; index += 1) {
+			ScanToken tok = tokens[index];
+			string before = "";
+			bool beforeIsStr = false;
+			if (index > 0) {
+				switch (tokens[index - 1]) {
+					case ScanToken.Str(s):
+						before = s;
+						beforeIsStr = true;
+					default:
+						break;
+				}
+			}
+			string after = "";
+			bool afterIsStr = false;
+			if (index + 1 < tokens.length) {
+				switch (tokens[index + 1]) {
+					case ScanToken.Str(s):
+						after = s;
+						afterIsStr = true;
+					default:
+						break;
+				}
+			}
+			bool isBinary = index > 0 && tokenEndsOperand(tokens[index - 1]);
+			switch (tok) {
+				case ScanToken.SlotTok(sl):
+					BinaryOpSpec? bSpec = beforeIsStr ? self.binary[before] : null;
+					if (bSpec != null && index > 1 && tokenEndsOperand(tokens[index - 2])) {
+						i64 lim = (bSpec.right || bSpec.associative) ? bSpec.precedence : bSpec.precedence - 1;
+						if (lim < sl.limit) {
+							sl.limit = lim;
+						}
+						sl.beside.push(before);
+					} else if (beforeIsStr && (self.unary.has(before) || (self.hasCast && before == ")"))) {
+						if (self.unaryPrecedence < sl.limit) {
+							sl.limit = self.unaryPrecedence;
+						}
+						if (self.unary.has(before)) {
+							sl.glue = before;
+						}
+					}
+					BinaryOpSpec? aSpec = afterIsStr ? self.binary[after] : null;
+					if (aSpec != null) {
+						i64 lim = aSpec.right ? aSpec.precedence - 1 : aSpec.precedence;
+						if (lim < sl.limit) {
+							sl.limit = lim;
+						}
+						sl.beside.push(after);
+					} else if (afterIsStr && (after == "(" || after == "[")) {
+						if (1 < sl.limit) {
+							sl.limit = 1;
+						}
+					}
+				case ScanToken.Str(s):
+					if (s == "(" || s == "[" || s == "{") {
+						if (depth == 0 && isBinary && 1 > precedence) {
+							precedence = 1;
+						}
+						depth += 1;
+					} else if (s == ")" || s == "]" || s == "}") {
+						depth -= 1;
+						if (self.hasCast && s == ")" && depth == 0 && index + 1 < tokens.length && (after == "(" || tokenEndsOperand(tokens[index + 1])) && after != ")" && after != "]") {
+							if (self.unaryPrecedence > precedence) {
+								precedence = self.unaryPrecedence;
+							}
+						}
+					} else if (depth == 0 && isBinary) {
+						BinaryOpSpec? sp = self.binary[s];
+						if (sp != null && sp.precedence >= precedence) {
+							precedence = sp.precedence;
+							opSymbol = s;
+						}
+					} else if (depth == 0 && !isBinary && self.unary.has(s)) {
+						if (self.unaryPrecedence > precedence) {
+							precedence = self.unaryPrecedence;
+						}
+					}
+			}
+		}
+		return (precedence, opSymbol);
+	}
+
+	public Vector<string> flagsOf(string stage, string profile = "", string processor = "") {
+		Vector<string> out = [];
+		Vector<string> keys = ["*", profile.isEmpty ? "default" : profile, processor];
+		for k in keys {
+			Vector<string>? found = self.stages[f"{stage}\u{1}{k}"];
+			if (found != null) {
+				out.extend(found);
+			}
+		}
+		return out;
+	}
+
+	public bool reserves(string name) {
+		for rx in self.reserved {
+			if (rx.isMatch(name)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public bool isUnwritableName(string name) {
+		if (name.contains(self.separator)) {
+			return true;
+		}
+		for ending in self.endings {
+			if (name.endsWith(ending)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public string escapeText(string text) {
+		Vector<string>? table = self.escaped;
+		if (table == null) {
+			return text;
+		}
+		StringBuilder sb = StringBuilder(text.length);
+		for (i64 i = 0; i < text.length; i += 1) {
+			sb.append(table[i64(text.byteAt(i))]);
+		}
+		return sb.toString();
+	}
+
+	public string symbol(string module, string name, Vector<string> types = [], i64 n = 0) {
+		Vector<string> parts = [];
+		for p in module.split(".") {
+			parts.push(encodeSymbolPart(p));
+		}
+		i64 dot = name.indexOf(".");
+		if (dot >= 0) {
+			parts.push(encodeSymbolPart(name.slice(0, dot)));
+			parts.push(encodeSymbolPart(name.sliceFrom(dot + 1)));
+		} else {
+			parts.push(encodeSymbolPart(name));
+		}
+		if (n != 0) {
+			parts.push(f"0n{n}");
+		}
+		if (!types.isEmpty) {
+			parts.push(f"{types.length}");
+			for t in types {
+				parts.push(self.identifier(t));
+			}
+		}
+		return string.join(parts, self.separator);
+	}
+
+	public string identifier(string typeName) {
+		var (forbids, base) = splitQualifiers(typeName);
+		var (head, args) = splitType(base);
+		Vector<string> parts = [];
+		if (!forbids.isEmpty) {
+			Vector<string> sorted = forbids.clone();
+			sorted.sort();
+			parts.push(f"0e{sorted.length}");
+			for f in sorted {
+				parts.push(encodeSymbolPart(f));
+			}
+		}
+		for p in head.split(".") {
+			parts.push(p);
+		}
+		parts.push(f"{args.length}");
+		for a in args {
+			parts.push(self.identifier(a));
+		}
+		return string.join(parts, self.separator);
+	}
+
+	public string renderModule(string name, Vector<string> headers, Map<string, Vector<string>> sections, Vector<string> definitions) {
+		Vector<string> inc = [];
+		Template? ht = self.headerTemplate;
+		if (ht != null) {
+			for h in headers {
+				inc.push(ht.fill((Slot sl) => h));
+			}
+		}
+		Map<string, Vector<string>> values = {};
+		values["module"] = [name];
+		values["includes"] = inc;
+		values["definitions"] = definitions;
+		for (i64 i = 0; i < sections.length; i += 1) {
+			values[sections.keyAt(i)] = sections.valueAt(i);
+		}
+		Template? ft = self.fileTemplate;
+		if (ft == null) {
+			return "";
+		}
+		string raw = ft.fill((Slot sl) => {
+			Vector<string>? items = values[sl.name];
+			if (items == null || items.isEmpty) {
+				return sl.empty;
+			}
+			string joined = string.join(items, sl.separator);
+			return joined.isEmpty ? sl.empty : joined;
+		});
+		// Collapse 3+ consecutive newlines into 2 (matching `re.sub(r"\n{3,}", "\n\n", text)`).
+		StringBuilder out = StringBuilder(raw.length);
+		i64 nlRun = 0;
+		for (i64 i = 0; i < raw.length; i += 1) {
+			u8 c = raw.byteAt(i);
+			if (c == '\n') {
+				nlRun += 1;
+				if (nlRun <= 2) {
+					out.appendByte(c);
+				}
+			} else {
+				nlRun = 0;
+				out.appendByte(c);
+			}
+		}
+		return out.toString();
+	}
+}
+
+public Target loadTarget(Language language, string requested = "") {
+	if (language.targets.isEmpty) {
+		throw LanguageError(f"{language.name}: no target declared");
+	}
+	if (!requested.isEmpty && !language.targets.has(requested)) {
+		throw LanguageError(f"{language.name}: unknown target '{requested}'");
+	}
+	Map<string, string?> said = {};
+	for (i64 i = 0; i < language.targets.length; i += 1) {
+		string tname = language.targets.keyAt(i);
+		Declaration? td = language.targets.valueAt(i).target;
+		if (td != null) {
+			said[tname] = defaultSystemOf(td);
+		}
+	}
+	Vector<string> defs = defaultTargets(said);
+	string chosen = requested;
+	if (chosen.isEmpty) {
+		chosen = !defs.isEmpty ? defs[0] : language.targets.keyAt(0);
+	}
+	TargetFile? tf = language.targets[chosen];
+	if (tf == null) {
+		throw LanguageError(f"{language.name}: unknown target '{chosen}'");
+	}
+	return Target(language, chosen, tf);
+}

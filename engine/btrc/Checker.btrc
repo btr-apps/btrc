@@ -1,0 +1,422 @@
+//! Core type checker entry point and node overload dispatch (`types.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Calls;
+import Btrcc.CheckerFit;
+import Btrcc.CheckerState;
+import Btrcc.Closures;
+import Btrcc.Commit;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
+import Btrcc.Inference;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Lowering;
+import Btrcc.Members;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+public Core checkDeclaration(Checker checker, AstNode tree) {
+	Expansion root = Expansion(0, null, [], null, {});
+	checker.rootTree = tree;
+	checker.rootExp = root;
+	return checkNode(checker, tree, root);
+}
+
+Vector<Vector<(Feature, PatternOrder)>> filterOverloads(Checker checker, Vector<(Feature, PatternOrder)> over, i64 pat, Vector<CoreVal> given) {
+	Feature? rf = checker.language.reads;
+	if (!over.isEmpty && rf != null) {
+		var (f0, _) = over[0];
+		if (f0.name == rf.name) {
+			Vector<(Feature, PatternOrder)> used = [];
+			for pair in over {
+				var (f, _) = pair;
+				bool hasTN = false;
+				for p in f.parameters {
+					if (p.takes == "TypeName") {
+						hasTN = true;
+						break;
+					}
+				}
+				if (!hasTN) {
+					used.push(pair);
+				}
+			}
+			Word? w0 = !given.isEmpty ? asWord(given[0]) : null;
+			if (w0 != null) {
+				string? tn = checker.table.typeNames[w0.text];
+				ResolvedType? named = tn != null ? checker.types.get(tn) : null;
+				if (named != null && named.categories.has(LENGTH_CAT)) {
+					return [used, over];
+				}
+			}
+			return [used];
+		}
+	}
+	if (pat >= checker.language.patternHeads.length) {
+		return [over];
+	}
+	Vector<Vector<GuardItem>> heads = checker.language.patternHeads[pat];
+	if (heads.isEmpty || over.length != heads.length) {
+		return [over];
+	}
+	Vector<(Feature, PatternOrder)> fast = [];
+	Vector<(Feature, PatternOrder)> rest = [];
+	for (i64 oi = 0; oi < over.length; oi += 1) {
+		bool isOther = false;
+		for gd in heads[oi] {
+			if (gd.pos < given.length) {
+				Core? gc = asCore(given[gd.pos]);
+				if (gc != null) {
+					if (gc.typeName != null) {
+						if (!(gc.typeName || "").startsWith(gd.prefix)) {
+							isOther = true;
+							break;
+						}
+					} else if (gc.category != null && !gd.categories.has(gc.category || "")) {
+						isOther = true;
+						break;
+					}
+				}
+			}
+		}
+		if (isOther) {
+			rest.push(over[oi]);
+		} else {
+			fast.push(over[oi]);
+		}
+	}
+	if (!fast.isEmpty && !rest.isEmpty) {
+		return [fast, rest];
+	}
+	return [over];
+}
+
+public Core checkNode(Checker checker, AstNode nodeArg, Expansion exp) {
+	if (nodeArg.tag == AST_PARAMETER) {
+		CoreVal sub = substituteParam(checker, nodeArg, exp);
+		Core? c = asCore(sub);
+		if (c != null) {
+			return c;
+		}
+		throw CheckError(Word("", nodeArg.at, exp), "E0101", "expected node");
+	}
+	AstNode node = ownCallAst(checker, nodeArg, exp);
+	Grammar? g = checker.language.grammar;
+	if (g == null) {
+		throw LanguageError("grammar missing");
+	}
+	Vector<Feature> overloads = g.patterns[node.pattern];
+	Vector<PatternOrder> orders = g.orders[node.pattern];
+	Feature first = overloads[0];
+	Word word = Word("", node.at, exp);
+	if (node.tag == AST_MEMBER) {
+		Core stub = checker.newCore(first, null, word);
+		string? own = checker.owner;
+		if (own != null) {
+			for p in first.parameters {
+				if (p.has("self")) {
+					stub.types[p.kind] = own;
+				}
+			}
+		}
+		stub.useKey = DeclUseKey(checker.table.module, node.memberLabel, node.memberN, checker.table.own.concreteTypes.clone());
+		return stub;
+	}
+	if (!checker.narrowed.isEmpty) {
+		for ov in overloads {
+			if (ov.loops) {
+				checker.narrowed = checker.unassignedNarrowed(checker.narrowed, node, exp);
+				break;
+			}
+		}
+	}
+	bool typeFirst = node.pattern < g.typeFirst.length && g.typeFirst[node.pattern];
+	var (given, fallbackErr) = givenChildren(checker, first, node.children, exp, typeFirst);
+	if (first.namedArgument) {
+		return checker.newCore(first, given, word);
+	}
+	if (exp.feature != null && given.length == 1 && !node.children.isEmpty && node.children[0].tag == AST_PARAMETER) {
+		Word? w0 = asWord(given[0]);
+		if (w0 != null) {
+			word = w0;
+		}
+	}
+	if (!first.assigns.isEmpty && !given.isEmpty) {
+		Core? g0 = asCore(given[0]);
+		if (g0 != null && checker.language.setters.has(g0.feature.name)) {
+			return setterCall(checker, first, given, word);
+		}
+	}
+	Vector<Core> fits = [];
+	Vector<CheckError> errors = [];
+	Vector<CoreVal> called = [];
+	if (checker.language.patternOperators.has(node.pattern)) {
+		try {
+			Core? opMade = operatorCall(checker, node.pattern, first, given, word);
+			if (opMade != null) {
+				return !checker.narrowed.isEmpty ? narrowCore(checker, opMade) : opMade;
+			}
+		} catch (CheckError err) {
+			if (err.code != "E0103") {
+				throw err;
+			}
+			err.called = true;
+			err.reached = 1;
+			errors.push(err);
+		}
+	}
+	Vector<(Feature, PatternOrder)> over = [];
+	for (i64 oi = 0; oi < overloads.length; oi += 1) {
+		over.push((overloads[oi], orders[oi]));
+	}
+	if (node.pattern < checker.language.patternPrelude.length && !checker.language.patternPrelude[node.pattern].isEmpty) {
+		Vector<(Feature, PatternOrder)> keptOver = [];
+		bool pushedFirstMiss = false;
+		for (i64 oi = 0; oi < over.length; oi += 1) {
+			var (f, _) = over[oi];
+			CheckError? miss = checker.missingPrelude(f.sigPrelude, word);
+			if (miss == null) {
+				keptOver.push(over[oi]);
+			} else if (oi == 0 && !pushedFirstMiss) {
+				errors.push(miss);
+				pushedFirstMiss = true;
+			}
+		}
+		over = keptOver;
+	}
+	for group in filterOverloads(checker, over, node.pattern, given) {
+		for pair in group {
+			var (f, ord) = pair;
+			for res in fitOverload(checker, f, ord, given, word, called) {
+				var (c, e) = res;
+				if (c != null) {
+					fits.push(c);
+				} else if (e != null) {
+					errors.push(e);
+				}
+			}
+		}
+		if (!fits.isEmpty) {
+			break;
+		}
+	}
+	if (fits.length > 1 && disambiguateClosures(checker, fits, given)) {
+		fits = [];
+		errors = [];
+		called = [];
+		for pair in over {
+			var (f, ord) = pair;
+			for res in fitOverload(checker, f, ord, given, word, []) {
+				var (c, e) = res;
+				if (c != null) {
+					fits.push(c);
+				} else if (e != null) {
+					errors.push(e);
+				}
+			}
+		}
+	}
+	if (!fits.isEmpty) {
+		var bestRank = rankCore(checker, fits[0]);
+		for (i64 fi = 1; fi < fits.length; fi += 1) {
+			var r = rankCore(checker, fits[fi]);
+			if (compareRanks(r, bestRank) < 0) {
+				bestRank = r;
+			}
+		}
+		Map<string, string> makes = {};
+		for c in fits {
+			var (rh, _) = splitType(c.feature.result);
+			if (checker.types.generic.has(rh)) {
+				makes[c.feature.name] = rh;
+			}
+		}
+		Vector<Core> bestFits = [];
+		for c in fits {
+			if (compareRanks(rankCore(checker, c), bestRank) == 0) {
+				bestFits.push(c);
+			}
+		}
+		fits = bestFits;
+		if (fits.length == 1) {
+			Core chosen = fits[0];
+			if (checker.types.hasNative) {
+				checker.checkNativeType(checker.types.get(chosen.typeName), word, exp);
+			}
+			Core made = commitCore(checker, chosen);
+			string? mkHead = makes[chosen.feature.name];
+			if (mkHead != null) {
+				made.narrowedKeys = checker.narrowedKeySet();
+				bool again = false;
+				for gv in given {
+					if (asList(gv) != null) {
+						again = true;
+						break;
+					}
+				}
+				Set<string> inOver = Set<string>();
+				for pair in over {
+					var (f, _) = pair;
+					inOver.add(f.name);
+				}
+				Vector<OtherOverload> others = [];
+				for (i64 oi = 0; oi < overloads.length; oi += 1) {
+					Feature f = overloads[oi];
+					string fmk = makes[f.name] || mkHead;
+					if (!inOver.has(f.name) || (f.name == chosen.feature.name && again) || fmk != mkHead) {
+						others.push(OtherOverload(f, orders[oi], given));
+					}
+				}
+				made.others = others;
+				if (made.typeName != null && !inOver.has(first.name)) {
+					made.pending = made.typeName;
+					ResolvedType? gen = checker.types.generic[mkHead];
+					made.category = gen != null ? gen.category : null;
+					made.typeName = null;
+				}
+			}
+			return !checker.narrowed.isEmpty ? narrowCore(checker, made) : made;
+		}
+		bool allPendCat = true;
+		Vector<string> cats = [];
+		for c in fits {
+			if (c.pending == null || c.category == null) {
+				allPendCat = false;
+				break;
+			}
+			cats.push(c.category || "");
+		}
+		if (allPendCat) {
+			string? superCat = supercategoryOf(checker, cats);
+			if (superCat != null) {
+				Core holder = checker.newCore(fits[0].feature, (fits[0].values || []).clone(), word);
+				holder.pending = fits[0].pending;
+				holder.category = superCat;
+				holder.narrowedKeys = checker.narrowedKeySet();
+				Set<string> ownNames = Set<string>();
+				for c in fits {
+					ownNames.add(c.feature.name);
+				}
+				Vector<OtherOverload> others = [];
+				for pair in over {
+					var (f, ord) = pair;
+					if (makes.has(f.name) || ownNames.has(f.name)) {
+						others.push(OtherOverload(f, ord, given));
+					}
+				}
+				holder.others = others;
+				return holder;
+			}
+		}
+		Word where = !called.isEmpty ? (asWord(called[0]) || word) : word;
+		string label = !called.isEmpty ? where.text : first.label;
+		throw CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches");
+	}
+	if (fallbackErr != null) {
+		bool anyNamed = false;
+		for e in errors {
+			if (e.named) {
+				anyNamed = true;
+				break;
+			}
+		}
+		if (!anyNamed) {
+			throw fallbackErr;
+		}
+	}
+	// Check if an un-narrowed optional caused failure (E0119)
+	uncheckedNarrow(checker, overloads, orders, given, word, node.pattern);
+	Vector<CheckError> real = [];
+	for e in errors {
+		if (e.called) {
+			real.push(e);
+		}
+	}
+	if (real.isEmpty) {
+		for e in errors {
+			if (e.named) {
+				real.push(e);
+			}
+		}
+	}
+	if (real.isEmpty) {
+		real = errors;
+	}
+	if (real.isEmpty) {
+		throw CheckError(word, "E0106", f"no '{first.label}' matches");
+	}
+	CheckError bestErr = real[0];
+	for e in real {
+		if (e.code != "E0103" && bestErr.code == "E0103") {
+			bestErr = e;
+		} else if ((e.code != "E0103") == (bestErr.code != "E0103") && e.reached > bestErr.reached) {
+			bestErr = e;
+		}
+	}
+	// Unresolved list/tuple literal fallback for context-typed elements
+	if (called.isEmpty && bestErr.code == "E0103") {
+		Vector<OtherOverload> choices = [];
+		for pair in over {
+			var (f, ord) = pair;
+			var (rh, _) = splitType(f.result);
+			if (!f.repeats.isEmpty && checker.types.generic.has(rh)) {
+				choices.push(OtherOverload(f, ord, given));
+			}
+		}
+		if (!choices.isEmpty) {
+			Core holder = checker.newCore(choices[0].feature, given, bestErr.word);
+			holder.pending = choices[0].feature.result;
+			holder.others = choices;
+			holder.narrowedKeys = checker.narrowedKeySet();
+			holder.miss = bestErr;
+			return holder;
+		}
+	}
+	throw bestErr;
+}
+
+void uncheckedNarrow(Checker checker, Vector<Feature> overloads, Vector<PatternOrder> orders, Vector<CoreVal> given, Word word, i64 pat) {
+	for (i64 gi = given.length - 1; gi >= 0; gi -= 1) {
+		Core? target = asCore(given[gi]);
+		if (target == null) {
+			continue;
+		}
+		Core? nar = target.typeName != null ? narrowingCore(checker, target) : null;
+		if (nar != null) {
+			Annotation? ce = nar.feature.annotation("compileError");
+			if (ce != null) {
+				Vector<CoreVal> alt = given.clone();
+				alt[gi] = CoreVal.Node(nar);
+				bool fitsAny = false;
+				for (i64 oi = 0; oi < overloads.length; oi += 1) {
+					for res in fitOverload(checker, overloads[oi], orders[oi], alt, word, []) {
+						var (c, _) = res;
+						if (c != null) {
+							fitsAny = true;
+							break;
+						}
+					}
+					if (fitsAny) {
+						break;
+					}
+				}
+				if (fitsAny) {
+					Vector<string> texts = ce.texts();
+					if (!texts.isEmpty) {
+						string msg = variableOf(target) != null ? texts[0] : texts[texts.length - 1];
+						throw CheckError(target.word, "E0119", msg);
+					}
+				}
+			}
+		}
+	}
+}

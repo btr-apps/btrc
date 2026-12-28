@@ -1,0 +1,756 @@
+//! Core typed AST (`Core`, `CoreVal`), hygienic `Expansion`/`Word`/`Local`, function/type signatures,
+//! and diagnostic errors (`CheckError`). Mirrors `symbol_table.py` (data types) and `inference.py` (`Core`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Reader;
+import Btrcc.Slots;
+
+public class Expansion {
+	public const i64 number;
+	public const Feature? feature;
+	public Vector<CoreVal> arguments;
+	public const Word? word;
+	public const Map<string, string> types;
+
+	public Expansion(i64 number, Feature? feature = null, Vector<CoreVal> arguments = [], Word? word = null, Map<string, string> types = {}) {
+		self.number = number;
+		self.feature = feature;
+		self.arguments = arguments;
+		self.word = word;
+		self.types = types;
+	}
+}
+
+public class Word {
+	public string text;
+	public const i64 token;
+	public const Expansion expansion;
+
+	public Word(string text, i64 token, Expansion expansion) {
+		self.text = text;
+		self.token = token;
+		self.expansion = expansion;
+	}
+}
+
+public class CheckError extends Error {
+	public const Word word;
+	public const string code;
+	public bool named;
+	public i64 reached = 0;
+	public bool called = false;
+
+	public CheckError(Word word, string code, string msg, bool named = true) {
+		super(msg);
+		self.word = word;
+		self.code = code;
+		self.named = named;
+	}
+}
+
+public class WiderError extends Error {
+	public const string paramName;
+	public const string widerType;
+
+	public WiderError(string paramName, string widerType) {
+		super(paramName);
+		self.paramName = paramName;
+		self.widerType = widerType;
+	}
+}
+
+public class Local implements IHashable {
+	public i64 uid = 0;
+	public string text;
+	public string typeName;
+	public const bool borrowed;
+	public string emitted = "";
+	public bool immutable;
+	public string? module;
+	public i64? constInt = null;
+	public string? constText = null;
+	public bool boxed = false;
+	public const i64 token;
+	public bool weak;
+	public bool byRef = false;
+	public bool asked = false;
+	public const Local? source;
+	public const bool settable;
+
+	public Local(string text, string typeName, bool borrowed, bool constant = false, string? module = null, i64? constInt = null, i64 token = -1, Local? source = null, bool settable = false, string? constText = null, i64 uid = 0) {
+		self.uid = uid;
+		self.text = text;
+		self.typeName = typeName;
+		self.borrowed = borrowed;
+		self.immutable = constant;
+		self.module = module;
+		self.constInt = constInt;
+		self.constText = constText;
+		self.token = token;
+		self.source = source;
+		self.weak = source != null;
+		self.settable = settable;
+	}
+
+	public bool operator ==(Local other) {
+		if (self.uid != 0 || other.uid != 0) {
+			return self.uid == other.uid;
+		}
+		return self.text == other.text && self.token == other.token && (self.module || "") == (other.module || "");
+	}
+
+	public u64 hashCode() {
+		return self.uid != 0 ? u64(self.uid) : self.text.hashCode();
+	}
+}
+
+public class FnSig {
+	public string module = "";
+	public string packageName = "";
+	public string name = "";
+	public string? declaredIn = null;
+	public i64 n = 0;
+	public string access = "";
+	public Vector<string> parameters = [];
+	public string? result = null;
+	public bool isObject = false;
+	public Map<string, string?> generics = {}; // "$T" -> category?
+	public Vector<string> concreteTypes = []; // for `own` generic instances
+	public Vector<string> labels = [];
+	public Vector<i64> defaults = [];
+	public Vector<i64> settled = [];
+	public Map<i64, Vector<string>> placed = {};
+	public bool isVirtual = false;
+	public bool isInline = false;
+	public bool overrides = false;
+	public bool isAbstract = false;
+	public string accessor = "";
+	public Vector<string> effects = [];
+	public Vector<string> forbids = [];
+	public Vector<string> promises = [];
+	public bool isConstructor = false;
+	public bool closes = false;
+	public Vector<i64> closesParams = [];
+	public string exclusive = "";
+	public Vector<i64> exclusiveParams = [];
+	public Vector<i64> lazy = [];
+	public Vector<(string, string)> constraints = [];
+	public Vector<(i64, i64, i64?)> paramRanges = [];
+	public (i64, i64?)? resultRange = null;
+	public Vector<(string, string, string)> proven = [];
+	public bool isMutating = false;
+	public bool memberwise = false;
+	public bool derived = false;
+	public bool stored = false;
+	public string? backing = null;
+	public bool hasNativeNames = false;
+	public Vector<string> nativeNames = [];
+	public i64? tag = null;
+	public bool aloneKnown = false;
+	public bool alonePlain = false;
+	public bool gives = false;
+	public bool fixed = false;
+	public bool harmless = false;
+	public bool entry = false; // set when devirtualized via own_method
+	public bool hasTest = false;
+	public (string, string)? exported = null;
+	public Map<string, string> contracts = {};
+	// For `promised` nearest override:
+	public (string, string, i64, Vector<string>)? nearest = null;
+	// For `own` const field metadata:
+	public Map<string, (i64, i64?)?> consts = {};
+
+	public FnSig() {}
+
+	public FnSig clone() {
+		FnSig c = FnSig();
+		c.module = self.module;
+		c.packageName = self.packageName;
+		c.name = self.name;
+		c.declaredIn = self.declaredIn;
+		c.n = self.n;
+		c.access = self.access;
+		c.parameters = self.parameters.clone();
+		c.result = self.result;
+		c.isObject = self.isObject;
+		for (i64 i = 0; i < self.generics.length; i += 1) {
+			c.generics[self.generics.keyAt(i)] = self.generics.valueAt(i);
+		}
+		c.concreteTypes = self.concreteTypes.clone();
+		c.labels = self.labels.clone();
+		c.defaults = self.defaults.clone();
+		c.settled = self.settled.clone();
+		for (i64 i = 0; i < self.placed.length; i += 1) {
+			c.placed[self.placed.keyAt(i)] = self.placed.valueAt(i).clone();
+		}
+		c.isVirtual = self.isVirtual;
+		c.isInline = self.isInline;
+		c.overrides = self.overrides;
+		c.isAbstract = self.isAbstract;
+		c.accessor = self.accessor;
+		c.effects = self.effects.clone();
+		c.forbids = self.forbids.clone();
+		c.promises = self.promises.clone();
+		c.isConstructor = self.isConstructor;
+		c.closes = self.closes;
+		c.closesParams = self.closesParams.clone();
+		c.exclusive = self.exclusive;
+		c.exclusiveParams = self.exclusiveParams.clone();
+		c.lazy = self.lazy.clone();
+		c.constraints = self.constraints.clone();
+		c.paramRanges = self.paramRanges.clone();
+		c.resultRange = self.resultRange;
+		c.proven = self.proven.clone();
+		c.isMutating = self.isMutating;
+		c.memberwise = self.memberwise;
+		c.derived = self.derived;
+		c.stored = self.stored;
+		c.backing = self.backing;
+		c.hasNativeNames = self.hasNativeNames;
+		c.nativeNames = self.nativeNames.clone();
+		c.tag = self.tag;
+		c.aloneKnown = self.aloneKnown;
+		c.alonePlain = self.alonePlain;
+		c.gives = self.gives;
+		c.fixed = self.fixed;
+		c.harmless = self.harmless;
+		c.entry = self.entry;
+		c.hasTest = self.hasTest;
+		c.exported = self.exported;
+		c.nearest = self.nearest;
+		return c;
+	}
+}
+
+public class ShapeField {
+	public const string typeName;
+	public const string access;
+	public const bool uninitialized;
+	public const bool weak;
+
+	public ShapeField(string typeName, string access, bool uninitialized, bool weak) {
+		self.typeName = typeName;
+		self.access = access;
+		self.uninitialized = uninitialized;
+		self.weak = weak;
+	}
+}
+
+public class ShapeStaticField {
+	public const string typeName;
+	public const string access;
+	public const bool isConst;
+
+	public ShapeStaticField(string typeName, string access, bool isConst) {
+		self.typeName = typeName;
+		self.access = access;
+		self.isConst = isConst;
+	}
+}
+
+public class TypeShape {
+	public const string module;
+	public const string packageName;
+	public const string word;
+	public const string access;
+	public const Vector<string> categories;
+	public const i32 referenceCounted; // -1 = false, 0 = none (struct), 1 = true (heap)
+	public const string feature;
+	public const bool isAbstract;
+	public string? extendsType = null;
+	public Vector<string> implementsTypes = [];
+	public Vector<FnSig> constructors = [];
+	public Map<string, string?> generics = {}; // "$T" -> category?
+	public Map<string, ShapeField> fields = {};
+	public Map<string, Vector<FnSig>> functions = {};
+	public string? underlying = null;
+	public Map<string, i64>? variants = null;
+	public i64? spare = null;
+	public Vector<string> traced = [];
+	public bool immutable = false;
+	public Vector<string> closing = [];
+	public i64 align = 0;
+	public string? layoutName = null;
+	public Vector<(string, string)> layoutFields = [];
+	public Map<string, ShapeStaticField> staticFields = {};
+	public Vector<string> privateRc = [];
+	public bool isNative = false;
+	public Map<string, (i64, i64?)?> consts = {};
+	public Map<string, bool> fixed = {};
+	public Vector<(i64, i64?)> limits = [];
+	public Vector<string> asked = [];
+	public Set<string> privateNames = Set<string>();
+
+	public TypeShape(string module, string packageName, string word, string access, Vector<string> categories, i32 referenceCounted, string feature, bool isAbstract) {
+		self.module = module;
+		self.packageName = packageName;
+		self.word = word;
+		self.access = access;
+		self.categories = categories;
+		self.referenceCounted = referenceCounted;
+		self.feature = feature;
+		self.isAbstract = isAbstract;
+	}
+}
+
+public class ResolvedType {
+	public const string name;
+	public string word;
+	public string described;
+	public Set<string> categories;
+	public NumBound? lowest = null;
+	public NumBound? highest = null;
+	public i64? mantissa = null;
+	public bool isVoid = false;
+	public bool referenceCounted = false;
+	public bool heap = false;
+	public bool isAbstract = false;
+	public bool isNative = false;
+	public bool isUser = false;
+	public bool isTypeParam = false;
+	public string? category = null;
+	public string? instanceOf = null;
+	public string? baseType = null;
+	public Set<string> forbids = Set<string>();
+	public Map<string, string> arguments = {};
+	public Map<string, Vector<string>> packArguments = {};
+	public Map<string, string?> generics = {};
+	public string? variadic = null;
+	public i64 minArgs = 0;
+	public Vector<string> counted = [];
+	public string? valueless = null;
+	public string? allowsVoid = null;
+	public i64 components = 0;
+	public Vector<DeriveRule> derives = [];
+	// Layout metadata from TypeInfo
+	public bool hasFixedLayout = false;
+	public i64 layoutSize = 0;
+	public i64 layoutAlign = 1;
+	public string? layoutCountName = null;
+	public i64? layoutCountNum = null;
+	public i64? layoutMost = null;
+	public i64? layoutLocal = null;
+	// UserType fields
+	public TypeShape? shape = null;
+	public string module = "";
+	public string feature = "";
+	public Map<string, ShapeField> fields = {};
+	public Map<string, Vector<FnSig>> functions = {};
+	public Vector<(string, string)> layoutFields = [];
+	public Map<string, ShapeStaticField> staticFields = {};
+	public Set<string> privateNames = Set<string>();
+	public string? extendsType = null;
+	public Vector<string> implementsTypes = [];
+	public i64 align = 0;
+	public Language? flatLang = null;
+
+	public ResolvedType(string name, Set<string> categories) {
+		self.name = name;
+		self.word = name;
+		self.described = name;
+		self.categories = categories;
+	}
+
+	public static ResolvedType fromTypeInfo(TypeInfo info) {
+		ResolvedType rt = ResolvedType(info.name, cloneSet(info.categories));
+		rt.word = info.word;
+		rt.described = info.described;
+		rt.lowest = info.lowest;
+		rt.highest = info.highest;
+		rt.mantissa = info.mantissa;
+		rt.isVoid = info.isVoid;
+		rt.referenceCounted = info.referenceCounted;
+		rt.heap = info.heap;
+		rt.isAbstract = info.isAbstract;
+		rt.isNative = info.isNative;
+		rt.category = info.category;
+		rt.instanceOf = info.instanceOf;
+		rt.variadic = info.variadic;
+		rt.minArgs = info.minArgs;
+		rt.counted = info.counted.clone();
+		rt.valueless = info.valueless;
+		rt.allowsVoid = info.allowsVoid;
+		rt.components = info.components;
+		rt.derives = info.derives.clone();
+		rt.hasFixedLayout = info.hasLayout && info.generics.isEmpty && info.layoutSize.isEmpty;
+		rt.layoutSize = info.layoutSizeNum;
+		rt.layoutAlign = info.layoutAlign;
+		rt.layoutCountName = !info.layoutSize.isEmpty ? info.layoutSize : null;
+		rt.layoutCountNum = (info.hasLayout && info.layoutSize.isEmpty && info.layoutSizeNum > 0) ? info.layoutSizeNum : null;
+		rt.layoutMost = info.layoutMost;
+		rt.layoutLocal = info.layoutLocal;
+		for (i64 i = 0; i < info.generics.length; i += 1) {
+			rt.generics[info.generics.keyAt(i)] = info.generics.valueAt(i);
+		}
+		return rt;
+	}
+
+	public static ResolvedType fromShape(string name, TypeShape shape, Map<string, string>? args = null, Language? lang = null) {
+		Set<string> cats = Set<string>();
+		for c in shape.categories {
+			cats.add(c);
+		}
+		ResolvedType rt = ResolvedType(name, cats);
+		rt.isUser = true;
+		rt.shape = shape;
+		rt.module = shape.module;
+		rt.word = shape.word;
+		rt.described = shape.word;
+		rt.feature = shape.feature;
+		rt.heap = shape.referenceCounted == 1;
+		rt.referenceCounted = shape.referenceCounted == 1;
+		rt.category = !shape.categories.isEmpty ? shape.categories[0] : null;
+		rt.align = shape.align;
+		rt.privateNames = cloneSet(shape.privateNames);
+		rt.flatLang = lang;
+		for (i64 i = 0; i < shape.functions.length; i += 1) {
+			rt.functions[shape.functions.keyAt(i)] = shape.functions.valueAt(i).clone();
+		}
+		if (args == null) {
+			for (i64 i = 0; i < shape.generics.length; i += 1) {
+				rt.generics[shape.generics.keyAt(i)] = shape.generics.valueAt(i);
+			}
+			for (i64 i = 0; i < shape.fields.length; i += 1) {
+				rt.fields[shape.fields.keyAt(i)] = shape.fields.valueAt(i);
+			}
+			rt.layoutFields = shape.layoutFields.clone();
+			for (i64 i = 0; i < shape.staticFields.length; i += 1) {
+				rt.staticFields[shape.staticFields.keyAt(i)] = shape.staticFields.valueAt(i);
+			}
+			rt.extendsType = shape.extendsType;
+			rt.implementsTypes = shape.implementsTypes.clone();
+			return rt;
+		}
+		for (i64 i = 0; i < args.length; i += 1) {
+			rt.arguments[args.keyAt(i)] = args.valueAt(i);
+		}
+		for (i64 i = 0; i < shape.fields.length; i += 1) {
+			ShapeField sf = shape.fields.valueAt(i);
+			rt.fields[shape.fields.keyAt(i)] = ShapeField(rt.of(sf.typeName), sf.access, sf.uninitialized, sf.weak);
+		}
+		for lf in shape.layoutFields {
+			var (fn, ft) = lf;
+			rt.layoutFields.push((fn, rt.of(ft)));
+		}
+		for (i64 i = 0; i < shape.staticFields.length; i += 1) {
+			ShapeStaticField ssf = shape.staticFields.valueAt(i);
+			rt.staticFields[shape.staticFields.keyAt(i)] = ShapeStaticField(rt.of(ssf.typeName), ssf.access, ssf.isConst);
+		}
+		string? ext = shape.extendsType;
+		rt.extendsType = ext != null ? rt.of(ext) : null;
+		for imp in shape.implementsTypes {
+			rt.implementsTypes.push(rt.of(imp));
+		}
+		return rt;
+	}
+
+	public string of(string written) {
+		string ren = renameTypeNames(written, self.arguments);
+		Language? fl = self.flatLang;
+		return fl != null ? fl.flat(ren) : ren;
+	}
+
+	public Vector<string> signature(FnSig fn) {
+		Vector<string> out = [];
+		for p in fn.parameters {
+			out.push(self.of(p));
+		}
+		out.push(self.of(fn.result || ""));
+		return out;
+	}
+
+	public bool holds(ResolvedType other) {
+		NumBound? lo = self.lowest;
+		NumBound? hi = self.highest;
+		NumBound? olo = other.lowest;
+		NumBound? ohi = other.highest;
+		if (lo == null || hi == null || olo == null || ohi == null || self.isAbstract || other.isAbstract) {
+			return false;
+		}
+		if (lo.compare(olo) > 0 || olo.compare(ohi) > 0 || ohi.compare(hi) > 0) {
+			return false;
+		}
+		i64? sm = self.mantissa;
+		i64? om = other.mantissa;
+		if (sm == null) {
+			return om == null;
+		}
+		if (om != null) {
+			return om <= sm;
+		}
+		u64 exact = u64(1) << u64(sm);
+		NumBound minExact = NumBound(false, -f64(exact), true, exact);
+		NumBound maxExact = NumBound.fromUnsigned(exact);
+		return minExact.compare(olo) <= 0 && ohi.compare(maxExact) <= 0;
+	}
+
+	public Vector<string> allArgTypes() {
+		Vector<string> out = [];
+		for (i64 i = 0; i < self.arguments.length; i += 1) {
+			out.push(self.arguments.valueAt(i));
+		}
+		for (i64 i = 0; i < self.packArguments.length; i += 1) {
+			for each in self.packArguments.valueAt(i) {
+				out.push(each);
+			}
+		}
+		return out;
+	}
+}
+
+public class ClosureParamSpec {
+	public const Word word;
+	public const string? writtenType;
+	public const AstNode rawNode;
+	public const Expansion exp;
+
+	public ClosureParamSpec(Word word, string? writtenType, AstNode rawNode, Expansion exp) {
+		self.word = word;
+		self.writtenType = writtenType;
+		self.rawNode = rawNode;
+		self.exp = exp;
+	}
+}
+
+public class ClosureInfo {
+	public string kind; // "expression", "statements", "reference", "bound"
+	public Vector<ClosureParamSpec> params = [];
+	public AstNode? bodyNode = null;
+	public Expansion? bodyExp = null;
+	public FnSig? fn = null;
+	public bool direct = true;
+	public bool isLiteral = false;
+	public Set<string> forbids = Set<string>();
+	public string? givenType = null;
+	public Set<string> narrowedKeys = Set<string>();
+	public Vector<Local> captures = [];
+	public Vector<Local> paramLocals = [];
+	public string returnType = "";
+
+	public ClosureInfo(string kind) {
+		self.kind = kind;
+	}
+}
+
+public class CoercionStep {
+	public const Feature feature;
+	public const Map<string, string> types;
+
+	public CoercionStep(Feature feature, Map<string, string> types) {
+		self.feature = feature;
+		self.types = types;
+	}
+}
+
+public class ConversionSpec {
+	public const Core? altCore; // non-null if from `other()` alternative overload
+	public const Vector<CoercionStep> steps;
+	public const bool isUnwrap; // true when conversion == None (narrowed variable read as-is)
+
+	public ConversionSpec(Core? altCore, Vector<CoercionStep> steps, bool isUnwrap = false) {
+		self.altCore = altCore;
+		self.steps = steps;
+		self.isUnwrap = isUnwrap;
+	}
+}
+
+public class OtherOverload {
+	public const Feature feature;
+	public const PatternOrder order;
+	public const Vector<CoreVal> given;
+
+	public OtherOverload(Feature feature, PatternOrder order, Vector<CoreVal> given) {
+		self.feature = feature;
+		self.order = order;
+		self.given = given;
+	}
+}
+
+public class DeclUseKey {
+	public const string module;
+	public const string label;
+	public const i64 n;
+	public const Vector<string> types;
+
+	public DeclUseKey(string module, string label, i64 n, Vector<string> types = []) {
+		self.module = module;
+		self.label = label;
+		self.n = n;
+		self.types = types;
+	}
+
+	public string keyString() {
+		if (self.types.isEmpty) {
+			return f"{self.module}\u{1}{self.label}\u{1}{self.n}";
+		}
+		string joined = string.join(self.types, ",");
+		return f"{self.module}\u{1}{self.label}\u{1}{self.n}\u{1}{joined}";
+	}
+}
+
+public enum CoreVal {
+	NoneVal,
+	Node(Core core),
+	List(Vector<CoreVal> items),
+	WordVal(Word word),
+	LocalVal(Local local),
+	FnVal(FnSig fn),
+	Raw(AstNode ast, Expansion exp),
+}
+
+public class Core implements IHashable {
+	public const i64 id;
+	public Feature feature;
+	public Vector<CoreVal>? values;
+	public Word word;
+	public Word named;
+	public Map<string, string?> generics = {};
+	public Map<string, string> types = {};
+	public Map<string, Vector<string>> packs = {};
+	public string? typeName = null;
+	public string? pending = null;
+	public string? category = null;
+	public Vector<(string, CoreVal)> deferred = [];
+	public Vector<string>? loose = [];
+	public Vector<(Core, ConversionSpec)> converted = [];
+	public bool widened = false;
+	public DeclUseKey? useKey = null;
+	public Set<string>? narrowedKeys = null;
+	public Vector<OtherOverload> others = [];
+	public CheckError? miss = null;
+	public ClosureInfo? closure = null;
+	public bool checked = false;
+	public (AstNode, Expansion)? raw = null;
+	public Emit? cachedEmit = null;
+
+	public Core(i64 id, Feature feature, Vector<CoreVal>? values, Word word) {
+		self.id = id;
+		self.feature = feature;
+		self.values = values;
+		self.word = word;
+		self.named = word;
+		for (i64 i = 0; i < feature.generics.length; i += 1) {
+			self.generics[feature.generics.keyAt(i)] = feature.generics.valueAt(i);
+		}
+	}
+
+	public bool operator ==(Core other) {
+		return self.id == other.id;
+	}
+
+	public u64 hashCode() {
+		return u64(self.id);
+	}
+
+	public void become(Core other) {
+		self.feature = other.feature;
+		self.values = other.values;
+		self.word = other.word;
+		self.named = other.named;
+		self.generics = other.generics;
+		self.types = other.types;
+		self.packs = other.packs;
+		self.typeName = other.typeName;
+		self.pending = other.pending;
+		self.category = other.category;
+		self.miss = other.miss;
+		self.cachedEmit = null;
+		self.deferred = other.deferred;
+		self.converted = other.converted;
+		self.others = other.others;
+		self.closure = other.closure;
+		self.checked = other.checked;
+	}
+
+	public string? slotParam(string? wanted) {
+		if (wanted == null) {
+			return null;
+		}
+		string? inner = self.feature.generics.has(wanted) ? self.types[wanted] : wanted;
+		if (inner != null && self.generics.has(inner) && !self.feature.generics.has(inner)) {
+			return inner;
+		}
+		return self.generics.has(wanted) ? wanted : null;
+	}
+
+	public string described(Language lang) {
+		string? t = self.typeName;
+		string? pend = self.pending;
+		string? cat = self.category;
+		bool known = t != null || (pend != null && pend.contains("<") && self.packs.isEmpty && (cat == null || !lang.wraps.has(cat)));
+		if (known) {
+			return lang.spell(t || pend || "");
+		}
+		return articleA(cat || "value");
+	}
+
+	public Vector<string> expandPack(Feature feat, i64 count) {
+		string v = feat.variadic || "";
+		Vector<string> names = [];
+		string? cat = feat.generics[v] || null;
+		for (i64 i = 0; i < count; i += 1) {
+			string nm = f"{v}${i}";
+			names.push(nm);
+			self.generics[nm] = cat;
+		}
+		self.packs[v] = names;
+		return names;
+	}
+
+	public Vector<string> unbound(string typeText) {
+		Vector<string> out = [];
+		for name in findTypeNames(typeText) {
+			if (self.generics.has(name) && !self.types.has(name)) {
+				out.push(name);
+			}
+		}
+		return out;
+	}
+
+	public string expandPacksIn(string typeText) {
+		var (forbids, base) = splitQualifiers(typeText);
+		var (head, args) = splitType(base);
+		if (args.isEmpty) {
+			return typeText;
+		}
+		Vector<string> expanded = [];
+		for arg in args {
+			Vector<string>? pk = self.packs[arg];
+			if (pk != null) {
+				for item in pk {
+					expanded.push(item);
+				}
+			} else {
+				expanded.push(self.expandPacksIn(arg));
+			}
+		}
+		string joined = string.join(expanded, ",");
+		return qualifyType(forbids, f"{head}<{joined}>");
+	}
+
+	public (bool, string?) resolve(Language lang, string? wantedArg) {
+		string? wanted = wantedArg;
+		for (i64 step = 0; step < 2; step += 1) {
+			if (wanted != null && self.generics.has(wanted)) {
+				string? bound = self.types[wanted];
+				if (bound == null) {
+					return (false, wanted);
+				}
+				wanted = bound;
+			}
+		}
+		if (wanted != null && (wanted.contains("<") || wanted.contains("!"))) {
+			if (!self.packs.isEmpty) {
+				wanted = self.expandPacksIn(wanted);
+			}
+			if (!self.types.isEmpty) {
+				wanted = renameTypeNames(renameTypeNames(wanted, self.types), self.types);
+			}
+			bool isBound = self.generics.isEmpty || self.unbound(wanted).isEmpty;
+			return (isBound, lang.flat(wanted));
+		}
+		return (true, wanted);
+	}
+}

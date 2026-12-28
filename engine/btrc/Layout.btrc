@@ -1,0 +1,574 @@
+//! Value-type layout computation and lvalue/mutability helpers (`layout.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Reader;
+import Btrcc.TypeTable;
+
+public class FieldLayoutInfo {
+	public const string name;
+	public const string typeName;
+	public const i64 index;
+	public const i64 offset;
+	public const i64 size;
+	public i64 fieldAlign;
+
+	public FieldLayoutInfo(string name, string typeName, i64 index, i64 offset, i64 size, i64 fieldAlign) {
+		self.name = name;
+		self.typeName = typeName;
+		self.index = index;
+		self.offset = offset;
+		self.size = size;
+		self.fieldAlign = fieldAlign;
+	}
+}
+
+public class AggregateLayout {
+	public const i64 size;
+	public const i64 align;
+	public const Map<string, FieldLayoutInfo> byName;
+
+	public AggregateLayout(i64 size, i64 align, Map<string, FieldLayoutInfo> byName) {
+		self.size = size;
+		self.align = align;
+		self.byName = byName;
+	}
+}
+
+public class StaticFieldInfo {
+	public const ResolvedType owner;
+	public const string name;
+	public const string typeName;
+	public const bool constant;
+	public const bool made;
+
+	public StaticFieldInfo(ResolvedType owner, string name, string typeName, bool constant, bool made) {
+		self.owner = owner;
+		self.name = name;
+		self.typeName = typeName;
+		self.constant = constant;
+		self.made = made;
+	}
+}
+
+public (i64?, i64?) memberCallParts(Core node) {
+	for (i64 i = 0; i < node.feature.parameters.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "Function") {
+			Annotation? mem = p.annotation("memberOf");
+			if (mem != null && !mem.values.isEmpty) {
+				return (i, node.feature.byName[annValueText(mem.values[0])]);
+			}
+			if (p.has("overload")) {
+				return (i, 0);
+			}
+		}
+	}
+	return (null, null);
+}
+
+public i64? receiverIndex(Core core) {
+	var (_, place) = memberCallParts(core);
+	if (place == null && core.feature.setterFor != null) {
+		return 0;
+	}
+	return place;
+}
+
+public bool ownsFeature(Feature feat) {
+	if (feat.ownsResult) {
+		return true;
+	}
+	for (i64 i = 0; i < feat.parameters.length; i += 1) {
+		Parameter p = feat.parameters[i];
+		if (p.has("retains") || (feat.calls.contains(i) && (p.of || "") == feat.result)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool countedType(TypeTable types, string? name) {
+	if (name == null || name.isEmpty) {
+		return false;
+	}
+	ResolvedType? t = types.get(name);
+	return t != null && t.referenceCounted;
+}
+
+public FnSig? calledFn(Core core) {
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null) {
+		return null;
+	}
+	for idx in core.feature.calls {
+		if (idx < vals.length) {
+			FnSig? fn = asFn(vals[idx]);
+			if (fn != null) {
+				return fn;
+			}
+		}
+	}
+	return null;
+}
+
+public Core rcSource(TypeTable types, Core core) {
+	Core cur = core;
+	while (countedType(types, cur.typeName) && !ownsFeature(cur.feature)) {
+		Vector<CoreVal>? vals = cur.values;
+		if (vals == null || vals.length != 1) {
+			break;
+		}
+		Core? inner = asCore(vals[0]);
+		if (inner == null || !countedType(types, inner.typeName)) {
+			break;
+		}
+		cur = inner;
+	}
+	return cur;
+}
+
+public (Core?, string) fieldPair(Core node) {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return (null, "");
+	}
+	string name = "";
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		if (node.feature.parameters[i].has("memberOf")) {
+			Word? w = asWord(vals[i]);
+			if (w != null) {
+				name = w.text;
+				break;
+			}
+		}
+	}
+	if (name.isEmpty) {
+		return (null, "");
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		if (node.feature.parameters[i].takes == "value") {
+			Core? c = asCore(vals[i]);
+			if (c != null) {
+				return (c, name);
+			}
+		}
+	}
+	return (null, name);
+}
+
+public (string, ShapeField?, string) fieldOf(TypeTable types, Core place) {
+	var (val, name) = fieldPair(place);
+	if (val == null || name.isEmpty) {
+		return (name, null, "");
+	}
+	for each in types.chain(val.typeName) {
+		ShapeField? sf = each.fields[name];
+		if (sf != null) {
+			return (name, sf, each.name);
+		}
+	}
+	return (name, null, "");
+}
+
+public bool isWeakExpr(TypeTable types, Core? core) {
+	if (core == null) {
+		return false;
+	}
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null || core.feature.annotation("lvalue") == null) {
+		return false;
+	}
+	if (vals.length == 1) {
+		Local? loc = asLocal(vals[0]);
+		if (loc != null) {
+			return loc.weak;
+		}
+	}
+	var (_, sf, _) = fieldOf(types, core);
+	return sf != null && sf.weak;
+}
+
+public Vector<string> insideTypes(TypeTable types, ResolvedType t) {
+	if (t.isUser) {
+		Vector<string> out = [];
+		for p in valuePartsOf(t) {
+			if (types.has(p)) {
+				out.push(p);
+			}
+		}
+		return out;
+	}
+	return t.allArgTypes();
+}
+
+public (i64, i64) typeLayout(TypeTable types, string name, bool packed = false, Vector<string> inside = []) {
+	ResolvedType? t = types.get(name);
+	if (t == null || t.heap || t.isNative || inside.contains(name)) {
+		return (8, 1);
+	}
+	if (t.hasFixedLayout) {
+		return (t.layoutSize, packed ? 1 : t.layoutAlign);
+	}
+	Vector<string> nextInside = inside.clone();
+	nextInside.push(name);
+	string? io = t.instanceOf;
+	if (io != null) {
+		ResolvedType? gen = types.generic[io];
+		if (gen != null && (gen.layoutCountName != null || gen.layoutCountNum != null)) {
+			string elem = t.arguments.length > 0 ? t.arguments.valueAt(0) : "";
+			var (esize, ealign) = typeLayout(types, elem, packed, nextInside);
+			string? cn = gen.layoutCountName;
+			string timesStr = "";
+			if (cn != null) {
+				timesStr = t.arguments[cn] || cn;
+			} else if (gen.layoutCountNum != null) {
+				i64 cnVal = gen.layoutCountNum || 0;
+				timesStr = f"{cnVal}";
+			}
+			i64 totalSize = 0;
+			if (!timesStr.isEmpty && timesStr.byteAt(0) >= '0' && timesStr.byteAt(0) <= '9') {
+				NumBound nb = parseNumberLiteral(timesStr);
+				totalSize = esize * i64(nb.mag);
+			}
+			i64 totalAlign = (cn != null && t.arguments.has(cn)) ? ealign : esize * gen.layoutAlign;
+			return (totalSize, totalAlign);
+		}
+	}
+	TypeShape? sh = t.shape;
+	if (sh != null && sh.underlying != null) {
+		return typeLayout(types, sh.underlying || "", packed, nextInside);
+	}
+	Vector<Vector<(string, string)>> cases = [];
+	for (i64 i = 0; i < t.functions.length; i += 1) {
+		for fn in t.functions.valueAt(i) {
+			if (fn.tag != null) {
+				Vector<(string, string)> cfields = [];
+				for (i64 pi = 0; pi < fn.parameters.length; pi += 1) {
+					cfields.push((f"{pi}", t.of(fn.parameters[pi])));
+				}
+				cases.push(cfields);
+			}
+		}
+	}
+	if (cases.isEmpty) {
+		Vector<string> ins = insideTypes(types, t);
+		Vector<(string, string)> flds = [];
+		for (i64 i = 0; i < ins.length; i += 1) {
+			flds.push((f"{i}", ins[i]));
+		}
+		cases.push(flds);
+	}
+	i64 maxSize = 0;
+	i64 maxAlign = 1;
+	for c in cases {
+		AggregateLayout al = aggregateLayout(types, c, t.align, packed, nextInside);
+		if (al.size > maxSize) {
+			maxSize = al.size;
+		}
+		if (al.align > maxAlign) {
+			maxAlign = al.align;
+		}
+	}
+	return (maxSize, maxAlign);
+}
+
+public AggregateLayout aggregateLayout(TypeTable types, Vector<(string, string)> fields, i64 align = 0, bool packed = false, Vector<string> inside = []) {
+	i64 cur = 0;
+	i64 maxAlign = 1;
+	Map<string, FieldLayoutInfo> byName = {};
+	string? firstKey = null;
+	for (i64 idx = 0; idx < fields.length; idx += 1) {
+		var (fname, ftype) = fields[idx];
+		var (fsize, falign) = typeLayout(types, ftype, packed, inside);
+		if (falign < 1) {
+			falign = 1;
+		}
+		i64 off = ((cur + falign - 1) / falign) * falign;
+		byName[fname] = FieldLayoutInfo(fname, ftype, idx, off, fsize, falign);
+		if (firstKey == null) {
+			firstKey = fname;
+		}
+		if (falign > maxAlign) {
+			maxAlign = falign;
+		}
+		cur = off + fsize;
+	}
+	i64 totalAlign = packed ? maxAlign : (align > maxAlign ? align : maxAlign);
+	if (totalAlign < 1) {
+		totalAlign = 1;
+	}
+	i64 units = (cur + totalAlign - 1) / totalAlign;
+	if (units < 1) {
+		units = 1;
+	}
+	i64 totalSize = units * totalAlign;
+	if (firstKey != null) {
+		FieldLayoutInfo? firstInfo = byName[firstKey];
+		if (firstInfo != null) {
+			firstInfo.fieldAlign = totalAlign;
+		}
+	}
+	return AggregateLayout(totalSize, totalAlign, byName);
+}
+
+public i64 lengthOfType(TypeTable types, string name) {
+	ResolvedType? t = types.get(name);
+	if (t == null || t.instanceOf == null) {
+		return 0;
+	}
+	ResolvedType? gen = types.generic[t.instanceOf || ""];
+	if (gen == null || gen.layoutCountName == null) {
+		return 0;
+	}
+	string lenStr = t.arguments[gen.layoutCountName || ""] || "0";
+	NumBound nb = parseNumberLiteral(lenStr);
+	return i64(nb.mag);
+}
+
+public Vector<(string, string, i64)> packedFields(TypeTable types, string name) {
+	ResolvedType? owner = types.get(name);
+	if (owner == null) {
+		return [];
+	}
+	Vector<(string, string)> flds = [];
+	if (owner.isUser) {
+		flds = owner.layoutFields;
+	} else {
+		for each in insideTypes(types, owner) {
+			if (!each.isEmpty && !(each.byteAt(0) >= '0' && each.byteAt(0) <= '9')) {
+				flds.push(("", each));
+			}
+		}
+	}
+	AggregateLayout al = aggregateLayout(types, flds, 0, true);
+	Vector<(string, string, i64)> out = [];
+	for (i64 i = 0; i < al.byName.length; i += 1) {
+		FieldLayoutInfo fi = al.byName.valueAt(i);
+		out.push((fi.typeName, fi.name, fi.offset));
+	}
+	return out;
+}
+
+public Core? projectedOf(TypeTable types, Core core) {
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null) {
+		return null;
+	}
+	bool hasFieldMem = false;
+	for p in core.feature.parameters {
+		if (p.has("memberOf") && p.takes == "Field") {
+			hasFieldMem = true;
+			break;
+		}
+	}
+	if (core.feature.otherwise != null || (hasFieldMem && core.feature.calls.isEmpty)) {
+		for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+			if (core.feature.parameters[i].takes == "value") {
+				Core? base = asCore(vals[i]);
+				if (base != null && base.typeName != null) {
+					ResolvedType? bt = types.get(base.typeName);
+					if (bt != null && !bt.heap) {
+						return base;
+					}
+				}
+				break;
+			}
+		}
+	}
+	return null;
+}
+
+public Local? rootLocal(TypeTable types, CoreVal placeArg) {
+	CoreVal cur = placeArg;
+	while (true) {
+		Core? c = asCore(cur);
+		if (c == null || c.feature.annotation("lvalue") == null) {
+			break;
+		}
+		Vector<CoreVal>? vals = c.values;
+		if (vals != null && vals.length == 1 && asLocal(vals[0]) != null) {
+			return asLocal(vals[0]);
+		}
+		Core? proj = projectedOf(types, c);
+		if (proj == null) {
+			return null;
+		}
+		cur = CoreVal.Node(proj);
+	}
+	return asLocal(cur);
+}
+
+public string? staticInitCat(Language lang) {
+	Set<string> kinds = Set<string>();
+	for f in lang.features {
+		if (f.declares.contains("TypeName")) {
+			for p in f.parameters {
+				if (p.takes == "code") {
+					kinds.add(p.kind);
+				}
+			}
+		}
+	}
+	for f in lang.features {
+		if (kinds.has(f.kind) && f.declares.contains("Variable")) {
+			for (i64 i = 0; i < f.generics.length; i += 1) {
+				string? cat = f.generics.valueAt(i);
+				if (cat != null) {
+					return cat;
+				}
+			}
+		}
+	}
+	return null;
+}
+
+public StaticFieldInfo? staticFieldOf(TypeTable types, Core node) {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return null;
+	}
+	ResolvedType? owner = null;
+	string fname = "";
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "TypeName" && owner == null) {
+			string? pof = p.of;
+			string? tname = pof != null ? node.types[pof] : null;
+			owner = types.get(tname);
+		}
+		if (p.takes == "Field" && fname.isEmpty) {
+			Word? w = asWord(vals[i]);
+			if (w != null) {
+				fname = w.text;
+			}
+		}
+	}
+	if (owner == null || !owner.isUser || fname.isEmpty) {
+		return null;
+	}
+	ShapeStaticField? ssf = owner.staticFields[fname];
+	if (ssf == null) {
+		return null;
+	}
+	string? initCat = staticInitCat(types.language);
+	ResolvedType? ft = types.get(ssf.typeName);
+	bool made = !ssf.isConst && (initCat == null || ft == null || !ft.categories.has(initCat));
+	return StaticFieldInfo(owner, fname, ssf.typeName, ssf.isConst, made);
+}
+
+public bool isMutating(Core core) {
+	Vector<CoreVal>? vals = core.values;
+	if (core.feature.declares.contains("Function")) {
+		if (vals == null) {
+			return false;
+		}
+		for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+			if (core.feature.parameters[i].has("self")) {
+				Local? loc = asLocal(vals[i]);
+				if (loc != null && loc.byRef) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	if (vals == null) {
+		return false;
+	}
+	FnSig? fn = calledFn(core);
+	return fn != null && fn.isMutating;
+}
+
+public bool isMutReceiver(Core core, Parameter param) {
+	if (!isMutating(core)) {
+		return false;
+	}
+	i64? idx = receiverIndex(core);
+	return idx != null && idx < core.feature.parameters.length && core.feature.parameters[idx].name == param.name;
+}
+
+public bool isDerivedOperatorFn(FnSig fn) {
+	return fn.derived && fn.accessor.isEmpty;
+}
+
+public void checkStaticAllowed(ResolvedType type, Word word, string name) {
+	TypeShape? sh = type.shape;
+	if (sh != null && !sh.generics.isEmpty) {
+		throw CheckError(word, "E0118", f"'{name}' is one value for the whole program, and '{type.word}' has type parameters: put it in a type without them");
+	}
+}
+
+public void checkValueCycle(TypeTable types, ResolvedType type, Word word) {
+	if (type.heap) {
+		return;
+	}
+	Vector<string> stack = [type.name];
+	Set<string> visited = Set<string>();
+	while (!stack.isEmpty) {
+		string? curOpt = stack.pop();
+		if (curOpt == null) {
+			continue;
+		}
+		string cur = curOpt;
+		ResolvedType? rt = types.get(cur);
+		if (rt == null || rt.heap) {
+			continue;
+		}
+		for part in valuePartsOf(rt) {
+			if (part == type.name) {
+				throw CheckError(word, "E0129", f"'{type.word}' can't contain itself by value");
+			}
+			if (!visited.has(part)) {
+				visited.add(part);
+				stack.push(part);
+			}
+		}
+	}
+}
+
+public void checkTypeSize(Language lang, TypeTable types, FnSig own, Word word, string name, bool stored, string advice = "put it in an object's field, or use a MemoryRange") {
+	i64 limStored = 9223372036854775807;
+	i64 limStack = 9223372036854775807;
+	for (i64 i = 0; i < lang.generic.length; i += 1) {
+		TypeInfo g = lang.generic.valueAt(i);
+		i64? lm = g.layoutMost;
+		if (g.hasLayout && lm != null && lm > 0) {
+			limStored = lm;
+			i64? ll = g.layoutLocal;
+			limStack = (ll != null && ll > 0) ? ll : lm;
+			break;
+		}
+	}
+	var (size, _) = typeLayout(types, name);
+	i64 limit = stored ? limStored : limStack;
+	if (size > limit && own.concreteTypes.isEmpty) {
+		string what = isIdentifier(word.text) ? f"'{word.text}'" : "this";
+		string tail = stored ? "a type can have" : f"on the stack: {advice}";
+		throw CheckError(word, "E0103", f"{what} takes {size} bytes, and {limit} is the most {tail}");
+	}
+}
+
+public Vector<Local> mutatedLocals(TypeTable types, Vector<Core> nodes) {
+	Vector<Local> out = [];
+	for n in nodes {
+		Vector<CoreVal>? vals = n.values;
+		if (vals == null) {
+			continue;
+		}
+		i64? changed = (!n.feature.declares.contains("Function") && isMutating(n)) ? receiverIndex(n) : null;
+		for (i64 i = 0; i < n.feature.parameters.length && i < vals.length; i += 1) {
+			if (i == (changed || -1) || n.feature.parameters[i].has("lvalue")) {
+				Local? loc = rootLocal(types, vals[i]);
+				if (loc != null && loc.module == null && !out.contains(loc)) {
+					out.push(loc);
+				}
+			}
+		}
+	}
+	return out;
+}

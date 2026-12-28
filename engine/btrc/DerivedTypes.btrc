@@ -1,0 +1,605 @@
+//! Type resolution table (`TypeTable`), read-only/derived category resolution, and scoped `SymbolTable`.
+//! Mirrors `symbol_table.py`, `read_only.py`, `derived.py`, and `restrictions.py`.
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.Grammar;
+import Btrcc.Interface;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.TypeTable;
+
+public bool coversForbids(Set<string> forbids, Vector<string> others) {
+	for each in others {
+		if (forbids.has(each)) {
+			continue;
+		}
+		i64 colon = each.indexOf(":");
+		string head = colon >= 0 ? each.slice(0, colon) : each;
+		if (!forbids.has(head)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool coversForbidsSet(Set<string> forbids, Set<string> others) {
+	for (i64 i = 0; i < others.length; i += 1) {
+		string each = others.get(i);
+		if (forbids.has(each)) {
+			continue;
+		}
+		i64 colon = each.indexOf(":");
+		string head = colon >= 0 ? each.slice(0, colon) : each;
+		if (!forbids.has(head)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool endsLaterForbids(Language lang, Set<string> forbids) {
+	for req in lang.endsLater {
+		bool allIn = true;
+		for (i64 i = 0; i < req.length; i += 1) {
+			if (!forbids.has(req.get(i))) {
+				allIn = false;
+				break;
+			}
+		}
+		if (allIn) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool allowsQualifiers(Language lang, Set<string> given, Set<string> wanted) {
+	Set<string> nonLimits = Set<string>();
+	for (i64 i = 0; i < wanted.length; i += 1) {
+		string w = wanted.get(i);
+		if (!lang.restrictions.has(w)) {
+			nonLimits.add(w);
+		}
+	}
+	if (!coversForbidsSet(given, nonLimits)) {
+		return false;
+	}
+	for (i64 i = 0; i < given.length; i += 1) {
+		string g = given.get(i);
+		if (lang.restrictions.has(g) && !wanted.has(g)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool writersOn(TypeTable types, string name) {
+	ResolvedType? found = types.get(name);
+	if (found == null) {
+		var (head, _) = splitType(name);
+		found = types.generic[head];
+	}
+	if (found == null || found.shape == null || !found.forbids.isEmpty) {
+		return false;
+	}
+	for (i64 i = 0; i < found.functions.length; i += 1) {
+		for fn in found.functions.valueAt(i) {
+			for eff in fn.effects {
+				if (types.language.restrictions.has(eff)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+public string readOnlyType(TypeTable types, string name) {
+	var (head, args) = splitType(name);
+	if (writersOn(types, name)) {
+		return qualifyType(types.language.restrictions.toVector(), name);
+	}
+	ResolvedType? gen = types.generic[head];
+	if (gen == null || gen.shape != null || gen.heap || args.isEmpty) {
+		return name;
+	}
+	Vector<string> roArgs = [];
+	for a in args {
+		roArgs.push(readOnlyType(types, a));
+	}
+	string joined = string.join(roArgs, ",");
+	return types.language.flat(f"{head}<{joined}>");
+}
+
+public bool writableType(TypeTable types, string name) {
+	return readOnlyType(types, name) != name;
+}
+
+public string storedType(TypeTable types, string name) {
+	var (forbids, base) = splitQualifiers(name);
+	var (head, args) = splitType(base);
+	ResolvedType? gen = types.generic[head];
+	string outBase = base;
+	if (gen != null && gen.shape == null && !gen.heap && !args.isEmpty) {
+		Vector<string> stArgs = [];
+		for a in args {
+			stArgs.push(storedType(types, a));
+		}
+		string joined = string.join(stArgs, ",");
+		outBase = types.language.flat(f"{head}<{joined}>");
+	}
+	Vector<string> kept = [];
+	for f in forbids {
+		if (!types.language.restrictions.has(f)) {
+			kept.push(f);
+		}
+	}
+	return qualifyType(kept, outBase);
+}
+
+public string? refusedByReadOnly(TypeTable types, ResolvedType receiver, FnSig fn) {
+	Vector<string> bad = [];
+	for eff in fn.effects {
+		if (types.language.restrictions.has(eff) && receiver.forbids.has(eff)) {
+			bad.push(eff);
+		}
+	}
+	if (bad.isEmpty) {
+		return null;
+	}
+	bad.sort();
+	return f"'{lastDotPart(fn.name)}' {bad[0]}, and a '{receiver.word}' refuses that";
+}
+
+public string fieldTypeReadOnly(TypeTable types, ResolvedType receiver, ResolvedType declaring, string fname, ShapeField sf) {
+	TypeShape? sh = declaring.shape;
+	bool isConst = sh != null && sh.consts.has(fname);
+	bool hasRestrict = false;
+	for (i64 i = 0; i < receiver.forbids.length; i += 1) {
+		if (types.language.restrictions.has(receiver.forbids.get(i))) {
+			hasRestrict = true;
+			break;
+		}
+	}
+	return (isConst || hasRestrict) ? readOnlyType(types, sf.typeName) : sf.typeName;
+}
+
+public FnSig givenByReadOnly(TypeTable types, ResolvedType receiver, ResolvedType declaring, FnSig fn) {
+	bool hasRestrict = false;
+	for (i64 i = 0; i < receiver.forbids.length; i += 1) {
+		if (types.language.restrictions.has(receiver.forbids.get(i))) {
+			hasRestrict = true;
+			break;
+		}
+	}
+	string? fnRes = fn.result;
+	if (!hasRestrict || fnRes == null || fnRes.isEmpty || fn.exclusive == "result") {
+		return fn;
+	}
+	string res = declaring.of(fnRes);
+	string kept = readOnlyType(types, res);
+	if (kept == res) {
+		return fn;
+	}
+	FnSig copy = fn.clone();
+	copy.result = kept;
+	return copy;
+}
+
+public bool preservesReadOnly(TypeTable types, ResolvedType source, ResolvedType target) {
+	bool hasRestrict = false;
+	for (i64 i = 0; i < source.forbids.length; i += 1) {
+		if (types.language.restrictions.has(source.forbids.get(i))) {
+			hasRestrict = true;
+			break;
+		}
+	}
+	if (!hasRestrict) {
+		return true;
+	}
+	Vector<ResolvedType> bases = [target];
+	for inh in types.inherited(target.name) {
+		bases.push(inh);
+	}
+	for base in bases {
+		if (writersOn(types, base.name)) {
+			return false;
+		}
+		for (i64 i = 0; i < base.fields.length; i += 1) {
+			string fn = base.fields.keyAt(i);
+			ShapeField sf = base.fields.valueAt(i);
+			if (writableType(types, fieldTypeReadOnly(types, target, base, fn, sf))) {
+				return false;
+			}
+		}
+		for (i64 i = 0; i < base.functions.length; i += 1) {
+			for m in base.functions.valueAt(i) {
+				if (m.isObject) {
+					FnSig g = givenByReadOnly(types, source, base, m);
+					if (g.result != m.result) {
+						return false;
+					}
+				}
+			}
+		}
+	}
+	return true;
+}
+
+public Vector<string> valuePartsOf(ResolvedType t) {
+	TypeShape? sh = t.shape;
+	if (sh == null) {
+		return [];
+	}
+	Map<string, i64>? variants = sh.variants;
+	Vector<string> parts = [];
+	if (!t.heap && !t.layoutFields.isEmpty) {
+		for lf in t.layoutFields {
+			var (_, ft) = lf;
+			parts.push(ft);
+		}
+	} else {
+		for (i64 i = 0; i < t.fields.length; i += 1) {
+			string fn = t.fields.keyAt(i);
+			if (variants == null || !variants.has(fn)) {
+				parts.push(t.fields.valueAt(i).typeName);
+			}
+		}
+	}
+	if (t.heap) {
+		return parts;
+	}
+	for (i64 i = 0; i < t.functions.length; i += 1) {
+		for fn in t.functions.valueAt(i) {
+			if (fn.tag != null) {
+				for p in fn.parameters {
+					parts.push(t.of(p));
+				}
+			}
+		}
+	}
+	return parts;
+}
+
+Vector<FnSig> ownOperatorsOf(ResolvedType t, string opName) {
+	Vector<FnSig> out = [];
+	Vector<FnSig>? list = t.functions[opName];
+	if (list != null) {
+		for fn in list {
+			if (!fn.derived) {
+				out.push(fn);
+			}
+		}
+	}
+	return out;
+}
+
+Vector<FnSig> definedOperatorsOf(TypeTable types, string typeName, string opName) {
+	Vector<FnSig> out = [];
+	for t in types.chain(typeName) {
+		for fn in ownOperatorsOf(t, opName) {
+			out.push(fn);
+		}
+	}
+	return out;
+}
+
+FnSig? answeringAccessor(TypeTable types, ResolvedType found, FnSig fn) {
+	string name = lastDotPart(fn.name);
+	Vector<FnSig> asked = [];
+	for base in types.inherited(found.name) {
+		Vector<FnSig>? blist = base.functions[name];
+		if (blist != null) {
+			for other in blist {
+				if (fn.accessor == other.accessor) {
+					asked.push(other);
+				}
+			}
+		}
+	}
+	if (asked.isEmpty) {
+		return null;
+	}
+	Set<string> fbSet = Set<string>();
+	Set<string> prSet = Set<string>();
+	for each in asked {
+		for f in each.forbids {
+			fbSet.add(f);
+		}
+		for p in each.promises {
+			prSet.add(p);
+		}
+	}
+	TypeShape? sh = found.shape;
+	bool isConstField = sh != null && sh.consts.has(name);
+	Vector<string> prList = [];
+	Vector<string> sortedPr = prSet.toVector();
+	sortedPr.sort();
+	for p in sortedPr {
+		Feature? pf = types.language.byName[p];
+		if (!isConstField && pf != null && pf.forbids.length == types.language.boxEffects.length) {
+			bool eqBox = true;
+			for fb in pf.forbids {
+				if (!types.language.boxEffects.has(fb)) {
+					eqBox = false;
+					break;
+				}
+			}
+			if (eqBox) {
+				continue;
+			}
+		}
+		prList.push(p);
+	}
+	FnSig out = fn.clone();
+	Vector<string> fbList = fbSet.toVector();
+	fbList.sort();
+	if (!fbList.isEmpty) {
+		out.forbids = fbList;
+	}
+	if (!prList.isEmpty) {
+		out.promises = prList;
+	}
+	return out;
+}
+
+public FnSig? resolvedDerivedFn(ResolvedType owner, FnSig fn) {
+	string shortName = lastDotPart(fn.name);
+	Vector<FnSig>? list = owner.functions[shortName];
+	if (list == null) {
+		return null;
+	}
+	for each in list {
+		if (each.n == fn.n) {
+			FnSig out = fn.clone();
+			if (!each.forbids.isEmpty) {
+				out.forbids = each.forbids.clone();
+			}
+			if (!each.promises.isEmpty) {
+				out.promises = each.promises.clone();
+			}
+			return out;
+		}
+	}
+	return null;
+}
+
+(Vector<DeriveRule>, Vector<string>) derivationOf(TypeTable types, ResolvedType found) {
+	TypeShape? sh = found.shape;
+	if (sh != null && found.instanceOf == null) {
+		Vector<DeriveRule> rules = [];
+		Feature? feat = types.language.byName[found.feature];
+		if (feat != null) {
+			for r in feat.derives {
+				rules.push(r);
+			}
+		}
+		string? ln = sh.layoutName;
+		if (ln != null) {
+			Feature? around = types.language.byName[ln];
+			if (around != null) {
+				for r in around.derives {
+					rules.push(r);
+				}
+			}
+		}
+		return (rules, valuePartsOf(found));
+	}
+	string? instOf = found.instanceOf;
+	if (instOf != null) {
+		ResolvedType? gen = types.generic[instOf];
+		if (gen != null) {
+			Vector<string> parts = [];
+			for (i64 i = 0; i < found.arguments.length; i += 1) {
+				string k = found.arguments.keyAt(i);
+				if ((gen.generics[k] || "") != LENGTH_CAT) {
+					parts.push(found.arguments.valueAt(i));
+				}
+			}
+			for (i64 i = 0; i < found.packArguments.length; i += 1) {
+				string k = found.packArguments.keyAt(i);
+				if ((gen.generics[k] || "") != LENGTH_CAT) {
+					for p in found.packArguments.valueAt(i) {
+						parts.push(p);
+					}
+				}
+			}
+			return (gen.derives, parts);
+		}
+	}
+	return ([], []);
+}
+
+bool holdsLimited(TypeTable types, ResolvedType found, string category) {
+	TypeShape? sh = found.shape;
+	if (sh == null || sh.limits.isEmpty) {
+		return true;
+	}
+	if (types.language.limitedCategories.contains(category)) {
+		return true;
+	}
+	if (category == types.language.limitedZero) {
+		for lim in sh.limits {
+			var (lo, hi) = lim;
+			i64 top = hi || 0;
+			if (!(lo <= 0 && 0 <= top)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	return false;
+}
+
+public void resolveDerived(TypeTable types, ResolvedType found) {
+	if (types.deriving.has(found.name)) {
+		return;
+	}
+	types.deriving.add(found.name);
+	Language lang = types.language;
+	Function<bool(string, string)> hasCat = (string p, string c) => {
+		ResolvedType? t = types.get(p);
+		if (t == null) {
+			return false;
+		}
+		if (!t.categories.has(c) && (t.shape != null || t.instanceOf != null)) {
+			resolveDerived(types, t);
+		}
+		return t.categories.has(c);
+	};
+	if (found.shape != null) {
+		Vector<ResolvedType> owners = [found];
+		for inh in types.inherited(found.name) {
+			owners.push(inh);
+		}
+		for (i64 oi = 0; oi < lang.operatorCategories.length; oi += 1) {
+			string opName = lang.operatorCategories.keyAt(oi);
+			string cat = lang.operatorCategories.valueAt(oi);
+			bool granted = false;
+			for owner in owners {
+				TypeShape? osh = owner.shape;
+				if (osh == null) {
+					continue;
+				}
+				var (_, ownBase) = splitQualifiers(owner.name);
+				for fn in ownOperatorsOf(owner, opName) {
+					if (!fn.isObject || fn.access == "private" || fn.generics.length != osh.generics.length || fn.parameters.length != 1) {
+						continue;
+					}
+					var (_, pBase) = splitQualifiers(owner.of(fn.parameters[0]));
+					if (pBase != ownBase) {
+						continue;
+					}
+					bool consOk = true;
+					for cp in fn.constraints {
+						var (g, needCat) = cp;
+						string? boundArg = owner.arguments[g];
+						if (boundArg != null && !hasCat(boundArg, needCat)) {
+							consOk = false;
+							break;
+						}
+					}
+					if (consOk) {
+						granted = true;
+						break;
+					}
+				}
+				if (granted) {
+					break;
+				}
+			}
+			if (granted) {
+				found.categories.add(cat);
+			}
+		}
+		Map<string, Vector<FnSig>> keptFns = {};
+		for (i64 fi = 0; fi < found.functions.length; fi += 1) {
+			string fname = found.functions.keyAt(fi);
+			Vector<FnSig> left = [];
+			for fn in found.functions.valueAt(fi) {
+				if (fn.derived && !fn.accessor.isEmpty) {
+					FnSig? ans = answeringAccessor(types, found, fn);
+					if (ans != null) {
+						left.push(ans);
+					}
+				} else {
+					left.push(fn);
+				}
+			}
+			if (!left.isEmpty) {
+				keptFns[fname] = left;
+			}
+		}
+		found.functions = keptFns;
+	}
+	var (derives, parts) = derivationOf(types, found);
+	Set<string> customOps = Set<string>();
+	for (i64 oi = 0; oi < lang.operatorCategories.length; oi += 1) {
+		string opName = lang.operatorCategories.keyAt(oi);
+		if (!definedOperatorsOf(types, found.name, opName).isEmpty) {
+			customOps.add(lang.operatorCategories.valueAt(oi));
+		}
+	}
+	for dr in derives {
+		bool ok = !customOps.has(dr.grant) && parts.length >= dr.minFields && holdsLimited(types, found, dr.grant);
+		if (ok) {
+			for p in parts {
+				for req in dr.required {
+					if (!hasCat(p, req)) {
+						ok = false;
+						break;
+					}
+				}
+				if (!ok) {
+					break;
+				}
+			}
+		}
+		if (ok) {
+			found.categories.add(dr.grant);
+		} else if (!dr.makes.isEmpty) {
+			Map<string, Vector<FnSig>> filtered = {};
+			for (i64 fi = 0; fi < found.functions.length; fi += 1) {
+				string op = found.functions.keyAt(fi);
+				Vector<FnSig> flist = found.functions.valueAt(fi);
+				string? opCat = lang.operatorCategories[op];
+				if (!(opCat != null && opCat == dr.grant && !flist.isEmpty && flist[0].derived)) {
+					filtered[op] = flist;
+				}
+			}
+			found.functions = filtered;
+		}
+	}
+	for (i64 ki = 0; ki < lang.keys.length; ki += 1) {
+		string opName = lang.keys.keyAt(ki);
+		KeySpec ks = lang.keys.valueAt(ki);
+		string? opCat = lang.operatorCategories[opName];
+		if (opCat == null || !found.categories.has(opCat)) {
+			continue;
+		}
+		Vector<FnSig> written = definedOperatorsOf(types, found.name, opName);
+		Vector<string>? needed = null;
+		if (types.subtype(found.name, ks.ifaceFull)) {
+			Vector<string> reqArgs = [];
+			for fn in written {
+				for cp in fn.constraints {
+					var (g, c) = cp;
+					if (c == opCat) {
+						string? a = found.arguments[g];
+						if (a != null) {
+							reqArgs.push(a);
+						}
+					}
+				}
+			}
+			needed = reqArgs;
+		} else if (written.isEmpty) {
+			bool grantsOpCat = false;
+			for dr in derives {
+				if (dr.grant == opCat) {
+					grantsOpCat = true;
+					break;
+				}
+			}
+			if (grantsOpCat) {
+				needed = parts;
+			}
+		}
+		if (needed != null) {
+			bool allKey = true;
+			for p in needed {
+				if (!hasCat(p, ks.keyCategory)) {
+					allKey = false;
+					break;
+				}
+			}
+			if (allKey) {
+				found.categories.add(ks.keyCategory);
+			}
+		}
+	}
+	types.deriving.remove(found.name);
+}

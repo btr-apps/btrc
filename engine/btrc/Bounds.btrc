@@ -1,0 +1,899 @@
+//! Static bounds/divisor proofs, `@inline` devirtualization, `@proven` fast paths, and dead-branch elimination (`bounds.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Inequalities;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.LoopEnds;
+import Btrcc.Meta;
+import Btrcc.Ownership;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+// --- bounds.py ---
+
+FnSig? matchingFastPath(ResolvedType? kind, FnSig fn, string name) {
+	if (kind == null) {
+		return null;
+	}
+	Vector<string> fnSig = kind.signature(fn);
+	for each in kind.functions[name] || [] {
+		if (!each.accessor.isEmpty || each.isObject != fn.isObject || each.generics.length != fn.generics.length) {
+			continue;
+		}
+		bool gensSame = true;
+		for (i64 gi = 0; gi < fn.generics.length; gi += 1) {
+			if (each.generics.keyAt(gi) != fn.generics.keyAt(gi) || each.generics.valueAt(gi) != fn.generics.valueAt(gi)) {
+				gensSame = false;
+				break;
+			}
+		}
+		if (!gensSame) {
+			continue;
+		}
+		Vector<string> es = kind.signature(each);
+		if (es.length == fnSig.length) {
+			bool eq = true;
+			for (i64 i = 0; i < es.length; i += 1) {
+				if (es[i] != fnSig[i]) {
+					eq = false;
+					break;
+				}
+			}
+			if (eq) {
+				return each;
+			}
+		}
+	}
+	return null;
+}
+
+Vector<(BigI, BigI)> loopGrowth(TypeTable types, Local loc, Core loopNode, IntEnv env) {
+	Vector<(BigI, BigI)> found = [];
+	for n in everyNodesVal(CoreVal.Node(loopNode)) {
+		if (n.id != loopNode.id && n.feature.loops && assignedLocals(CoreVal.Node(n)).has(loc)) {
+			return [];
+		}
+		Vector<CoreVal> vals = n.values || [];
+		for pair in n.feature.assigns {
+			var (placeIdx, valIdx) = pair;
+			if (placeIdx >= vals.length) {
+				continue;
+			}
+			Local? pl = asLocal(vals[placeIdx]);
+			if (pl != null && pl.uid == loc.uid) {
+				return [];
+			}
+			Core? pc = asCore(vals[placeIdx]);
+			Local? pvl = pc != null ? variableOf(pc, true) : null;
+			if (pvl != null && pvl.uid == loc.uid) {
+				CoreVal rhs = (valIdx != null && valIdx < vals.length) ? vals[valIdx] : CoreVal.Node(n);
+				var by = loopAdded(types, loc, rhs, env);
+				if (by == null) {
+					return [];
+				}
+				found.push(by);
+			}
+		}
+	}
+	return found;
+}
+
+(i64, (BigI, BigI), BigI, u64)? loopRange(TypeTable types, Local loc, Core loopNode, Core cond, IntEnv start, IntEnv env) {
+	var limits = typeIv(types, loc.typeName);
+	if (limits == null || assignedLocals(CoreVal.Node(cond)).has(loc)) {
+		return null;
+	}
+	var (limLo, limHi) = limits;
+	string lk = localKey(loc);
+	start.types[lk] = (limLo, limHi);
+	Vector<(BigI, BigI)> moves = loopGrowth(types, loc, loopNode, env);
+	if (moves.isEmpty) {
+		return null;
+	}
+	var (firstLo, firstHi) = start.rangeOf(lk);
+	BigI least = BigI.zero();
+	BigI most = BigI.zero();
+	for m in moves {
+		var (mlo, mhi) = m;
+		least = bigAdd(least, bigMin(mlo, BigI.zero()));
+		most = bigAdd(most, bigMax(mhi, BigI.zero()));
+	}
+	i64 way = least.ge(BigI.zero()) ? 1 : (most.le(BigI.zero()) ? -1 : 0);
+	if (way == 0) {
+		return null;
+	}
+	BigI limEnd = way > 0 ? limHi : limLo;
+	BigI half = bigFloorDivPos(limEnd, 2);
+	env.iv[lk] = way > 0 ? (firstLo, half) : (half, firstHi);
+	var (rn0, rn1) = refineEnv(types, env, cond, true).rangeOf(lk);
+	BigI near = bigAdd(way > 0 ? rn1 : rn0, way > 0 ? most : least);
+	Vector<BigI> cands = [way > 0 ? bigMax(firstHi, near) : bigMin(firstLo, near), limEnd];
+	for limit in cands {
+		env.iv[lk] = way > 0 ? (firstLo, limit) : (limit, firstHi);
+		var (rl0, rl1) = refineEnv(types, env, cond, true).rangeOf(lk);
+		BigI aft = bigAdd(way > 0 ? rl1 : rl0, way > 0 ? most : least);
+		BigI diff = bigSub(limit, aft);
+		bool ok = way > 0 ? diff.ge(BigI.zero()) : diff.le(BigI.zero());
+		if (ok) {
+			u64 step = 1;
+			if (moves.length == 1 && firstLo.eq(firstHi)) {
+				var (mv0, mv1) = moves[0];
+				if (mv0.eq(mv1)) {
+					BigI ab = mv0.absVal();
+					if (ab.hi == 0 && ab.lo > 0) {
+						step = ab.lo;
+					}
+				}
+			}
+			var rng = env.iv[lk] || (firstLo, firstHi);
+			return (way, rng, firstLo, step);
+		}
+	}
+	return null;
+}
+
+FnSig devirtualizeInline(Core node, i64 fnIdx, FnSig fn, CoreVal? recv, IntEnv env, Checker checker) {
+	if (!fn.isVirtual || recv == null) {
+		return fn;
+	}
+	string? rk = exprKey(checker.types, recv);
+	if (rk == null || !rk.startsWith("L:")) {
+		return fn;
+	}
+	string? concName = env.concrete[rk];
+	if (concName == null) {
+		return fn;
+	}
+	Core? rc = asCore(recv);
+	Local? rl = asLocal(recv);
+	string? rlType = rc != null ? rc.typeName : (rl != null ? rl.typeName : null);
+	ResolvedType? ct = checker.types.get(concName);
+	ResolvedType? ifc = rlType != null ? checker.types.get(rlType) : null;
+	if (ct == null || !ct.isUser || !ct.heap || ifc == null || !ifc.isUser) {
+		return fn;
+	}
+	FnSig? cand = ownMethod(ct, ifc, fn);
+	if (cand == null || !cand.isInline) {
+		return fn;
+	}
+	callDirectly(node, fnIdx, cand, ct);
+	return cand;
+}
+
+void provenRange(Checker checker, Core value, i64 low, i64? high, IntEnv env, string what) {
+	var found = evalIv(checker.types, value, env);
+	BigI lo = BigI.fromInt(low);
+	bool bad = found == null;
+	if (found != null) {
+		var (f0, f1) = found;
+		if (f0.lt(lo) || (high != null && f1.gt(BigI.fromInt(high || 0)))) {
+			bad = true;
+		}
+	}
+	if (bad) {
+		string rangeStr = high != null ? f"[{low}, {high}]" : f">= {low}";
+		throw CheckError(value.word, "E0142", f"{what} isn't proven {rangeStr}");
+	}
+}
+
+(BigI, BigI) fittingRange(Checker checker, string? name, i64 low, i64? high, Word word, string what) {
+	var limits = typeIv(checker.types, name);
+	if (limits == null) {
+		throw CheckError(word, "E0142", f"invalid {what}");
+	}
+	var (limLo, limHi) = limits;
+	BigI lo = BigI.fromInt(low);
+	BigI top = high != null ? BigI.fromInt(high || 0) : limHi;
+	if (lo.lt(limLo) || top.lt(lo) || top.gt(limHi)) {
+		throw CheckError(word, "E0142", f"invalid {what}");
+	}
+	return (lo, top);
+}
+
+void ranNode(Core node, IntEnv cur, Checker checker) {
+	bool other = runsOtherCode(checker.types, node);
+	if (other || node.feature.assigns.isEmpty) {
+		forgetEnv(cur, other ? null : assignedFields(checker.types, node));
+	}
+	Vector<CoreVal> vals = node.values || [];
+	for pair in node.feature.assigns {
+		var (pi, vi) = pair;
+		if (pi >= vals.length) {
+			continue;
+		}
+		CoreVal place = vals[pi];
+		CoreVal? rhs = (vi != null && vi < vals.length) ? vals[vi] : null;
+		Local? loc = rootLocal(checker.types, place);
+		IntEnv view = settledEnv(checker.types, cur, CoreVal.List(vals));
+		string? key = exprKey(checker.types, place);
+		string? concrete = null;
+		if (!view.settled && key != null && isTupleKey(key)) {
+			var (_, base, _) = parseTupleKey(key);
+			if (isTupleKey(base)) {
+				key = null;
+			}
+		}
+		Core? pc = asCore(place);
+		Local? pl = asLocal(place);
+		string? pType = pc != null ? pc.typeName : (pl != null ? pl.typeName : null);
+		var limits = typeIv(checker.types, pType);
+		Core? rhsCore = rhs != null ? asCore(rhs) : null;
+		IntSum? value = (limits != null && rhsCore != null) ? formSum(checker.types, rhsCore, view) : null;
+		if (pc != null && !checker.table.isNative && rhsCore != null) {
+			var (obj, fname) = fieldPair(pc);
+			if (obj != null && obj.typeName != null) {
+				ResolvedType? ot = checker.types.get(obj.typeName);
+				var said = ot != null ? constRangeOf(ot, fname) : null;
+				if (said != null) {
+					var (s0, s1) = said;
+					provenRange(checker, rhsCore, s0, s1, view, "value");
+				}
+			}
+		}
+		if (key != null && value != null && limits != null) {
+			cur.types[key] = limits;
+		}
+		if (loc != null && key == localKey(loc) && rhsCore != null && rhsCore.typeName != null) {
+			Core inR = unwrapExpr(rhsCore);
+			if (inR.typeName != null && inR.typeName != loc.typeName) {
+				ResolvedType? made = checker.types.get(inR.typeName);
+				if (made != null && made.isUser && made.heap) {
+					concrete = inR.typeName;
+				}
+			} else if (inR.typeName == loc.typeName) {
+				string? rk = exprKey(checker.types, CoreVal.Node(rhsCore));
+				if (rk != null) {
+					concrete = cur.concrete[rk];
+				}
+			}
+		}
+		var soFar = loc != null ? cur.iv[movesKey(loc)] : null;
+		var by = (loc != null && soFar != null) ? loopAdded(checker.types, loc, rhs, view) : null;
+		Set<string>? af = loc == null ? assignedFields(checker.types, node) : null;
+		Set<string> rootSet = Set<string>();
+		if (loc != null) {
+			rootSet.add(localKey(loc));
+		}
+		cur.assign(key, key != null ? value : null, (string k) => loc == null ? isAmongFields(k, af) : isRootedIn(k, rootSet));
+		if (loc != null && concrete != null) {
+			cur.concrete[localKey(loc)] = concrete;
+		}
+		if (loc != null && soFar != null && by != null) {
+			cur.iv[movesKey(loc)] = addedUp(soFar, by, 1);
+		}
+	}
+	if (!node.feature.assigns.isEmpty && assignedFields(checker.types, node) == null) {
+		forgetEnv(cur, null);
+	}
+}
+
+class BoundsWalker {
+	public const Checker checker;
+	public const bool isNative;
+	public Vector<Vector<IntEnv>?> breakEnvs = [];
+	public Vector<Vector<IntEnv>> rounds = [];
+	public Set<i64> walked = Set<i64>();
+	public Map<i64, Vector<CoreVal>> instead = {};
+
+	public BoundsWalker(Checker checker) {
+		self.checker = checker;
+		self.isNative = checker.table.isNative;
+	}
+
+	void lose(IntEnv cur, Set<Local> locs, Set<string>? fields) {
+		Set<string> ks = localKeySet(locs);
+		cur.drop((string k) => isRootedIn(k, ks));
+		forgetEnv(cur, fields);
+	}
+
+	public void walkExpr(CoreVal val, IntEnv cur) {
+		Vector<CoreVal>? lst = asList(val);
+		if (lst != null) {
+			for each in lst {
+				self.walkExpr(each, cur);
+			}
+			return;
+		}
+		Core? node = asCore(val);
+		if (node == null || node.values == null || node.feature.table) {
+			return;
+		}
+		self.walked.add(node.id);
+		Feature feat = node.feature;
+		Vector<CoreVal> vals = node.values || [];
+		if (feat.callable == "statements" && node.closure != null) {
+			ClosureInfo? cl = node.closure;
+			IntEnv sub = cur.copy();
+			Set<string> keep = Set<string>();
+			if (cl != null) {
+				for cap in cl.captures {
+					if (!cap.boxed) {
+						keep.add(localKey(cap));
+					}
+				}
+			}
+			sub.drop((string k) => !keep.has(k));
+			CoreVal? b = markedVal(node, "body");
+			if (b != null) {
+				self.walkCode(b, sub, null);
+			}
+			return;
+		}
+		i64? condSlot = feat.condition;
+		if (condSlot != null && condSlot < feat.order.length) {
+			i64 cIdx = feat.order[condSlot];
+			Core? cond = cIdx < vals.length ? asCore(vals[cIdx]) : null;
+			if (cond != null) {
+				self.walkExpr(CoreVal.Node(cond), cur);
+			}
+			for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+				if (pi == cIdx) {
+					continue;
+				}
+				Parameter p = feat.parameters[pi];
+				if (asCore(vals[pi]) != null || asList(vals[pi]) != null) {
+					bool? g = p.guard;
+					IntEnv subEnv = (g != null && cond != null) ? refineEnv(self.checker.types, cur, cond, g) : cur;
+					self.walkExpr(vals[pi], subEnv);
+					if (g != null) {
+						self.lose(cur, assignedLocals(vals[pi], self.checker.types), changesOf(self.checker.types, vals[pi]));
+					}
+				}
+			}
+			return;
+		}
+		Language lang = self.checker.language;
+		bool first = (lang.temporary != null && feat.name == (lang.temporary || feat).name) || (lang.sequence != null && feat.name == (lang.sequence || feat).name);
+		Vector<CoreVal> inside = [];
+		if (first) {
+			for v in vals {
+				inside.push(v);
+			}
+		} else {
+			for pair in inOrderOperands(node) {
+				var (_, ov) = pair;
+				inside.push(CoreVal.Node(ov));
+			}
+			for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+				string tk = feat.parameters[pi].takes;
+				if (tk != "value" && tk != "Arguments") {
+					inside.push(vals[pi]);
+				}
+			}
+		}
+		for each in inside {
+			self.walkExpr(each, cur);
+		}
+		if (!first) {
+			self.lose(cur, assignedLocals(CoreVal.List(inside), self.checker.types), changesOf(self.checker.types, CoreVal.List(inside)));
+		}
+		if (feat.otherwise != null) {
+			checkIndex(self.checker, node, cur);
+		}
+		if (feat.callable == "reference" || feat.callable == "bound") {
+			FnSig? fn = calledFn(node);
+			if (fn != null && !fn.paramRanges.isEmpty) {
+				throw CheckError(node.word, "E0142", f"'{fn.name}' has range constraints and can't be used as a function value");
+			}
+		} else {
+			CallParts? parts = callParts(node);
+			if (parts != null) {
+				FnSig fn = devirtualizeInline(node, parts.fnIndex, parts.fn, parts.receiver, cur, self.checker);
+				if (fn.isMutating && parts.receiver != null) {
+					Local? ml = rootLocal(self.checker.types, parts.receiver || CoreVal.NoneVal);
+					if (ml != null) {
+						Set<string> rs = Set<string>();
+						rs.add(localKey(ml));
+						cur.drop((string k) => isRootedIn(k, rs));
+					}
+				}
+				IntEnv view = settledEnv(self.checker.types, cur, CoreVal.List(vals));
+				for pr in fn.paramRanges {
+					var (pIdx, pLo, pHi) = pr;
+					if (pIdx < parts.args.length) {
+						Core? arg = asCore(parts.args[pIdx]);
+						if (arg != null && !arg.feature.defaultArgument) {
+							provenRange(self.checker, arg, pLo, pHi, view, "argument");
+						}
+					}
+				}
+				if (!fn.proven.isEmpty && !fn.isVirtual) {
+					ResolvedType? ownerT = ownerOfFn(self.checker.types, fn);
+					bool rewrote = false;
+					string lastKind = "";
+					for pr in fn.proven {
+						var (prKind, prBound, prFast) = pr;
+						lastKind = prKind;
+						bool ok = false;
+						if (prKind == "index") {
+							string? base = parts.receiver != null ? exprKey(self.checker.types, parts.receiver || CoreVal.NoneVal) : null;
+							Core? a0 = !parts.args.isEmpty ? asCore(parts.args[0]) : null;
+							if (base != null && a0 != null) {
+								string? gk = getterKey(self.checker.types, fn, base, prBound);
+								if (gk != null) {
+									var (p0, _, _, p3) = againstIv(self.checker.types, a0, sumOnly(gk), view);
+									ok = p0.ge(BigI.zero()) && p3.lt(BigI.zero());
+								}
+							}
+						} else if (parts.args.length >= 2) {
+							Core? a1 = asCore(parts.args[1]);
+							if (a1 != null) {
+								ok = notEqIv(self.checker.types, a1, 0, view) && (prKind != "safeDiv" || notEqIv(self.checker.types, a1, -1, view));
+							}
+						}
+						FnSig? cand = ok ? matchingFastPath(ownerT, fn, prFast) : null;
+						if (cand != null) {
+							FnSig rep = cand.clone();
+							if (fn.entry) {
+								rep.entry = true;
+							}
+							vals[parts.fnIndex] = CoreVal.FnVal(rep);
+							rewrote = true;
+							break;
+						}
+					}
+					if (!rewrote && lastKind != "index" && parts.args.length >= 2) {
+						Core? a1 = asCore(parts.args[1]);
+						if (a1 != null) {
+							unprovenCheck(self.checker, a1, "divisor isn't proven not to be zero: compare it with 0");
+						}
+					}
+				}
+			}
+		}
+		ranNode(node, cur, self.checker);
+	}
+
+	public IntEnv walkCode(CoreVal codeVal, IntEnv curArg, i64? retMin) {
+		IntEnv cur = curArg;
+		Vector<CoreVal>? lst = asList(codeVal);
+		if (lst != null) {
+			for item in lst {
+				cur = self.walkCode(item, cur, retMin);
+				if (endsObjects(self.checker.types, item)) {
+					forgetEnv(cur, null);
+				}
+			}
+			bool anyInstead = false;
+			for item in lst {
+				Core? ic = asCore(item);
+				if (ic != null && self.instead.has(ic.id)) {
+					anyInstead = true;
+					break;
+				}
+			}
+			if (anyInstead) {
+				Vector<CoreVal> next = [];
+				for item in lst {
+					Core? ic = asCore(item);
+					Vector<CoreVal>? rep = ic != null ? self.instead[ic.id] : null;
+					if (rep != null) {
+						for r in rep {
+							next.push(r);
+						}
+					} else {
+						next.push(item);
+					}
+				}
+				lst.clear();
+				for n in next {
+					lst.push(n);
+				}
+			}
+			return cur;
+		}
+		Core? code = asCore(codeVal);
+		if (code == null || code.values == null) {
+			return cur;
+		}
+		Feature feat = code.feature;
+		Vector<CoreVal> vals = code.values || [];
+		if (feat.hasHandles) {
+			i64 gIdx = feat.handlesGuarded;
+			i64 hIdx = feat.handlesHandlers;
+			i64 cIdx = feat.handlesCleanup;
+			Set<Local> moved = assignedLocals(codeVal, self.checker.types);
+			Vector<IntEnv>? left = (!self.breakEnvs.isEmpty) ? self.breakEnvs[self.breakEnvs.length - 1] : null;
+			i64 start = left != null ? left.length : 0;
+			if (gIdx < vals.length) {
+				self.walkCode(vals[gIdx], cur.copy(), retMin);
+			}
+			self.lose(cur, moved, null);
+			if (hIdx < vals.length) {
+				for hv in asList(vals[hIdx]) || [] {
+					self.walkCode(hv, cur.copy(), retMin);
+				}
+			}
+			if (cIdx < vals.length) {
+				self.walkCode(vals[cIdx], cur.copy(), retMin);
+			}
+			if (left != null) {
+				for (i64 li = start; li < left.length; li += 1) {
+					self.lose(left[li], moved, null);
+				}
+			}
+			return cur;
+		}
+		Annotation? lv = feat.annotation("exits");
+		if (lv != null) {
+			if (lv.words().has("loop")) {
+				if (!self.rounds.isEmpty) {
+					self.rounds[self.rounds.length - 1].push(cur.copy());
+				}
+			} else if (!self.breakEnvs.isEmpty) {
+				Vector<IntEnv>? btop = self.breakEnvs[self.breakEnvs.length - 1];
+				if (btop != null) {
+					btop.push(cur.copy());
+				}
+			}
+			return cur;
+		}
+		i64? scrIdx = feat.scrutinee;
+		if (scrIdx != null && scrIdx < vals.length) {
+			self.walkExpr(vals[scrIdx], cur);
+			Vector<IntEnv> outs = [];
+			self.breakEnvs.push(outs);
+			CoreVal? armsVal = markedVal(code, "matches", "code");
+			for aVal in armsVal != null ? (asList(armsVal) || []) : [] {
+				Core? arm = asCore(aVal);
+				if (arm == null || arm.feature.generated == "unreachable") {
+					continue;
+				}
+				Vector<CoreVal> armStmts = stepsOf(arm);
+				IntEnv armEnv = cur.copy();
+				Vector<CoreVal> matchParts = [];
+				Vector<CoreVal> avals = arm.values || [];
+				for (i64 pi = 0; pi < arm.feature.parameters.length && pi < avals.length; pi += 1) {
+					if (arm.feature.parameters[pi].has("matches")) {
+						matchParts.push(avals[pi]);
+					}
+				}
+				forgetEnv(armEnv, changesOf(self.checker.types, CoreVal.List(matchParts)));
+				armEnv = self.walkCode(CoreVal.List(armStmts), armEnv, retMin);
+				if (!endsCode(CoreVal.List(armStmts), "any")) {
+					outs.push(armEnv);
+				}
+			}
+			self.breakEnvs.pop();
+			return !outs.isEmpty ? joinEnvs(outs) : cur;
+		}
+		if (feat.loops) {
+			i64? cSlot = feat.condition;
+			Core? cond = (cSlot != null && cSlot < feat.order.length && feat.order[cSlot] < vals.length) ? asCore(vals[feat.order[cSlot]]) : null;
+			IntEnv loopEnv = cur.copy();
+			Set<Local> assigned = assignedLocals(codeVal, self.checker.types);
+			forgetEnv(loopEnv, changesOf(self.checker.types, codeVal, false));
+			IntEnv roundEnv = loopEnv.copy();
+			Set<string> assKeys = localKeySet(assigned);
+			roundEnv.drop((string k) => isRootedIn(k, assKeys));
+			Map<Local, (i64, (BigI, BigI), BigI, u64)> found = {};
+			if (cond != null) {
+				for n in everyNodesVal(CoreVal.Node(cond)) {
+					Local? vloc = variableOf(n);
+					if (vloc != null && assigned.has(vloc) && !found.has(vloc)) {
+						var made = loopRange(self.checker.types, vloc, code, cond, cur, roundEnv.copy());
+						if (made != null) {
+							found[vloc] = made;
+						}
+					}
+				}
+			}
+			Set<string> dropKeys = Set<string>();
+			for l in assigned.toVector() {
+				if (!found.has(l)) {
+					dropKeys.add(localKey(l));
+				}
+			}
+			loopEnv.drop((string k) => isRootedIn(k, dropKeys));
+			Map<string, i64> grows = {};
+			for (i64 fi = 0; fi < found.length; fi += 1) {
+				Local l = found.keyAt(fi);
+				var (way, ends, _, _) = found.valueAt(fi);
+				grows[localKey(l)] = way;
+			}
+			loopEnv.drop((string unused) => false, grows);
+			for (i64 fi = 0; fi < found.length; fi += 1) {
+				Local l = found.keyAt(fi);
+				var (way, ends, _, _) = found.valueAt(fi);
+				loopEnv.iv[localKey(l)] = ends;
+				var soFar = cur.iv[movesKey(l)];
+				if (soFar != null) {
+					var (sf0, sf1) = soFar;
+					loopEnv.iv[movesKey(l)] = way > 0 ? (sf0, BigI.unknownHi()) : (BigI.unknownLo(), sf1);
+				}
+			}
+			if (cond != null) {
+				self.walkExpr(CoreVal.Node(cond), loopEnv);
+			}
+			IntEnv bodyEnv = cond != null ? refineEnv(self.checker.types, loopEnv, cond, true) : loopEnv.copy();
+			for (i64 fi = 0; fi < found.length; fi += 1) {
+				Local l = found.keyAt(fi);
+				var (way, _, first, step) = found.valueAt(fi);
+				var (lo, hi) = bodyEnv.rangeOf(localKey(l));
+				if (step > 1) {
+					if (way > 0) {
+						BigI d = bigSub(hi, first);
+						if (!d.neg) {
+							var (_, rem) = bigDivModUnsigned(d.hi, d.lo, step);
+							bodyEnv.iv[localKey(l)] = (lo, bigSub(hi, BigI.fromUnsigned(rem)));
+						}
+					} else {
+						BigI d = bigSub(first, lo);
+						if (!d.neg) {
+							var (_, rem) = bigDivModUnsigned(d.hi, d.lo, step);
+							bodyEnv.iv[localKey(l)] = (bigAdd(lo, BigI.fromUnsigned(rem)), hi);
+						}
+					}
+				}
+			}
+			self.breakEnvs.push(null);
+			self.rounds.push([]);
+			loopBegin(self.checker.types, bodyEnv, code);
+			CoreVal? bodyVal = markedVal(code, "loop");
+			IntEnv done = bodyVal != null ? self.walkCode(bodyVal, bodyEnv, retMin) : bodyEnv;
+			self.breakEnvs.pop();
+			Vector<IntEnv> last = self.rounds.pop() || [];
+			if (bodyVal != null && !endsCode(bodyVal, "any")) {
+				last.push(done);
+			}
+			IntEnv stepEnv = loopEnv.copy();
+			loopCarry(last, stepEnv);
+			for (i64 vi = 0; vi < feat.parameters.length && vi < vals.length; vi += 1) {
+				bool isBody = feat.parameters[vi].has("loop");
+				bool isCond = cSlot != null && cSlot < feat.order.length && vi == feat.order[cSlot];
+				if (!isBody && !isCond) {
+					self.walkExpr(vals[vi], stepEnv);
+				}
+			}
+			if (last.isEmpty || loopEnds(self.checker.types, loopTestOf(code), stepEnv, loopWritten(self.checker.types, code))) {
+				self.checker.bounded.add(code.id);
+			}
+			return loopEnv;
+		}
+		i64? cSlot2 = feat.condition;
+		if (cSlot2 != null && cSlot2 < feat.order.length && feat.order[cSlot2] < vals.length) {
+			Core? cond = asCore(vals[feat.order[cSlot2]]);
+			if (cond != null) {
+				self.walkExpr(CoreVal.Node(cond), cur);
+			}
+			var (ti, fi) = guardsOf(feat);
+			Vector<(i64?, IntEnv)> paths = [
+				(ti, cond != null ? refineEnv(self.checker.types, cur, cond, true) : cur.copy()),
+				(fi, cond != null ? refineEnv(self.checker.types, cur, cond, false) : cur.copy()),
+			];
+			Vector<(i64?, IntEnv)> taken = [];
+			for p in paths {
+				var (_, pEnv) = p;
+				if (!pEnv.impossible) {
+					taken.push(p);
+				}
+			}
+			if (taken.isEmpty) {
+				taken = paths;
+			}
+			bool whole = ti != null && fi != null && ti < vals.length && fi < vals.length && endsCode(vals[ti], "any") && endsCode(vals[fi], "any");
+			if (taken.length == 1 && whole && cond != null) {
+				bool condHasSide = false;
+				for n in everyNodesVal(CoreVal.Node(cond)) {
+					if (!n.feature.assigns.isEmpty || runsFunctions(self.checker.types, n)) {
+						condHasSide = true;
+						break;
+					}
+				}
+				var (takenIdx, _) = taken[0];
+				if (!condHasSide && takenIdx != null && takenIdx < vals.length) {
+					CoreVal live = vals[takenIdx];
+					self.instead[code.id] = asList(live) || [live];
+				}
+			}
+			if (taken.length == 1) {
+				var (takenIdx, _) = taken[0];
+				for p in paths {
+					var (pi, _) = p;
+					if (pi != null && pi != takenIdx && pi < vals.length) {
+						CoreVal old = vals[pi];
+						for each in everyNodesVal(old) {
+							self.walked.add(each.id);
+						}
+						if (!whole) {
+							if (asList(old) != null) {
+								vals[pi] = CoreVal.List([]);
+							} else {
+								Core? oldC = asCore(old);
+								if (oldC != null && oldC.values != null && (oldC.values || []).length == 1 && asList((oldC.values || [])[0]) != null) {
+									vals[pi] = CoreVal.Node(self.checker.newCore(oldC.feature, [CoreVal.List([])], code.word));
+								}
+							}
+						}
+					}
+				}
+			}
+			Vector<IntEnv> liveOuts = [];
+			IntEnv firstOut = cur;
+			for (i64 k = 0; k < taken.length; k += 1) {
+				var (pi, penv) = taken[k];
+				IntEnv outEnv = (pi != null && pi < vals.length) ? self.walkCode(vals[pi], penv, retMin) : penv;
+				if (k == 0) {
+					firstOut = outEnv;
+				}
+				if (pi == null || pi >= vals.length || !endsCode(vals[pi], "any")) {
+					liveOuts.push(outEnv);
+				}
+			}
+			return !liveOuts.isEmpty ? joinEnvs(liveOuts) : firstOut;
+		}
+		if (feat.proven == "loop") {
+			Core? loop = outermostLoop(codeVal);
+			if (loop == null) {
+				throw CheckError(code.word, "E0142", f"'{feat.label}' goes before a loop");
+			}
+			self.checker.bounded.add(loop.id);
+		}
+		for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = feat.parameters[pi];
+			if (p.takes == "value" && asCore(vals[pi]) != null) {
+				self.walkExpr(vals[pi], cur);
+			} else if (p.takes == "code" && (asCore(vals[pi]) != null || asList(vals[pi]) != null)) {
+				cur = self.walkCode(vals[pi], cur, retMin);
+			}
+		}
+		if (retMin != null && returnsNode(self.checker.language, code) && !self.isNative) {
+			CoreVal? rv = markedVal(code, "result");
+			Core? rvc = rv != null ? asCore(rv) : null;
+			if (rvc != null) {
+				provenRange(self.checker, rvc, retMin, null, cur, "value");
+			}
+		}
+		ranNode(code, cur, self.checker);
+		return cur;
+	}
+}
+
+IntEnv seedBoundsEnv(Checker checker, Core declaration, Core? fnNode) {
+	FnSig own = checker.table.own;
+	IntEnv env = IntEnv();
+	Word word = checker.declaredWord || declaration.word;
+	Vector<(string, string, Local?)> targets = [];
+	if (fnNode != null) {
+		for p in givenLocals(fnNode) {
+			targets.push((p.typeName, f"'{p.text}'", p));
+		}
+	} else {
+		for (i64 i = 0; i < own.parameters.length; i += 1) {
+			targets.push((own.parameters[i], f"parameter {i}", null));
+		}
+	}
+	for pr in own.paramRanges {
+		var (pIdx, pLo, pHi) = pr;
+		if (pIdx < targets.length) {
+			var (ty, desc, loc) = targets[pIdx];
+			var found = fittingRange(checker, ty, pLo, pHi, word, f"range for {desc}");
+			if (loc != null) {
+				env.iv[localKey(loc)] = found;
+			}
+		}
+	}
+	var rr = own.resultRange;
+	if (rr != null) {
+		var (rr0, rr1) = rr;
+		fittingRange(checker, checker.resultType, rr0, rr1, word, "result range");
+	}
+	if (!own.proven.isEmpty && checker.table.owner != null) {
+		ResolvedType ownerT = checker.types.require(checker.table.owner || "");
+		i64 dot = own.name.lastIndexOf(".");
+		string mname = dot >= 0 ? own.name.sliceFrom(dot + 1) : own.name;
+		FnSig? ownFn = null;
+		for f in ownerT.functions[mname] || [] {
+			if (f.n == own.n) {
+				ownFn = f;
+				break;
+			}
+		}
+		for pr in own.proven {
+			var (prKind, prBound, prFast) = pr;
+			if (!ownerT.functions.has(prFast) || (ownerT.functions[prFast] || []).isEmpty) {
+				throw CheckError(word, "E0142", f"unknown fast path '{prFast}'");
+			}
+			if (ownFn != null && matchingFastPath(ownerT, ownFn, prFast) == null) {
+				throw CheckError(word, "E0142", f"fast path '{prFast}' doesn't match signature of '{mname}'");
+			}
+			if (prKind == "index") {
+				bool okBound = false;
+				for f in ownerT.functions[prBound] || [] {
+					if (f.accessor == "get" && f.parameters.isEmpty) {
+						okBound = true;
+						break;
+					}
+				}
+				TypeShape? osh = ownerT.shape;
+				if (!okBound && (osh == null || !osh.consts.has(prBound))) {
+					throw CheckError(word, "E0142", f"unknown bound property '{prBound}'");
+				}
+			}
+		}
+	}
+	return env;
+}
+
+public void checkBounds(Checker checker, Core declaration) {
+	Core? fnNode = withinNode(declaration, (Parameter p) => p.has("body"));
+	FnSig own = checker.table.own;
+	IntEnv env = seedBoundsEnv(checker, declaration, fnNode);
+	BoundsWalker walker = BoundsWalker(checker);
+	for pre in checker.preconditions {
+		walker.walkExpr(CoreVal.Node(pre), env);
+		env = refineEnv(checker.types, env, pre, true);
+	}
+	var rr = own.resultRange;
+	i64? retMin = null;
+	if (rr != null) {
+		var (rr0, _) = rr;
+		retMin = rr0;
+	}
+	if (fnNode != null) {
+		Vector<CoreVal> fvals = fnNode.values || [];
+		for (i64 pi = 0; pi < fnNode.feature.parameters.length && pi < fvals.length; pi += 1) {
+			Parameter p = fnNode.feature.parameters[pi];
+			if (p.has("body")) {
+				elideBoxStruct(fvals[pi], checker);
+				walker.walkCode(fvals[pi], env, retMin);
+			} else if (p.takes == "code") {
+				Vector<CoreVal> callNodes = [];
+				for each in everyNodesVal(fvals[pi]) {
+					if (each.feature.kind != VALUE_KIND && callParts(each) != null) {
+						callNodes.push(CoreVal.Node(each));
+					}
+				}
+				walker.walkExpr(CoreVal.List(callNodes), env);
+			}
+		}
+	}
+	for each in everyNodesVal(CoreVal.Node(declaration)) {
+		Vector<CoreVal> evals = each.values || [];
+		for (i64 pi = 0; pi < each.feature.parameters.length && pi < evals.length; pi += 1) {
+			Parameter p = each.feature.parameters[pi];
+			Word? w = asWord(evals[pi]);
+			if (p.takes == "Field" && p.has("declares") && w != null) {
+				var said = own.consts[w.text];
+				if (said != null) {
+					var (s0, s1) = said;
+					string? ft = p.of != null ? each.types[p.of || ""] : null;
+					fittingRange(checker, ft, s0, s1, w, f"range for '{w.text}'");
+					Core? initC = !evals.isEmpty ? asCore(evals[evals.length - 1]) : null;
+					if (initC != null && !checker.table.isNative) {
+						provenRange(checker, initC, s0, s1, IntEnv(), "value");
+					}
+				}
+			} else if (each.feature.defaultValue && p.takes == "Number" && !checker.table.isNative && w != null) {
+				i64 idx = i64(parseNumberLiteral(w.text).mag);
+				for pr in own.paramRanges {
+					var (pIdx, pLo, pHi) = pr;
+					if (pIdx == idx) {
+						for (i64 qi = 0; qi < each.feature.parameters.length && qi < evals.length; qi += 1) {
+							if (each.feature.parameters[qi].takes == "value") {
+								Core? val = asCore(evals[qi]);
+								if (val != null) {
+									provenRange(checker, val, pLo, pHi, IntEnv(), "value");
+								}
+								break;
+							}
+						}
+						break;
+					}
+				}
+			}
+		}
+		if (each.feature.kind == VALUE_KIND && !walker.walked.has(each.id)) {
+			walker.walkExpr(CoreVal.Node(each), IntEnv());
+		}
+	}
+}

@@ -1,0 +1,453 @@
+//! Reference-counting, release, and call-effect helpers (`releases.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.TypeTable;
+
+public Core? appliedClosure(Core node) {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return null;
+	}
+	Core? closure = null;
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "value" && p.kind != (node.feature.variadic || "")) {
+			closure = asCore(vals[i]);
+			break;
+		}
+	}
+	while (closure != null && closure.feature.cast) {
+		Vector<CoreVal>? cv = closure.values;
+		if (cv == null || cv.isEmpty) {
+			break;
+		}
+		closure = asCore(cv[0]);
+	}
+	return closure;
+}
+
+public Core itselfExpr(Language lang, Core value) {
+	Core cur = value;
+	while (lang.converts(cur.feature)) {
+		Vector<CoreVal>? vals = cur.values;
+		if (vals == null || vals.isEmpty) {
+			break;
+		}
+		Core? inner = asCore(vals[0]);
+		if (inner == null) {
+			break;
+		}
+		cur = inner;
+	}
+	return cur;
+}
+
+public Vector<Core> getsArgs(Core node) {
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return [];
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		if (p.takes == "Arguments" || p.kind == (node.feature.variadic || "")) {
+			Vector<Core> out = [];
+			Vector<CoreVal>? lst = asList(vals[i]);
+			if (lst != null) {
+				for each in lst {
+					Core? c = asCore(each);
+					if (c != null) {
+						out.push(c);
+					}
+				}
+			}
+			return out;
+		}
+	}
+	FnSig? fn = calledFn(node);
+	if (fn == null || fn.parameters.isEmpty) {
+		return [];
+	}
+	Vector<(Parameter, Core)> ops = operandsOf(node);
+	i64 count = fn.parameters.length;
+	i64 start = ops.length > count ? ops.length - count : 0;
+	Vector<Core> out = [];
+	for (i64 i = start; i < ops.length; i += 1) {
+		var (_, c) = ops[i];
+		out.push(c);
+	}
+	return out;
+}
+
+public bool runsMethods(Language lang, Feature feat) {
+	if (feat.kind != VALUE_KIND || !feat.effects.contains(lang.errorEffect)) {
+		return false;
+	}
+	for p in feat.parameters {
+		if (p.takes == TYPE_KIND) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public Vector<(ResolvedType, FnSig)> methodsOf(TypeTable types, Core node) {
+	Language lang = types.language;
+	if (!runsMethods(lang, node.feature)) {
+		return [];
+	}
+	string? wanted = null;
+	for p in node.feature.parameters {
+		if (p.takes == TYPE_KIND) {
+			var (_, r) = node.resolve(lang, p.of);
+			wanted = r;
+			break;
+		}
+	}
+	if (wanted == null) {
+		return [];
+	}
+	ResolvedType? wt = types.get(wanted);
+	if (wt == null) {
+		return [];
+	}
+	Vector<string> todo = [];
+	Vector<CoreVal>? vals = node.values;
+	if (vals != null) {
+		for v in vals {
+			Core? c = asCore(v);
+			if (c != null && c.typeName != null) {
+				todo.push(c.typeName || "");
+			}
+		}
+	}
+	Vector<(ResolvedType, FnSig)> found = [];
+	i64 ti = 0;
+	while (ti < todo.length) {
+		string nm = todo[ti];
+		ti += 1;
+		Vector<(ResolvedType, FnSig)> own = [];
+		if (types.subtype(nm, wanted)) {
+			for (i64 fi = 0; fi < wt.functions.length; fi += 1) {
+				var used = types.usedMethod(nm, wt.functions.keyAt(fi));
+				if (used != null) {
+					own.push(used);
+				}
+			}
+		}
+		ResolvedType? nt = types.get(nm);
+		if (!own.isEmpty || (nt != null && (nt.heap || (nt.isAbstract && nt.referenceCounted)))) {
+			if (!own.isEmpty) {
+				for o in own {
+					found.push(o);
+				}
+			} else {
+				for (i64 fi = 0; fi < wt.functions.length; fi += 1) {
+					for fn in wt.functions.valueAt(fi) {
+						found.push((wt, fn));
+					}
+				}
+			}
+		} else if (nt != null) {
+			for ins in insideTypes(types, nt) {
+				if (!todo.contains(ins)) {
+					todo.push(ins);
+				}
+			}
+		}
+	}
+	return found;
+}
+
+public bool throwsExpr(TypeTable types, Core node) {
+	Language lang = types.language;
+	string err = lang.errorEffect;
+	if (err.isEmpty || node.feature.kind != VALUE_KIND || node.feature.callable == "reference" || node.feature.callable == "bound") {
+		return false;
+	}
+	if (node.feature.callable == "apply") {
+		Core? cl = appliedClosure(node);
+		ResolvedType? ct = cl != null ? types.get(cl.typeName) : null;
+		return ct == null || !ct.forbids.has(err);
+	}
+	if (runsMethods(lang, node.feature)) {
+		for pair in methodsOf(types, node) {
+			var (_, fn) = pair;
+			if (!fn.forbids.contains(err)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	StaticFieldInfo? sf = staticFieldOf(types, node);
+	if (sf != null && sf.made) {
+		return true;
+	}
+	FnSig? fn = calledFn(node);
+	if (fn == null || (fn.tag != null && !node.feature.defaultArgument)) {
+		return false;
+	}
+	return !fn.forbids.contains(err) && (!fn.hasNativeNames || fn.effects.contains(err));
+}
+
+public bool runsFunctions(TypeTable types, Core node) {
+	FnSig? fn = calledFn(node);
+	return node.feature.callable == "apply" || runsMethods(types.language, node.feature) || (fn != null && !fn.hasNativeNames);
+}
+
+public Vector<(string, bool)> ownedFields(TypeTable types, string? owner) {
+	Vector<(string, bool)> out = [];
+	for each in types.chain(owner) {
+		TypeShape? sh = each.shape;
+		if (sh == null) {
+			continue;
+		}
+		Map<string, i64>? skip = sh.variants;
+		for (i64 i = 0; i < each.fields.length; i += 1) {
+			string fname = each.fields.keyAt(i);
+			ShapeField sf = each.fields.valueAt(i);
+			bool isTraced = sh.traced.contains(fname);
+			if (!isTraced && ((skip != null && skip.has(fname)) || sf.weak)) {
+				continue;
+			}
+			bool hidden = sf.access != "public";
+			if (countedType(types, sf.typeName)) {
+				out.push((sf.typeName, hidden));
+			} else if (isTraced) {
+				ResolvedType? ft = types.get(sf.typeName);
+				if (ft != null) {
+					for one in insideTypes(types, ft) {
+						if (countedType(types, one)) {
+							out.push((one, false));
+						}
+					}
+				}
+			}
+		}
+		for written in sh.privateRc {
+			string ftName = each.of(written);
+			if (countedType(types, ftName)) {
+				out.push((ftName, true));
+			} else {
+				ResolvedType? ft = types.get(ftName);
+				if (ft != null) {
+					for one in insideTypes(types, ft) {
+						if (countedType(types, one)) {
+							out.push((one, false));
+						}
+					}
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public bool quietType(TypeTable types, string name, bool exact = false, Set<string>? seenArg = null) {
+	Set<string> seen = seenArg != null ? seenArg : Set<string>();
+	ResolvedType? t = types.get(name);
+	if (seen.has(name) || t == null || !t.referenceCounted) {
+		return t != null;
+	}
+	Set<string> nextSeen = cloneSet(seen);
+	nextSeen.add(name);
+	if (!t.heap) {
+		if (t.isAbstract) {
+			return false;
+		}
+		for each in insideTypes(types, t) {
+			if (!quietType(types, each, false, nextSeen)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	TypeShape? sh = t.shape;
+	if (!t.isUser || sh == null || !sh.isNative || sh.isAbstract) {
+		return false;
+	}
+	if (!exact) {
+		for ctor in sh.constructors {
+			if (ctor.access == "public") {
+				return false;
+			}
+		}
+	}
+	for pair in ownedFields(types, name) {
+		var (ft, hid) = pair;
+		if (!quietType(types, ft, hid, nextSeen)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public (string, Core)? objectOf(TypeTable types, Core core, i64 index, bool itself = true) {
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null || index >= core.feature.parameters.length || index >= vals.length) {
+		return null;
+	}
+	Parameter param = core.feature.parameters[index];
+	Core? place = asCore(vals[index]);
+	bool curItself = itself;
+	while (place != null && place.values != null) {
+		ResolvedType? pt = types.get(place.typeName);
+		if (curItself && pt != null && pt.heap) {
+			return (param.name, place);
+		}
+		Core? nextPlace = null;
+		if (place.feature.annotation("lvalue") != null) {
+			Vector<CoreVal>? pvals = place.values;
+			if (pvals != null) {
+				for (i64 i = 0; i < place.feature.parameters.length && i < pvals.length; i += 1) {
+					if (place.feature.parameters[i].takes == "value") {
+						param = place.feature.parameters[i];
+						nextPlace = asCore(pvals[i]);
+						break;
+					}
+				}
+			}
+		}
+		place = nextPlace;
+		curItself = true;
+	}
+	return null;
+}
+
+public (string, Core)? ownerOf(TypeTable types, Core core, i64 index, bool itself = true) {
+	var found = objectOf(types, core, index, itself);
+	if (found == null) {
+		return null;
+	}
+	var (_, objCore) = found;
+	Core src = rcSource(types, objCore);
+	Vector<CoreVal>? svals = src.values;
+	if (svals != null && svals.length == 1) {
+		Local? loc = asLocal(svals[0]);
+		if (loc != null && !loc.weak && !loc.boxed && loc.module == null) {
+			return null;
+		}
+	}
+	return found;
+}
+
+public bool simplePlace(TypeTable types, CoreVal val) {
+	Core? c = asCore(val);
+	if (c == null) {
+		Local? loc = asLocal(val);
+		return loc == null || !loc.weak;
+	}
+	if (c.feature.annotation("lvalue") == null || isWeakExpr(types, c)) {
+		return false;
+	}
+	Vector<CoreVal>? vals = c.values;
+	if (vals != null) {
+		for each in vals {
+			if (!simplePlace(types, each)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+public bool isPlaceExpr(TypeTable types, Core core) {
+	ResolvedType? t = types.get(core.typeName);
+	return t != null && t.categories.has(PLACE_CAT);
+}
+
+public Vector<CoreVal> endedValues(TypeTable types, Core node) {
+	Vector<CoreVal> out = [];
+	if (node.feature.kind == VALUE_KIND && rcSource(types, node).id != node.id) {
+		return out;
+	}
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return out;
+	}
+	for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+		Parameter p = node.feature.parameters[i];
+		Local? loc = asLocal(vals[i]);
+		if (loc != null) {
+			if ((p.has("declares") || node.feature.generated == "temporary") && !loc.borrowed && !loc.weak && (countedType(types, loc.typeName) || loc.boxed)) {
+				out.push(vals[i]);
+			}
+			continue;
+		}
+		if (p.has("lvalue") && !node.feature.assigns.isEmpty) {
+			Core? pc = asCore(vals[i]);
+			if (pc != null && !isWeakExpr(types, pc) && countedType(types, pc.typeName)) {
+				out.push(vals[i]);
+			}
+		} else if (!p.has("retains") && !p.has("result")) {
+			Vector<CoreVal> items = asList(vals[i]) || [vals[i]];
+			for each in items {
+				Core? ec = asCore(each);
+				if (ec != null && ec.values != null && countedType(types, ec.typeName)) {
+					Core made = rcSource(types, ec);
+					if (ownsFeature(made.feature) || isWeakExpr(types, made)) {
+						out.push(each);
+					}
+				}
+			}
+		}
+	}
+	return out;
+}
+
+public bool mayRelease(TypeTable types, Set<Local> borrowed, CoreVal body) {
+	for node in everyNodesVal(body) {
+		bool endsCall = !node.feature.calls.isEmpty && (node.typeName == null || types.require(node.typeName || "").isVoid);
+		if (endsCall) {
+			for (i64 i = 0; i < node.types.length; i += 1) {
+				if (countedType(types, node.types.valueAt(i))) {
+					return true;
+				}
+			}
+		}
+		if (runsFunctions(types, node) || isWeakExpr(types, node)) {
+			return true;
+		}
+		// Check ended refs
+		if (!(node.feature.kind == VALUE_KIND && rcSource(types, node).id != node.id)) {
+			Vector<CoreVal>? vals = node.values;
+			if (vals != null) {
+				for (i64 i = 0; i < node.feature.parameters.length && i < vals.length; i += 1) {
+					Parameter p = node.feature.parameters[i];
+					Local? loc = asLocal(vals[i]);
+					if (loc != null) {
+						if ((p.has("declares") || node.feature.generated == "temporary") && !loc.borrowed && !loc.weak && !borrowed.has(loc)) {
+							if (countedType(types, loc.typeName) || loc.boxed) {
+								return true;
+							}
+						}
+						continue;
+					}
+					if (p.has("lvalue") && !node.feature.assigns.isEmpty) {
+						Core? pc = asCore(vals[i]);
+						if (pc != null && !isWeakExpr(types, pc) && countedType(types, pc.typeName)) {
+							return true;
+						}
+					} else if (!p.has("retains") && !p.has("result")) {
+						Vector<CoreVal> items = asList(vals[i]) || [vals[i]];
+						for each in items {
+							Core? ec = asCore(each);
+							if (ec != null && ec.values != null && countedType(types, ec.typeName)) {
+								Core made = rcSource(types, ec);
+								if (ownsFeature(made.feature) || isWeakExpr(types, made)) {
+									return true;
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return false;
+}

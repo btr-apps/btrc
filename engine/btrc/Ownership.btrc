@@ -1,0 +1,689 @@
+//! Replaced-field queries and ownership analysis: `@weak`, box elision, `read_fields`, `borrowed_locals` (`replaced.py`, `ownership.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Inference;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+// --- replaced.py ---
+
+string jsonEscapeStr(string s) {
+	StringBuilder sb = StringBuilder(s.length + 2);
+	sb.appendByte('"');
+	for (i64 i = 0; i < s.length; i += 1) {
+		u8 b = s.byteAt(i);
+		if (b == '"') {
+			sb.append("\\\"");
+		} else if (b == '\\') {
+			sb.append("\\\\");
+		} else {
+			sb.appendByte(b);
+		}
+	}
+	sb.appendByte('"');
+	return sb.toString();
+}
+
+string jsonCallRow(Vector<string> row) {
+	// row = [module, label, nStr, types...]
+	StringBuilder sb = StringBuilder();
+	sb.appendByte('[');
+	for (i64 i = 0; i < row.length; i += 1) {
+		if (i > 0) {
+			sb.appendByte(',');
+		}
+		if (i == 2) {
+			sb.append(row[i]);
+		} else {
+			sb.append(jsonEscapeStr(row[i]));
+		}
+	}
+	sb.appendByte(']');
+	return sb.toString();
+}
+
+public string askingQuestion(Set<string> names, Vector<Vector<string>> calls) {
+	Vector<string> snames = names.toVector();
+	snames.sort();
+	Vector<string> scalls = [];
+	Set<string> seen = Set<string>();
+	for row in calls {
+		string jr = jsonCallRow(row);
+		if (!seen.has(jr)) {
+			seen.add(jr);
+			scalls.push(jr);
+		}
+	}
+	// Sort by Python str(list) order (matching `sorted(map(list, calls), key=str)`).
+	// Single-quoted Python repr order matches JSON order except quotes, which are identical across strings.
+	scalls.sort();
+	StringBuilder sb = StringBuilder();
+	sb.append("[[");
+	for (i64 i = 0; i < snames.length; i += 1) {
+		if (i > 0) {
+			sb.appendByte(',');
+		}
+		sb.append(jsonEscapeStr(snames[i]));
+	}
+	sb.append("],[");
+	for (i64 i = 0; i < scalls.length; i += 1) {
+		if (i > 0) {
+			sb.appendByte(',');
+		}
+		sb.append(scalls[i]);
+	}
+	sb.append("]]");
+	return sb.toString();
+}
+
+public Set<string> pathFields(TypeTable types, Core? placeArg, bool through = true) {
+	Set<string> names = Set<string>();
+	Core? last = placeArg;
+	Core? place = placeArg;
+	while (place != null && place.values != null && !(place.values || []).isEmpty) {
+		var (val, fname) = fieldPair(place);
+		bool keepField = false;
+		if (!fname.isEmpty) {
+			if (last == null || place.id != last.id || place.typeName == null) {
+				keepField = true;
+			} else {
+				string ptn = place.typeName || "";
+				ResolvedType? pt = types.get(ptn);
+				if ((pt != null && !insideTypes(types, pt).isEmpty) || !isNumberType(types, ptn)) {
+					keepField = true;
+				}
+			}
+		}
+		if (keepField) {
+			var (_, _, namedOwner) = fieldOf(types, place);
+			var (head, _) = splitType(namedOwner);
+			names.add(f"{head}.{fname}");
+		} else if ((fname.isEmpty && projectedOf(types, place) != null) || place.feature.otherwise != null) {
+			names.add("[]");
+		}
+		place = through ? (val != null ? val : projectedOf(types, place)) : projectedOf(types, place);
+	}
+	return names;
+}
+
+public Set<string>? setsFields(TypeTable types, Target? target, Core node) {
+	Feature feat = node.feature;
+	Language lang = types.language;
+	FnSig? fn = calledFn(node);
+	Set<string> makes = Set<string>();
+	Feature? cell = lang.cell;
+	if (cell != null) {
+		for e in cell.effects {
+			makes.add(e);
+		}
+	}
+	if (!lang.errorEffect.isEmpty) {
+		makes.add(lang.errorEffect);
+	}
+	bool declares = feat.declares.contains("Function") || feat.declares.contains("TypeName");
+	if (feat.callable == "apply" || feat.annotation("extern") != null) {
+		return null;
+	}
+	if (!declares && !lang.effectKinds.has(feat.kind)) {
+		for e in feat.effects {
+			if (!makes.has(e)) {
+				return null;
+			}
+		}
+	}
+	Set<string> names = Set<string>();
+	Vector<CoreVal> vals = node.values || [];
+	if (fn != null && fn.hasNativeNames) {
+		Vector<ResolvedType> given = [];
+		for v in vals {
+			for each in asList(v) || [v] {
+				Core? ec = asCore(each);
+				Local? el = asLocal(each);
+				string? tn = ec != null ? ec.typeName : (el != null ? el.typeName : null);
+				if (tn != null) {
+					ResolvedType? rt = types.get(tn);
+					if (rt != null) {
+						given.push(rt);
+					}
+				}
+			}
+		}
+		for e in fn.effects {
+			if (!makes.has(e)) {
+				return null;
+			}
+		}
+		for gt in given {
+			if (!lang.closureCategory.isEmpty && gt.categories.has(lang.closureCategory)) {
+				return null;
+			}
+		}
+		bool anyNativeNonNum = false;
+		for gt in given {
+			if (gt.isNative) {
+				for a in gt.allArgTypes() {
+					if (!isNumberType(types, a)) {
+						anyNativeNonNum = true;
+						break;
+					}
+				}
+			}
+			if (anyNativeNonNum) {
+				break;
+			}
+		}
+		if (anyNativeNonNum) {
+			ResolvedType? nt = node.typeName != null ? types.get(node.typeName) : null;
+			bool isKeep = !writtenKinds(target, node, ["keep"]).isEmpty;
+			if (nt == null || nt.isVoid || (!nt.isNative && !isKeep)) {
+				names.add("[]");
+			}
+		}
+	}
+	i64? cnt = feat.counted;
+	if (cnt != null && cnt < vals.length) {
+		Core? cc = asCore(vals[cnt]);
+		if (cc != null) {
+			for nm in pathFields(types, cc, false).toVector() {
+				names.add(nm);
+			}
+		}
+	}
+	for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+		Parameter p = feat.parameters[pi];
+		Core? vc = asCore(vals[pi]);
+		if (vc != null && !declares && (p.has("lvalue") || isMutReceiver(node, p))) {
+			Local? r = rootLocal(types, CoreVal.Node(vc));
+			if (r == null || r.byRef) {
+				Set<string> found = pathFields(types, vc, false);
+				ResolvedType? nrt = node.typeName != null ? types.get(node.typeName) : null;
+				for nm in found.toVector() {
+					names.add(nm);
+					if (nrt != null && nrt.isNative) {
+						names.add(f"&{nm}");
+					}
+				}
+			}
+		}
+	}
+	return names;
+}
+
+public void checkCounted(Checker checker, Core place, string label) {
+	var (fname, _, namedOwner) = fieldOf(checker.types, place);
+	ResolvedType? owner = checker.types.get(namedOwner);
+	if (owner == null || !owner.heap || calledFn(place) != null) {
+		throw CheckError(place.word, "E0123", f"'{label}' is for a field of an object: a variable can have an object without being counted");
+	}
+	TypeShape? sh = owner.shape;
+	if (fixedFieldsOfType(checker.types, owner).has(fname) && (sh == null || !sh.asked.contains(fname))) {
+		throw CheckError(place.word, "E0123", f"'{fname}' never changes, so only the file of '{owner.word}' can use '{label}' on it");
+	}
+}
+
+// --- ownership.py (analysis) ---
+
+public string? unwrapOpt(Checker checker, string typeName, Word word) {
+	for feat in checker.language.narrowed {
+		Core probe = checker.newCore(feat, [CoreVal.NoneVal], word);
+		if (!feat.parameters.isEmpty && bindsType(checker, probe, feat.parameters[0].kind, typeName, word)) {
+			var (known, inner) = probe.resolve(checker.language, feat.result);
+			if (known && inner != null) {
+				return inner;
+			}
+		}
+	}
+	return null;
+}
+
+public void checkWeakType(Checker checker, string? typeName, string? category, string label, Word word, string of = "") {
+	string? innerName = typeName != null ? unwrapOpt(checker, typeName, word) : null;
+	ResolvedType? inner = innerName != null ? checker.types.get(innerName) : null;
+	bool ok = inner != null && (category != null ? inner.categories.has(category) : inner.heap);
+	if (!ok) {
+		string found = typeName != null ? checker.language.spell(of.isEmpty ? typeName : of) : "this type";
+		string optPart = of.isEmpty ? "optional " : "";
+		string catPart = category != null ? category : "heap";
+		throw CheckError(word, "E0140", f"'{label}' requires an {optPart}{catPart} type, found {found}");
+	}
+}
+
+public FnSig? ownMethod(ResolvedType type, ResolvedType base, FnSig fn) {
+	for (i64 gi = 0; gi < fn.generics.length; gi += 1) {
+		if (!base.arguments.has(fn.generics.keyAt(gi))) {
+			return null;
+		}
+	}
+	i64 dot = fn.name.lastIndexOf(".");
+	string shortName = dot >= 0 ? fn.name.sliceFrom(dot + 1) : fn.name;
+	Vector<string> baseSig = base.signature(fn);
+	for f in type.functions[shortName] || [] {
+		if (f.accessor != fn.accessor || !f.constraints.isEmpty) {
+			continue;
+		}
+		bool ownGensOk = true;
+		for (i64 gi = 0; gi < f.generics.length; gi += 1) {
+			if (!type.arguments.has(f.generics.keyAt(gi))) {
+				ownGensOk = false;
+				break;
+			}
+		}
+		if (!ownGensOk) {
+			continue;
+		}
+		Vector<string> ts = type.signature(f);
+		if (ts.length == baseSig.length) {
+			bool eq = true;
+			for (i64 i = 0; i < ts.length; i += 1) {
+				if (ts[i] != baseSig[i]) {
+					eq = false;
+					break;
+				}
+			}
+			if (eq) {
+				FnSig copy = f.clone();
+				copy.entry = true;
+				return copy;
+			}
+		}
+	}
+	return null;
+}
+
+public void callDirectly(Core node, i64 index, FnSig method, ResolvedType type) {
+	Vector<CoreVal> vals = node.values || [];
+	if (index < vals.length) {
+		vals[index] = CoreVal.FnVal(method);
+	}
+	for (i64 gi = 0; gi < method.generics.length; gi += 1) {
+		node.generics[method.generics.keyAt(gi)] = method.generics.valueAt(gi);
+	}
+	for (i64 ai = 0; ai < type.arguments.length; ai += 1) {
+		node.types[type.arguments.keyAt(ai)] = type.arguments.valueAt(ai);
+	}
+	var (_, ri) = memberCallParts(node);
+	if (ri != null && ri < node.feature.parameters.length && ri < vals.length) {
+		Parameter param = node.feature.parameters[ri];
+		string? kind = param.takes == "value" ? param.kind : param.of;
+		if (kind != null && node.types.has(kind)) {
+			node.types[kind] = type.name;
+		}
+		Core? obj = asCore(vals[ri]);
+		if (obj != null && variableOf(obj, true) != null) {
+			obj.typeName = type.name;
+			obj.types[obj.feature.result] = type.name;
+		}
+	}
+}
+
+(Core, ResolvedType, ResolvedType)? boxOfNode(TypeTable types, CoreVal val) {
+	Core? nd = asCore(val);
+	if (nd == null || nd.values == null || (nd.values || []).isEmpty || !nd.feature.cast || !nd.feature.ownsResult) {
+		return null;
+	}
+	Vector<CoreVal> vals = nd.values || [];
+	Core? inner = asCore(vals[0]);
+	if (inner == null || inner.typeName == null || nd.typeName == null) {
+		return null;
+	}
+	ResolvedType? s = types.get(inner.typeName);
+	ResolvedType? t = types.get(nd.typeName);
+	if (s != null && s.isUser && !s.heap && t != null && t.isUser && t.heap) {
+		return (inner, s, t);
+	}
+	return null;
+}
+
+public void elideBoxStruct(CoreVal body, Checker checker) {
+	TypeTable types = checker.types;
+	Vector<Core> nodes = everyNodesVal(body);
+	Map<Local, (Core, i64, Core, ResolvedType, ResolvedType)> decls = {};
+	for n in nodes {
+		Vector<CoreVal> vals = n.values || [];
+		var (fi, ri) = memberCallParts(n);
+		if (fi != null && ri != null && fi < vals.length && ri < vals.length) {
+			FnSig? fn = asFn(vals[fi]);
+			var bx = boxOfNode(types, vals[ri]);
+			if (fn != null && bx != null) {
+				var (inner, ct, ifc) = bx;
+				FnSig? c = ownMethod(ct, ifc, fn);
+				if (c != null && !c.isMutating) {
+					vals[ri] = CoreVal.Node(inner);
+					callDirectly(n, fi, c, ct);
+				}
+			}
+		}
+		bool temporary = n.feature.generated == "temporary";
+		Local? loc = null;
+		if (temporary && !vals.isEmpty) {
+			loc = asLocal(vals[0]);
+		} else if (n.feature.kind != VALUE_KIND && !n.feature.weak) {
+			Vector<Local> dl = declaredLocals(n);
+			if (!dl.isEmpty) {
+				loc = dl[0];
+			}
+		}
+		i64 vi = -1;
+		if (temporary) {
+			vi = 1;
+		} else {
+			for (i64 pi = 0; pi < n.feature.parameters.length; pi += 1) {
+				Parameter p = n.feature.parameters[pi];
+				if (p.takes == "value" && p.has("retains")) {
+					vi = pi;
+					break;
+				}
+			}
+		}
+		if (loc != null && vi >= 0 && vi < vals.length) {
+			var bx = boxOfNode(types, vals[vi]);
+			if (bx != null) {
+				var (inner, ct, ifc) = bx;
+				decls[loc] = (n, vi, inner, ct, ifc);
+			}
+		}
+	}
+	if (decls.isEmpty) {
+		return;
+	}
+	Map<Local, Vector<(Core, i64)>> uses = {};
+	for (i64 i = 0; i < decls.length; i += 1) {
+		uses[decls.keyAt(i)] = [];
+	}
+	Set<Local> escaped = Set<Local>();
+	Map<i64, Local> readOf = {};
+	for n in nodes {
+		Local? loc = variableOf(n, true);
+		if (loc != null && decls.has(loc)) {
+			readOf[n.id] = loc;
+		}
+	}
+	for n in nodes {
+		ClosureInfo? cl = n.closure;
+		if (cl != null) {
+			for cap in cl.captures {
+				if (decls.has(cap)) {
+					escaped.add(cap);
+				}
+				Local? src = cap.source;
+				if (src != null && decls.has(src)) {
+					escaped.add(src);
+				}
+			}
+		}
+		var (fi, ri) = memberCallParts(n);
+		Vector<CoreVal> vals = n.values || [];
+		for (i64 i = 0; i < vals.length; i += 1) {
+			Vector<CoreVal>? lst = asList(vals[i]);
+			bool isList = lst != null;
+			for v in lst || [vals[i]] {
+				Core? vc = asCore(v);
+				Local? vl = asLocal(v);
+				Local? rdLoc = vc != null ? readOf[vc.id] : null;
+				Local? loc = rdLoc != null ? rdLoc : vl;
+				if (loc == null || !decls.has(loc)) {
+					continue;
+				}
+				var declTuple = decls[loc];
+				bool isFnSig = false;
+				if (declTuple != null) {
+					var (dn, _, _, _, _) = declTuple;
+					isFnSig = dn.id == n.id;
+				}
+				if (rdLoc == null && (isFnSig || readOf.has(n.id))) {
+					continue;
+				}
+				if (!isList && ri != null && i == ri && fi != null && fi < vals.length && asFn(vals[fi]) != null) {
+					Vector<(Core, i64)>? ul = uses[loc];
+					if (ul != null) {
+						ul.push((n, fi));
+					}
+				} else {
+					escaped.add(loc);
+				}
+			}
+		}
+	}
+	for (i64 i = 0; i < decls.length; i += 1) {
+		Local loc = decls.keyAt(i);
+		if (escaped.has(loc)) {
+			continue;
+		}
+		var (decl, vi, inner, ct, ifc) = decls.valueAt(i);
+		Vector<(Core, i64)> uList = uses[loc] || [];
+		Vector<(Core, i64, FnSig)> rew = [];
+		for u in uList {
+			var (cn, fi) = u;
+			Vector<CoreVal> cvals = cn.values || [];
+			FnSig? cfn = fi < cvals.length ? asFn(cvals[fi]) : null;
+			FnSig? cand = cfn != null ? ownMethod(ct, ifc, cfn) : null;
+			if (cand != null && !cand.isMutating) {
+				rew.push((cn, fi, cand));
+			}
+		}
+		if (rew.length != uList.length) {
+			continue;
+		}
+		loc.typeName = ct.name;
+		Vector<CoreVal> dvals = decl.values || [];
+		if (vi < dvals.length) {
+			dvals[vi] = CoreVal.Node(inner);
+		}
+		for p in decl.feature.parameters {
+			string? pof = p.of;
+			if (p.takes == "Variable" && pof != null && decl.types.has(pof) && (p.has("declares") || !decl.feature.generated.isEmpty)) {
+				decl.types[pof] = ct.name;
+			}
+		}
+		for r in rew {
+			var (cn, fi, cand) = r;
+			callDirectly(cn, fi, cand, ct);
+		}
+	}
+}
+
+public void checkOwnership(Checker checker, Core declaration) {
+	for node in everyNodesVal(CoreVal.Node(declaration)) {
+		Feature feat = node.feature;
+		Vector<CoreVal> vals = node.values || [];
+		i64? cnt = feat.counted;
+		if (cnt != null && cnt < vals.length) {
+			Core? cc = asCore(vals[cnt]);
+			if (cc != null) {
+				checkCounted(checker, cc, feat.label);
+			}
+		}
+		if (!feat.weak) {
+			continue;
+		}
+		string? typeName = null;
+		for v in vals {
+			Local? l = asLocal(v);
+			if (l != null) {
+				typeName = l.typeName;
+				break;
+			}
+		}
+		if (!feat.declares.contains("Variable")) {
+			Core? inner = withinNode(node, (Parameter p) => p.has("declares") && p.takes == "Field");
+			if (inner == null) {
+				throw CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field, on a local variable, or in a lambda, on a variable from outside it");
+			}
+			for p in inner.feature.parameters {
+				if (p.takes == "Field" && p.of != null) {
+					var (_, rt) = inner.resolve(checker.language, p.of || "");
+					typeName = rt;
+					break;
+				}
+			}
+		}
+		checkWeakType(checker, typeName, feat.weakCategory, feat.label, node.word);
+	}
+}
+
+public void readFieldsRewrite(Checker checker, Core declaration) {
+	Feature? read = checker.language.member;
+	if (read == null) {
+		return;
+	}
+	for node in everyNodesVal(CoreVal.Node(declaration)) {
+		FnSig? fn = calledFn(node);
+		Vector<CoreVal> vals = node.values || [];
+		string? bk = fn != null ? fn.backing : null;
+		if (node.feature.accessor == "get" && fn != null && bk != null && !bk.isEmpty && fn.isInline && !fn.entry && !vals.isEmpty) {
+			Core? recv = asCore(vals[0]);
+			if (recv != null && recv.typeName != null && node.typeName != null) {
+				Word nameW = Word(bk, node.word.token, node.word.expansion);
+				Core made = checker.newCore(read, [vals[0], CoreVal.WordVal(nameW)], node.word);
+				made.types[read.parameters[0].kind] = recv.typeName || "";
+				made.types[read.result] = node.typeName || "";
+				made.typeName = node.typeName;
+				node.become(made);
+			}
+		}
+	}
+}
+
+public Set<Local> borrowedLocals(Checker checker, Core declaration, Set<i64> takenIds) {
+	Set<Local> borrowed = Set<Local>();
+	if (!checker.table.hasRc) {
+		return borrowed;
+	}
+	Vector<Core> nodes = everyNodesVal(CoreVal.Node(declaration));
+	TypeTable types = checker.types;
+	Set<Local> assigned = Set<Local>();
+	for ml in mutatedLocals(types, nodes) {
+		assigned.add(ml);
+	}
+	for n in nodes {
+		if (takenIds.has(n.id)) {
+			Local? vl = variableOf(n);
+			if (vl != null) {
+				assigned.add(vl);
+			}
+		}
+	}
+	Set<Local> captured = Set<Local>();
+	for n in nodes {
+		ClosureInfo? cl = n.closure;
+		if (cl != null) {
+			for cap in cl.captures {
+				captured.add(cap);
+			}
+		}
+	}
+	Map<i64, Vector<CoreVal>> afterMap = {};
+	for n in nodes {
+		for v in n.values || [] {
+			Vector<CoreVal>? block = asList(v);
+			if (block == null) {
+				continue;
+			}
+			for (i64 at = 0; at < block.length; at += 1) {
+				Core? each = asCore(block[at]);
+				if (each == null || each.values == null) {
+					continue;
+				}
+				bool hasList = false;
+				for ev in each.values || [] {
+					if (asList(ev) != null) {
+						hasList = true;
+						break;
+					}
+				}
+				if (!hasList) {
+					Vector<CoreVal> tail = [];
+					for (i64 k = at + 1; k < block.length; k += 1) {
+						tail.push(block[k]);
+					}
+					afterMap[each.id] = tail;
+				}
+			}
+		}
+	}
+	for node in nodes {
+		Feature feat = node.feature;
+		if (feat.kind == VALUE_KIND || feat.weak || feat.hasHandles) {
+			continue;
+		}
+		Vector<Local> decls = declaredLocals(node);
+		if (decls.isEmpty) {
+			continue;
+		}
+		Local loc = decls[0];
+		ResolvedType? lt = types.get(loc.typeName);
+		if (loc.borrowed || loc.module != null || loc.weak || loc.boxed || assigned.has(loc) || captured.has(loc) || lt == null || !lt.referenceCounted) {
+			continue;
+		}
+		Vector<Core> inits = [];
+		Vector<CoreVal> nvals = node.values || [];
+		for (i64 pi = 0; pi < feat.parameters.length && pi < nvals.length; pi += 1) {
+			Parameter p = feat.parameters[pi];
+			Core? vc = asCore(nvals[pi]);
+			if (p.takes == "value" && p.has("retains") && vc != null) {
+				inits.push(vc);
+			}
+		}
+		if (inits.length != 1) {
+			continue;
+		}
+		Core cur = inits[0];
+		while (cur.values != null && !(cur.values || []).isEmpty) {
+			Core? inner = asCore((cur.values || [])[0]);
+			if (inner == null) {
+				break;
+			}
+			bool isNarrow = false;
+			for nf in checker.language.narrowed {
+				if (nf.name == cur.feature.name) {
+					isNarrow = true;
+					break;
+				}
+			}
+			ResolvedType? it = inner.typeName != null ? types.get(inner.typeName) : null;
+			if ((cur.feature.cast && !cur.feature.ownsResult) || (isNarrow && it != null && it.heap)) {
+				cur = inner;
+			} else {
+				break;
+			}
+		}
+		ResolvedType? ct = cur.typeName != null ? types.get(cur.typeName) : null;
+		if (ct == null || !ct.referenceCounted) {
+			continue;
+		}
+		bool stays = lastsInPlace(types, CoreVal.Node(cur), assigned);
+		if (!stays && afterMap.has(node.id) && lastsInPlace(types, CoreVal.Node(cur), assigned, Set<string>())) {
+			Set<string>? names = changesOf(types, CoreVal.List(afterMap[node.id] || []));
+			if (names != null) {
+				Set<string> nf = namedFields(types, loc.typeName);
+				bool disjoint = true;
+				for (i64 ni = 0; ni < nf.length; ni += 1) {
+					if (names.has(nf.get(ni))) {
+						disjoint = false;
+						break;
+					}
+				}
+				if (disjoint && lastsInPlace(types, CoreVal.Node(cur), assigned, names)) {
+					stays = true;
+				}
+			}
+		}
+		if (stays) {
+			borrowed.add(loc);
+		}
+	}
+	return borrowed;
+}

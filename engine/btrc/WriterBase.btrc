@@ -1,0 +1,805 @@
+//! Code generator `Writer` state, type emission (`type_emit.py`), and layout-driven emission helpers (`layout.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CodeGenerator;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.LayoutEmit;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.Sections;
+import Btrcc.Slots;
+import Btrcc.TargetMatch;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+public class AfterLine {
+	public const i64 uid;
+	public const string text;
+	public bool isGiven;
+
+	public AfterLine(string text, bool isGiven = false, i64 uid = 0) {
+		self.uid = uid;
+		self.text = text;
+		self.isGiven = isGiven;
+	}
+
+	public bool operator ==(AfterLine other) {
+		return self.uid != 0 ? self.uid == other.uid : self.text == other.text;
+	}
+}
+
+public class StmtFrame {
+	public const i64 uid;
+	public Vector<string> before = [];
+	public Vector<AfterLine> after = [];
+
+	public StmtFrame(i64 uid = 0) {
+		self.uid = uid;
+	}
+
+	public bool operator ==(StmtFrame other) {
+		return self.uid == other.uid;
+	}
+}
+
+public class HandlerFrame {
+	public const string id;
+	public const i64 scopes;
+	public const i64 stmts;
+	public const i64 loops;
+	public string? catchLabel;
+	public const bool hasCleanup;
+
+	public HandlerFrame(string id, i64 scopes, i64 stmts, i64 loops, string? catchLabel, bool hasCleanup) {
+		self.id = id;
+		self.scopes = scopes;
+		self.stmts = stmts;
+		self.loops = loops;
+		self.catchLabel = catchLabel;
+		self.hasCleanup = hasCleanup;
+	}
+}
+
+public class SavedWriterState {
+	public const string? returnType;
+	public const Vector<Local> fnParams;
+	public const bool inWeak;
+	public const bool inInline;
+	public const bool failing;
+	public const Vector<Vector<Local>> scopes;
+	public const Word? currentWord;
+	public const AggregateLayout? structInfo;
+	public const Map<Local, string> savedEmitted;
+	public const bool deferLocals;
+	public const string itemNumber;
+	public const Map<Local, string> ownOldEmitted;
+
+	public SavedWriterState(string? returnType, Vector<Local> fnParams, bool inWeak, bool inInline, bool failing, Vector<Vector<Local>> scopes, Word? currentWord, AggregateLayout? structInfo, Map<Local, string> savedEmitted, bool deferLocals, string itemNumber, Map<Local, string> ownOldEmitted) {
+		self.returnType = returnType;
+		self.fnParams = fnParams;
+		self.inWeak = inWeak;
+		self.inInline = inInline;
+		self.failing = failing;
+		self.scopes = scopes;
+		self.currentWord = currentWord;
+		self.structInfo = structInfo;
+		self.savedEmitted = savedEmitted;
+		self.deferLocals = deferLocals;
+		self.itemNumber = itemNumber;
+		self.ownOldEmitted = ownOldEmitted;
+	}
+}
+
+public class VtableEntryOut {
+	public const Vector<DeclUseKey> callers;
+	public const DeclUseKey targetFn;
+	public const Map<string, string> sections;
+
+	public VtableEntryOut(Vector<DeclUseKey> callers, DeclUseKey targetFn, Map<string, string> sections) {
+		self.callers = callers;
+		self.targetFn = targetFn;
+		self.sections = sections;
+	}
+}
+
+public class ForwardOut {
+	public Map<string, string> sections = {};
+	public Vector<string> includes = [];
+	public Vector<DeclUseKey> uses = [];
+	public Map<string, Vector<SectionEntry>> needs = {};
+	public (string, Vector<string>)? layoutDep = null;
+	public bool isInline = false;
+	public ForwardOut? exported = null;
+
+	public ForwardOut() {}
+}
+
+public class DeclEmitOut {
+	public string definition = "";
+	public ForwardOut forward = ForwardOut();
+	public Vector<string> includes = [];
+	public Vector<DeclUseKey> uses = [];
+	public Map<string, Vector<SectionEntry>> needs = {};
+	public Vector<VtableEntryOut> entries = [];
+	public Set<string> fails = Set<string>(); // "label\u{1}n" or "\u{1}0"
+	public Set<string> asks = Set<string>();
+
+	public DeclEmitOut() {}
+}
+
+public class Writer {
+	public const Target target;
+	public const TypeTable types;
+	public string enclosing;
+	public Set<Local> borrowedLocals;
+	public bool emitLines;
+	public const string profileTpl;
+	public FnSig own;
+
+	// Shared across nested closures
+	public Set<string> includes = Set<string>();
+	public Map<string, DeclUseKey> uses = {};
+	public Map<string, (string, SectionEntry)> needs = {}; // "sec\u{0}text" -> (sec, entry)
+	public Map<string, (DeclUseKey, Vector<Core>)> entries = {};
+	public Vector<string> closures = [];
+	public i64 closureCount = 0;
+	public bool placed = true;
+	public Map<i64, Set<string>>? reached = null;
+	public Set<string> asks = Set<string>();
+	public Set<i64> taken = Set<i64>();
+	public Vector<Local> owned = [];
+	public Vector<(bool, Local?, AfterLine?)> gave = []; // (isLocal, local, line)
+	public Map<i64, string> lent = {}; // Core.id -> lent check expr
+	public Map<i64, string> lasting = {}; // Core.id -> stays check expr
+	public Set<Local> onlyCalled = Set<Local>();
+	public Set<string> fails = Set<string>();
+
+	// Per-function state (reset by `begin()`)
+	public bool released = false;
+	public string itemNumber = "";
+	public bool inInline = false;
+	public bool inWeak = false;
+	public Core? skipWeak = null;
+	public Word? currentWord = null;
+	public AggregateLayout? structInfo = null;
+
+	public Map<string, i64> counts = {};
+	public Vector<Vector<Local>> scopes = [];
+	public Vector<StmtFrame> statements = [];
+	public Vector<(i64, i64, bool)> loops = [];
+	public string? returnType = null;
+	public i64 temporaries = 0;
+	public Map<i64, AfterLine> hoisted = {}; // Core.id -> release AfterLine
+	public Vector<HandlerFrame> handlers = [];
+	public Map<i64, string> places = {}; // Core.id -> place expr
+	public Map<i64, (StmtFrame, (string, i64, string))> kept = {};
+	public Vector<Core> preconditions = [];
+	public Vector<Core> postconditions = [];
+	public bool preDone = false;
+	public Map<i64, string> whole = {}; // Core.id (-1 for None/start) -> whole line
+	public Vector<Local> pendingLocals = [];
+	public bool deferLocals = false;
+	public Map<Local, string> envMap = {};
+	public Set<Local> boxedActive = Set<Local>();
+	public Set<Local> renamed = Set<Local>();
+	public Map<i64, (Vector<CoreVal>, i64)> following = {}; // Core.id -> (block, nextIdx)
+	public Vector<Local> fnParams = [];
+	public Map<Local, string> savedEmitted = {};
+	public Vector<Feature> fnHooks = [];
+	public Vector<string> fnLeave = [];
+	public string fnFirst = "enter";
+	public Vector<Local> byValue = [];
+	public bool failing = false;
+	public Map<string, string> copies = {}; // exprKey -> temp num
+	public Map<i64, Core> held = {}; // Core.id -> reading Core
+	public Local? moved = null;
+	public bool inReturn = false;
+	public i64 nextUid = 1;
+	public Map<string, string> contractsText = {}; // tokenStr -> bracketed source text
+
+	public Writer(Target target, TypeTable types, string enclosing = "", Set<Local>? borrowed = null, bool emitLines = false, string profileTpl = "", FnSig? ownArg = null, Map<string, string>? contractsText = null) {
+		self.target = target;
+		self.types = types;
+		self.enclosing = enclosing;
+		self.borrowedLocals = borrowed != null ? borrowed : Set<Local>();
+		self.emitLines = emitLines;
+		self.profileTpl = profileTpl;
+		self.own = ownArg != null ? ownArg : FnSig();
+		if (contractsText != null) {
+			self.contractsText = contractsText;
+		}
+		if (emitLines || !profileTpl.isEmpty) {
+			self.fails.add("\u{1}0");
+		}
+		self.begin();
+	}
+
+	public StmtFrame newFrame() {
+		i64 u = self.nextUid;
+		self.nextUid += 1;
+		return StmtFrame(u);
+	}
+
+	public AfterLine newAfter(string text) {
+		i64 u = self.nextUid;
+		self.nextUid += 1;
+		return AfterLine(text, false, u);
+	}
+
+	public void begin() {
+		self.counts = {};
+		self.scopes = [];
+		self.statements = [self.newFrame()];
+		self.loops = [(0, 0, false)];
+		self.returnType = null;
+		self.temporaries = 0;
+		self.hoisted = {};
+		self.handlers = [];
+		self.places = {};
+		self.kept = {};
+		self.preconditions = [];
+		self.postconditions = [];
+		self.preDone = false;
+		self.whole = {};
+		self.pendingLocals = [];
+		self.deferLocals = false;
+		self.envMap = {};
+		self.boxedActive = Set<Local>();
+		self.renamed = Set<Local>();
+		self.following = {};
+		self.fnParams = [];
+		self.savedEmitted = {};
+		self.fnHooks = [];
+		self.fnLeave = [];
+		self.fnFirst = "enter";
+		self.byValue = [];
+		self.failing = false;
+		self.copies = {};
+		self.held = {};
+		self.moved = null;
+		self.inReturn = false;
+	}
+
+	public Writer nested() {
+		Writer inner = Writer(self.target, self.types, self.enclosing, self.borrowedLocals, self.emitLines, self.profileTpl, self.own, self.contractsText);
+		inner.includes = self.includes;
+		inner.uses = self.uses;
+		inner.needs = self.needs;
+		inner.entries = self.entries;
+		inner.closures = self.closures;
+		inner.closureCount = self.closureCount;
+		inner.placed = self.placed;
+		inner.reached = self.reached;
+		inner.asks = self.asks;
+		inner.taken = self.taken;
+		inner.inWeak = self.inWeak;
+		inner.currentWord = self.currentWord;
+		return inner;
+	}
+
+	public void addUse(DeclUseKey uk) {
+		self.uses[uk.keyString()] = uk;
+	}
+
+	public string freshName(string base) {
+		i64 count = (self.counts[base] || 0) + 1;
+		self.counts[base] = count;
+		bool reserved = self.target.identifiers.has(base) || self.target.reserves(base);
+		string sep = self.target.separator;
+		string numPat = base + sep + "{n}";
+		if (self.target.identifiers.has(numPat)) {
+			sep = sep + "0n";
+		}
+		return (count == 1 && !reserved) ? base : f"{base}{sep}{count}";
+	}
+
+	public string rawLocal(Local local) {
+		string? envVal = self.envMap[local];
+		if (envVal != null) {
+			return envVal;
+		}
+		string? mod = local.module;
+		if (mod != null) {
+			self.addUse(DeclUseKey(mod, local.text, 0));
+			return self.target.symbol(mod, local.text);
+		}
+		if (local.emitted.isEmpty) {
+			local.emitted = self.freshName(local.text);
+		}
+		return local.emitted;
+	}
+
+	public Vector<Local> declaredParams(Core core) {
+		Feature feat = core.feature;
+		Vector<CoreVal>? vals = core.values;
+		if (vals != null && feat.declares.contains("Function")) {
+			bool hasBody = false;
+			for p in feat.parameters {
+				if (p.has("body")) {
+					hasBody = true;
+					break;
+				}
+			}
+			if (hasBody) {
+				Vector<Local> out = givenLocals(core);
+				for (i64 i = 0; i < feat.parameters.length && i < vals.length; i += 1) {
+					if (feat.parameters[i].has("self")) {
+						Local? l = asLocal(vals[i]);
+						if (l != null && !l.byRef) {
+							out.push(l);
+						}
+					}
+				}
+				return out;
+			}
+		}
+		return self.fnParams;
+	}
+
+	public string? bodyReturnType(Core core, string? name = null) {
+		Feature feat = core.feature;
+		if ((feat.defaultValue && name == "defaults") || (!feat.effects.isEmpty && name == "statics")) {
+			for p in feat.parameters {
+				if (p.has("declares") && p.takes == "Variable" && p.of != null) {
+					var (_, r) = core.resolve(self.target.language, p.of || "");
+					return r;
+				}
+			}
+		}
+		bool hasBody = false;
+		for p in feat.parameters {
+			if (p.has("body")) {
+				hasBody = true;
+				break;
+			}
+		}
+		if (name == "start" || !hasBody) {
+			return name == "start" ? null : self.returnType;
+		}
+		Parameter? tp = null;
+		for p in feat.parameters {
+			if ((p.has("declares") && p.takes == "Function") || (feat.annotation("entry") != null && p.kind == "Type" && p.of != null)) {
+				tp = p;
+				break;
+			}
+		}
+		if (tp != null && tp.of != null) {
+			var (_, rt) = core.resolve(self.target.language, tp.of || "");
+			if (rt != null) {
+				ResolvedType? rto = self.types.get(rt);
+				return (feat.annotation("constructor") != null || (rto != null && rto.isVoid)) ? null : rt;
+			}
+		}
+		return name == null ? null : self.returnType;
+	}
+
+	public SavedWriterState saveWithin(Core core, string? name = null) {
+		Vector<Vector<Local>> savedScopes = self.scopes.clone();
+		Map<Local, string> savedEm = {};
+		for (i64 i = 0; i < self.savedEmitted.length; i += 1) {
+			savedEm[self.savedEmitted.keyAt(i)] = self.savedEmitted.valueAt(i);
+		}
+		SavedWriterState st = SavedWriterState(
+			self.returnType,
+			self.fnParams,
+			self.inWeak,
+			self.inInline,
+			self.failing,
+			savedScopes,
+			self.currentWord,
+			self.structInfo,
+			savedEm,
+			self.deferLocals,
+			self.itemNumber,
+			{},
+		);
+		self.returnType = self.bodyReturnType(core, name);
+		self.fnParams = self.declaredParams(core);
+		self.currentWord = core.word;
+		self.structInfo = structInfoFor(self, core);
+		if (core.values != null && core.feature.declares.contains("Function")) {
+			bool hasBody = false;
+			for p in core.feature.parameters {
+				if (p.has("body")) {
+					hasBody = true;
+					break;
+				}
+			}
+			if (hasBody) {
+				for p in self.fnParams {
+					st.ownOldEmitted[p] = p.emitted;
+				}
+				self.savedEmitted = {};
+			}
+		}
+		return st;
+	}
+
+	public void restoreWithin(SavedWriterState st) {
+		for (i64 i = 0; i < st.ownOldEmitted.length; i += 1) {
+			Local p = st.ownOldEmitted.keyAt(i);
+			p.emitted = st.ownOldEmitted.valueAt(i);
+			self.boxedActive.remove(p);
+		}
+		self.returnType = st.returnType;
+		self.fnParams = st.fnParams;
+		self.inWeak = st.inWeak;
+		self.inInline = st.inInline;
+		self.failing = st.failing;
+		self.scopes = st.scopes;
+		self.currentWord = st.currentWord;
+		self.structInfo = st.structInfo;
+		self.savedEmitted = st.savedEmitted;
+		self.deferLocals = st.deferLocals;
+		self.itemNumber = st.itemNumber;
+	}
+
+	public Emit? handlerEmit() {
+		Feature? h = self.target.language.handler;
+		if (h == null) {
+			return null;
+		}
+		Vector<Emit>? ems = self.target.emits[h.name];
+		return (ems != null && !ems.isEmpty) ? ems[ems.length - 1] : null;
+	}
+
+	public string fillControl(Template tpl, Map<string, string>? values = null, Map<string, Vector<string>>? listValues = null, Map<string, Vector<string>>? subs = null, Map<string, string>? typesMap = null) {
+		return tpl.fill((Slot sl) => {
+			if (sl.name == HELPER_SLOT) {
+				return self.helper(sl.named || "");
+			}
+			if (typesMap != null && typesMap.has(sl.name)) {
+				return self.emitType(typesMap[sl.name] || "", sl.named);
+			}
+			if (subs != null && sl.named != null) {
+				string snm = sl.named || "";
+				string sk = f"{sl.name}\u{1}{snm}";
+				Vector<string>? sv = subs[sk];
+				if (sv != null) {
+					Vector<string> nonEmpty = [];
+					for x in sv {
+						if (!x.isEmpty) {
+							nonEmpty.push(x);
+						}
+					}
+					string j = string.join(nonEmpty, sl.separator);
+					return j.isEmpty ? sl.empty : j;
+				}
+			}
+			if (listValues != null && listValues.has(sl.name)) {
+				Vector<string> lv = listValues[sl.name] || [];
+				Vector<string> nonEmpty = [];
+				for x in lv {
+					if (!x.isEmpty) {
+						nonEmpty.push(x);
+					}
+				}
+				string j = string.join(nonEmpty, sl.separator);
+				return j.isEmpty ? sl.empty : j;
+			}
+			if (values != null && values.has(sl.name)) {
+				string v = values[sl.name] || "";
+				return v.isEmpty ? sl.empty : v;
+			}
+			return sl.empty;
+		});
+	}
+
+	public string symbol(ResolvedType type) {
+		Vector<string> args = [];
+		for (i64 i = 0; i < type.arguments.length; i += 1) {
+			args.push(type.arguments.valueAt(i));
+		}
+		return self.target.symbol(type.module, type.word, args);
+	}
+
+	public string helper(string name) {
+		Vector<Emit>? ems = self.target.helpers[name];
+		if (ems == null || ems.isEmpty) {
+			return "";
+		}
+		Emit em = ems[ems.length - 1];
+		Function<string(Slot)> fillFn = (Slot sl) => {
+			if (sl.name != COMPILED_SLOT) {
+				return self.helper(sl.named || "");
+			}
+			string nm = sl.named || "";
+			return f"\u{0}C{nm}\u{0}{sl.separator}\u{0}{sl.empty}\u{0}";
+		};
+		self.needEmitFill(em, (Template ntpl) => ntpl.fill(fillFn));
+		Template? tpl = em.template;
+		return tpl != null ? tpl.fill(fillFn) : "";
+	}
+
+	public void needEmitFill(Emit emit, Function<string(Template)> fillOne, string sym = "", Vector<string> afterArg = []) {
+		for inc in emit.includes {
+			self.includes.add(inc);
+		}
+		Vector<string> sortedAfter = [];
+		Set<string> seen = Set<string>();
+		for a in afterArg {
+			if (!a.isEmpty && !seen.has(a)) {
+				seen.add(a);
+				sortedAfter.push(a);
+			}
+		}
+		sortedAfter.sort();
+		for pair in emit.needs {
+			var (sec, ntpl) = pair;
+			string text = fillOne(ntpl);
+			string key = f"{sec}\u{0}{text}";
+			self.needs[key] = (sec, SectionEntry(text, sym, sortedAfter));
+		}
+	}
+
+	public void useEmit(Core core, Emit emit) {
+		if (emit.needs.isEmpty) {
+			return;
+		}
+		bool savedLines = self.emitLines;
+		self.emitLines = false;
+		Vector<string> deps = [];
+		for (i64 i = 0; i < core.types.length; i += 1) {
+			string? d = self.valueDep(core.types.valueAt(i));
+			if (d != null) {
+				deps.push(d);
+			}
+		}
+		self.needEmitFill(emit, (Template ntpl) => ntpl.fill((Slot sl) => {
+			var (t, _, _) = emitSlot(self, core, sl);
+			return t;
+		}), "", deps);
+		self.emitLines = savedLines;
+	}
+
+	public string? valueDep(string name) {
+		ResolvedType? found = self.types.get(name);
+		if (found != null && found.baseType != null) {
+			ResolvedType? bt = self.types.get(found.baseType);
+			if (bt != null) {
+				found = bt;
+			}
+		}
+		if (found == null || found.heap || found.isNative || (found.instanceOf == null && found.shape == null)) {
+			return null;
+		}
+		if (found.instanceOf == null) {
+			return self.symbol(found);
+		}
+		return self.target.identifier(storedType(self.types, found.name));
+	}
+
+	public Vector<string> typeDeps(ResolvedType type) {
+		Vector<string> inside = type.instanceOf != null ? type.allArgTypes() : valuePartsOf(type);
+		Set<string> depSet = Set<string>();
+		for each in inside {
+			string? d = self.valueDep(each);
+			if (d != null) {
+				depSet.add(d);
+			}
+		}
+		string? ext = type.extendsType;
+		if (type.instanceOf == null && type.shape != null && ext != null) {
+			ResolvedType? et = self.types.get(ext);
+			if (et != null) {
+				depSet.add(self.symbol(et));
+			}
+		}
+		Vector<string> out = depSet.toVector();
+		out.sort();
+		return out;
+	}
+
+	public string addressed(Emit emit, string named, string typeName, string val, string check = "", string ret = "", string expr = "") {
+		Template? tpl = emit.named[named];
+		if (tpl == null) {
+			return val;
+		}
+		return tpl.fill((Slot sl) => {
+			if (sl.name == "name") {
+				return val;
+			}
+			if (sl.name == "check" && !check.isEmpty) {
+				return check;
+			}
+			if (sl.name == "ret" && !ret.isEmpty) {
+				return ret;
+			}
+			if (sl.name == "expr" && !expr.isEmpty) {
+				return expr;
+			}
+			return self.emitType(typeName, sl.named);
+		});
+	}
+
+	public string typeHelper(string? name, string typeName, string number = "", i64 offset = 0) {
+		if (name == null || !self.target.typeHelpers.has(name)) {
+			return self.emitType(typeName, name);
+		}
+		Vector<Emit> ems = self.target.typeHelpers[name] || [];
+		Emit? emit = null;
+		for each in ems {
+			if (emitSuits(each, self.types, (string unused) => typeName)) {
+				emit = each;
+				break;
+			}
+		}
+		if (emit == null) {
+			return self.emitType(typeName, name);
+		}
+		Emit em = emit;
+		Function<string(Slot)> fillFn = (Slot sl) => {
+			if (sl.name == HELPER_SLOT) {
+				return self.helper(sl.named || "");
+			}
+			if (sl.name == (em.param || "")) {
+				return self.typeHelper(sl.named, typeName);
+			}
+			if (sl.name == "fields") {
+				Vector<string> parts = [];
+				for pf in packedFields(self.types, typeName) {
+					var (ft, fnm, foff) = pf;
+					parts.push(self.typeHelper(sl.named, ft, fnm, foff));
+				}
+				return string.join(parts, sl.separator);
+			}
+			if (sl.name == "count") {
+				return f"{lengthOfType(self.types, typeName)}";
+			}
+			if (sl.name == "size") {
+				var (sz, _) = typeLayout(self.types, typeName, true);
+				return f"{sz}";
+			}
+			if (sl.name == "offset") {
+				return f"{offset}";
+			}
+			return number;
+		};
+		self.needEmitFill(em, (Template ntpl) => ntpl.fill(fillFn));
+		Template? tpl = em.template;
+		return tpl != null ? tpl.fill(fillFn) : "";
+	}
+
+	public string emitType(string nameArg, string? named, string value = "", string number = "") {
+		string name = nameArg;
+		if (named == "spelled") {
+			return self.target.escapeText(self.target.language.spell(name));
+		}
+		if (named == "identifier") {
+			return self.target.identifier(name);
+		}
+		PlainTypeEmit? pte = self.target.types[name];
+		if (pte != null) {
+			for inc in pte.includes {
+				self.includes.add(inc);
+			}
+			for pair in pte.needs {
+				var (sec, txt) = pair;
+				self.needs[f"{sec}\u{0}{txt}"] = (sec, SectionEntry(txt));
+			}
+			if (named != null) {
+				return pte.emitAnn.namedText(named) || "";
+			}
+			return pte.emitAnn.text();
+		}
+		if (isDecimalDigits(name)) {
+			return name;
+		}
+		ResolvedType type = self.types.require(name);
+		if (type.baseType != null) {
+			return self.emitType(type.baseType || "", named, value, number);
+		}
+		if (type.instanceOf != null) {
+			name = storedType(self.types, name);
+			type = self.types.require(name);
+		}
+		Word curW = self.currentWord || Word("", 0, Expansion(0));
+		Emit emit = targetTypeEmit(self.target, type, self.types, curW);
+		string sym = "";
+		Template? tpl = null;
+		if (type.instanceOf == null) {
+			sym = self.symbol(type);
+			tpl = emit.named[named != null ? named : "type"];
+			Vector<string> useArgs = [];
+			for (i64 i = 0; i < type.arguments.length; i += 1) {
+				useArgs.push(type.arguments.valueAt(i));
+			}
+			self.addUse(DeclUseKey(type.module, type.word, 0, useArgs));
+		} else {
+			sym = self.target.identifier(name);
+			tpl = named != null ? emit.named[named] : emit.template;
+			Template? mainTpl = emit.template;
+			if (tpl == null && mainTpl != null && mainTpl.passthrough && !mainTpl.slots.isEmpty) {
+				string s0 = mainTpl.slots[0].name;
+				if (type.arguments.has(s0)) {
+					return self.emitType(type.arguments[s0] || "", named, value, number);
+				}
+			}
+		}
+		if (tpl == null) {
+			string nmStr = named || "";
+			throw LanguageError(f"{self.target.name}: '{emit.name}' has no `{nmStr}`, which '{type.word}' needs");
+		}
+		Vector<string> after = [];
+		ResolvedType curType = type;
+		string curSym = sym;
+		Function<string(Slot)> fillFn = (Slot sl) => {
+			if (sl.name == HELPER_SLOT) {
+				return self.helper(sl.named || "");
+			}
+			if (curType.packArguments.has(sl.name)) {
+				Vector<string> pack = curType.packArguments[sl.name] || [];
+				Vector<string> items = [];
+				for (i64 pi = 0; pi < pack.length; pi += 1) {
+					string t = self.typeHelper(sl.named, pack[pi], f"{pi}");
+					if (!t.isEmpty) {
+						items.push(t);
+					}
+				}
+				return sl.joined(items);
+			}
+			if (curType.arguments.has(sl.name)) {
+				return self.typeHelper(sl.named, curType.arguments[sl.name] || "");
+			}
+			if (sl.name.indexOf("<") >= 0) {
+				string flat = self.target.language.flat(renameTypeNames(sl.name, curType.arguments));
+				string? vd = self.valueDep(flat);
+				if (vd != null) {
+					after.push(vd);
+				}
+				return self.emitType(flat, sl.named);
+			}
+			if (sl.name == "stride" || sl.name == "align") {
+				var (sz, al) = typeLayout(self.types, curType.name);
+				return sl.name == "align" ? f"{al}" : f"{sz}";
+			}
+			if (sl.name == "value") {
+				return value;
+			}
+			if (sl.name == "n") {
+				return number;
+			}
+			return curSym;
+		};
+		string text = tpl.fill(fillFn);
+		if (type.instanceOf != null) {
+			for d in self.typeDeps(type) {
+				after.push(d);
+			}
+			// Match Python TypeWriter.type(): eagerly fill all `emit.needs` into a list before inserting into `self.needs`,
+			// so nested helper/type needs triggered by later templates precede this type's own needs.
+			Vector<(string, string)> filledNeeds = [];
+			for pair in emit.needs {
+				var (sec, ntpl) = pair;
+				filledNeeds.push((sec, ntpl.fill(fillFn)));
+			}
+			for inc in emit.includes {
+				self.includes.add(inc);
+			}
+			Vector<string> sortedAfter = [];
+			Set<string> seenAfter = Set<string>();
+			for a in after {
+				if (!a.isEmpty && !seenAfter.has(a)) {
+					seenAfter.add(a);
+					sortedAfter.push(a);
+				}
+			}
+			sortedAfter.sort();
+			for pair in filledNeeds {
+				var (sec, ntxt) = pair;
+				self.needs[f"{sec}\u{0}{ntxt}"] = (sec, SectionEntry(ntxt, sym, sortedAfter));
+			}
+		} else {
+			for inc in emit.includes {
+				self.includes.add(inc);
+			}
+		}
+		return text;
+	}
+}

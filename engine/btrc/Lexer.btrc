@@ -1,0 +1,726 @@
+//! Spec-driven lexer: source text to tokens, mirroring `engine/python/btrc/lexer.py`.
+
+import Library.Core.Bytes.ASCII;
+
+public const i32 TOK_NAME = 0;
+public const i32 TOK_NUMBER = 1;
+public const i32 TOK_STRING = 2;
+public const i32 TOK_CHARACTER = 3;
+public const i32 TOK_SYMBOL = 4;
+public const i32 TOK_END = 5;
+
+public const string ALONE_CHARS = "()[]{},;";
+const i64 LAST_CODEPOINT = 0x10FFFF;
+const i64 LAST_BYTE_CODEPOINT = 0x7F;
+
+public class LexError extends Error {
+	public const i64 offset;
+
+	public LexError(i64 offset, string message) {
+		super(message);
+		self.offset = offset;
+	}
+}
+
+/// Parallel token arrays mirroring `lexer.Tokens`.
+public class Tokens {
+	public const string source;
+	public const Vector<i32> kinds = [];
+	public const Vector<i64> starts = [];
+	public const Vector<i64> ends = [];
+	public const Vector<string> words = [];
+	public const Vector<i64> places = [];
+	public Tokens? written = null;
+
+	public Tokens(string source) {
+		self.source = source;
+	}
+
+	public void add(i32 kind, i64 start, i64 end, string text = "") {
+		self.kinds.push(kind);
+		self.starts.push(start);
+		self.ends.push(end);
+		self.words.push(text.isEmpty ? self.source.slice(start, end) : text);
+	}
+
+	@inline public string text(i64 index) {
+		return self.words[index];
+	}
+
+	public string quoted(i64 index) {
+		return self.kinds[index] == TOK_END ? "the end of the file" : f"'{self.words[index]}'";
+	}
+
+	/// The text in the brackets after `index`, collapsed to single spaces on one line.
+	public string bracketed(i64 index) {
+		i64 last = index + 1;
+		i64 depth = 0;
+		while (true) {
+			string w = self.words[last];
+			if (w == "(" || w == "[" || w == "{") {
+				depth += 1;
+			} else if (w == ")" || w == "]" || w == "}") {
+				depth -= 1;
+			}
+			if (depth == 0) {
+				break;
+			}
+			last += 1;
+		}
+		string raw = self.source.slice(self.ends[index + 1], self.starts[last]);
+		return collapseSpaces(raw);
+	}
+}
+
+public string collapseSpaces(string text) {
+	Vector<string> parts = [];
+	i64 i = 0;
+	i64 n = text.length;
+	while (i < n) {
+		while (i < n && ASCII.isSpace(text.byteAt(i))) {
+			i += 1;
+		}
+		i64 start = i;
+		while (i < n && !ASCII.isSpace(text.byteAt(i))) {
+			i += 1;
+		}
+		if (i > start) {
+			parts.push(text.slice(start, i));
+		}
+	}
+	return string.join(parts, " ");
+}
+
+public bool isIdentStart(u8 ch) {
+	return ASCII.isAlpha(ch) || ch == '_';
+}
+
+public bool isIdentContinue(u8 ch) {
+	return ASCII.isAlphaNum(ch) || ch == '_';
+}
+
+public bool isIdentifier(string text) {
+	if (text.isEmpty || !isIdentStart(text.byteAt(0))) {
+		return false;
+	}
+	for (i64 i = 1; i < text.length; i += 1) {
+		if (!isIdentContinue(text.byteAt(i))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// 1-based `(line, column)` of a byte offset in `source`.
+public (i64, i64) tokenLocation(string source, i64 offset) {
+	i64 line = 1;
+	i64 lastNl = -1;
+	i64 limit = offset < source.length ? offset : source.length;
+	for (i64 i = 0; i < limit; i += 1) {
+		if (source.byteAt(i) == '\n') {
+			line += 1;
+			lastNl = i;
+		}
+	}
+	return (line, offset - lastNl);
+}
+
+i32 parseEscapeAt(string source, i64 offset, i64 limit) {
+	// Returns `(codepoint << 8) | consumedBytes`, or `-1` on invalid escape.
+	if (offset + 1 >= limit || source.byteAt(offset) != '\\') {
+		return -1;
+	}
+	u8 next = source.byteAt(offset + 1);
+	if (next == 'n') {
+		return (i32('\n') << 8) | 2;
+	}
+	if (next == 't') {
+		return (i32('\t') << 8) | 2;
+	}
+	if (next == 'r') {
+		return (i32('\r') << 8) | 2;
+	}
+	if (next == '0') {
+		return 2;
+	}
+	if (next == '"' || next == '\'' || next == '\\' || next == '{' || next == '}') {
+		return (i32(next) << 8) | 2;
+	}
+	if (next == 'u' && offset + 2 < limit && source.byteAt(offset + 2) == '{') {
+		i64 pos = offset + 3;
+		i64 digits = 0;
+		i64 code = 0;
+		while (pos < limit && digits < 6) {
+			i32 nib = ASCII.hexNibble(source.byteAt(pos));
+			if (nib < 0) {
+				break;
+			}
+			code = (code << 4) | i64(nib);
+			pos += 1;
+			digits += 1;
+		}
+		if (digits >= 1 && pos < limit && source.byteAt(pos) == '}') {
+			if (code < 0xD800 || (code >= 0xE000 && code <= LAST_CODEPOINT)) {
+				return (i32(code) << 8) | i32(pos + 1 - offset);
+			}
+			return -2;
+		}
+	}
+	return -1;
+}
+
+void checkEscapes(string source, i64 start, i64 end, i64 maxCode) {
+	i64 i = start;
+	while (i < end) {
+		if (source.byteAt(i) != '\\') {
+			i += 1;
+			continue;
+		}
+		if (i + 1 >= end) {
+			break;
+		}
+		i32 res = parseEscapeAt(source, i, end);
+		if (res < 0) {
+			bool isUnicode = source.byteAt(i + 1) == 'u' && i + 2 < end && source.byteAt(i + 2) == '{';
+			i64 badEnd = i + 2;
+			if (isUnicode) {
+				i64 close = source.indexOf("}", i + 3);
+				if (close >= 0 && close < end) {
+					badEnd = close + 1;
+				}
+			}
+			string bad = source.slice(i, badEnd);
+			string why = isUnicode ? "there's no character with this number" : "a backslash is written '\\\\', and a character by its number '\\u{41}'";
+			throw LexError(i, f"'{bad}' isn't an escape: {why}");
+		}
+		i64 code = i64(res >> 8);
+		i64 consumed = i64(res & 0xFF);
+		if (code > maxCode) {
+			throw LexError(i, "a character in single quotes is one byte, up to '\\u{7f}'");
+		}
+		i += consumed;
+	}
+}
+
+/// Unescapes a string or character literal, stripping enclosing `quote` if present.
+public bool isDecimalDigits(string s) {
+	if (s.isEmpty) {
+		return false;
+	}
+	for (i64 i = 0; i < s.length; i += 1) {
+		u8 c = s.byteAt(i);
+		if (c < '0' || c > '9') {
+			return false;
+		}
+	}
+	return true;
+}
+
+public string unescapeText(string text, u8 quote = '"') {
+	i64 start = 0;
+	i64 end = text.length;
+	if (end >= 2 && text.byteAt(0) == quote && text.byteAt(end - 1) == quote) {
+		start = 1;
+		end -= 1;
+	}
+	StringBuilder out = StringBuilder(end - start);
+	i64 i = start;
+	while (i < end) {
+		u8 ch = text.byteAt(i);
+		if (ch == '\\' && i + 1 < end) {
+			i32 res = parseEscapeAt(text, i, end);
+			if (res >= 0) {
+				out.appendChar(res >> 8);
+				i += i64(res & 0xFF);
+				continue;
+			}
+		}
+		out.appendByte(ch);
+		i += 1;
+	}
+	return out.toString();
+}
+
+i64 bracketDelta(string text) {
+	if (text == "(" || text == "[" || text == "{") {
+		return 1;
+	}
+	if (text == ")" || text == "]" || text == "}") {
+		return -1;
+	}
+	return 0;
+}
+
+Tokens writeOutLists(Tokens written, Set<string> lists, Set<string> symbolSet) {
+	Tokens tokens = Tokens(written.source);
+	tokens.written = written;
+	i64 start = 0;
+	string opener = "";
+	bool isItem = false;
+	i64 depth = 0;
+	for (i64 place = 0; place < written.kinds.length; place += 1) {
+		i32 kind = written.kinds[place];
+		string text = written.words[place];
+		i64 offset = written.starts[place];
+		if (!opener.isEmpty && kind == TOK_END) {
+			throw LexError(offset, f"expected ')' to end the list that '{opener}' starts");
+		}
+		if (isItem) {
+			string prefix = opener.slice(0, opener.length - 1);
+			string symbol = prefix + text;
+			isItem = false;
+			if (symbolSet.has(symbol)) {
+				kind = TOK_SYMBOL;
+				offset = start > 0 ? start : offset;
+				text = symbol;
+			} else if (kind == TOK_NAME && symbolSet.has(prefix)) {
+				tokens.places.push(place);
+				tokens.add(TOK_SYMBOL, start > 0 ? start : offset, offset, prefix);
+			} else {
+				throw LexError(offset, kind != TOK_NAME ? f"expected a name, found '{text}'" : f"there's no '{symbol}'");
+			}
+		} else if (opener.isEmpty && kind == TOK_SYMBOL && lists.has(text)) {
+			opener = text;
+			start = offset;
+			isItem = true;
+			continue;
+		} else if (!opener.isEmpty && depth == 0 && text != "(") {
+			if (text != "," && text != ")") {
+				throw LexError(offset, f"expected ',' or ')', found '{text}'");
+			}
+			if (text == ",") {
+				start = 0;
+				isItem = true;
+			} else {
+				opener = "";
+				start = 0;
+				isItem = false;
+			}
+			continue;
+		} else if (!opener.isEmpty && kind == TOK_SYMBOL) {
+			depth += bracketDelta(text);
+		}
+		tokens.places.push(place);
+		tokens.add(kind, offset, written.ends[place], text);
+	}
+	return tokens;
+}
+
+i64 scanInterpolatedText(string source, i64 offset, Tokens tokens, Vector<i64> braces, i64 first) {
+	i64 start = offset;
+	i64 size = source.length;
+	while (offset < size && source.byteAt(offset) != '\n') {
+		u8 ch = source.byteAt(offset);
+		if (ch == '"' || ch == '{') {
+			if (offset > start) {
+				tokens.add(TOK_STRING, start, offset);
+			}
+			tokens.add(TOK_SYMBOL, offset, offset + 1);
+			if (ch == '{') {
+				braces.push(0);
+			}
+			return offset + 1;
+		}
+		if (ch == '}') {
+			throw LexError(offset, "a '}' in a string is written '\\}'");
+		}
+		if (ch != '\\') {
+			offset += 1;
+			continue;
+		}
+		if (offset + 1 >= size) {
+			break;
+		}
+		i64 escEnd = offset + 2;
+		if (source.byteAt(offset + 1) == 'u' && offset + 2 < size && source.byteAt(offset + 2) == '{') {
+			i64 close = source.indexOf("}", offset + 3);
+			if (close >= 0 && close < size) {
+				escEnd = close + 1;
+			}
+		}
+		checkEscapes(source, offset, escEnd, LAST_CODEPOINT);
+		offset = escEnd;
+	}
+	throw LexError(first, "a string is in double quotes on one line");
+}
+
+i64 matchNumberEnd(string source, i64 offset) {
+	i64 size = source.length;
+	i64 pos = offset;
+	u8 first = source.byteAt(pos);
+	if (!ASCII.isDigit(first)) {
+		return -1;
+	}
+	if (first == '0' && pos + 1 < size) {
+		u8 second = source.byteAt(pos + 1);
+		if (second == 'x' || second == 'X') {
+			pos += 2;
+			if (pos >= size || !ASCII.isHexDigit(source.byteAt(pos))) {
+				return -1;
+			}
+			pos += 1;
+			while (pos < size) {
+				u8 c = source.byteAt(pos);
+				if (ASCII.isHexDigit(c)) {
+					pos += 1;
+				} else if (c == '_' && pos + 1 < size && ASCII.isHexDigit(source.byteAt(pos + 1))) {
+					pos += 2;
+				} else {
+					break;
+				}
+			}
+			return (pos < size && isIdentContinue(source.byteAt(pos))) ? -1 : pos;
+		}
+		if (second == 'b' || second == 'B') {
+			pos += 2;
+			if (pos >= size || (source.byteAt(pos) != '0' && source.byteAt(pos) != '1')) {
+				return -1;
+			}
+			pos += 1;
+			while (pos < size) {
+				u8 c = source.byteAt(pos);
+				if (c == '0' || c == '1') {
+					pos += 1;
+				} else if (c == '_' && pos + 1 < size && (source.byteAt(pos + 1) == '0' || source.byteAt(pos + 1) == '1')) {
+					pos += 2;
+				} else {
+					break;
+				}
+			}
+			return (pos < size && isIdentContinue(source.byteAt(pos))) ? -1 : pos;
+		}
+		if (second == 'o' || second == 'O') {
+			pos += 2;
+			if (pos >= size || source.byteAt(pos) < '0' || source.byteAt(pos) > '7') {
+				return -1;
+			}
+			pos += 1;
+			while (pos < size) {
+				u8 c = source.byteAt(pos);
+				if (c >= '0' && c <= '7') {
+					pos += 1;
+				} else if (c == '_' && pos + 1 < size && source.byteAt(pos + 1) >= '0' && source.byteAt(pos + 1) <= '7') {
+					pos += 2;
+				} else {
+					break;
+				}
+			}
+			return (pos < size && isIdentContinue(source.byteAt(pos))) ? -1 : pos;
+		}
+	}
+	if (first == '0') {
+		pos += 1;
+	} else {
+		pos += 1;
+		while (pos < size) {
+			u8 c = source.byteAt(pos);
+			if (ASCII.isDigit(c)) {
+				pos += 1;
+			} else if (c == '_' && pos + 1 < size && ASCII.isDigit(source.byteAt(pos + 1))) {
+				pos += 2;
+			} else {
+				break;
+			}
+		}
+	}
+	if (pos + 1 < size && source.byteAt(pos) == '.' && ASCII.isDigit(source.byteAt(pos + 1))) {
+		pos += 2;
+		while (pos < size) {
+			u8 c = source.byteAt(pos);
+			if (ASCII.isDigit(c)) {
+				pos += 1;
+			} else if (c == '_' && pos + 1 < size && ASCII.isDigit(source.byteAt(pos + 1))) {
+				pos += 2;
+			} else {
+				break;
+			}
+		}
+	}
+	if (pos < size && (source.byteAt(pos) == 'e' || source.byteAt(pos) == 'E')) {
+		i64 expPos = pos + 1;
+		if (expPos < size && (source.byteAt(expPos) == '+' || source.byteAt(expPos) == '-')) {
+			expPos += 1;
+		}
+		if (expPos < size && ASCII.isDigit(source.byteAt(expPos))) {
+			pos = expPos + 1;
+			while (pos < size && ASCII.isDigit(source.byteAt(pos))) {
+				pos += 1;
+			}
+		}
+	}
+	return (pos < size && isIdentContinue(source.byteAt(pos))) ? -1 : pos;
+}
+
+i64 matchStringEnd(string source, i64 offset) {
+	i64 size = source.length;
+	i64 pos = offset + 1;
+	while (pos < size) {
+		u8 ch = source.byteAt(pos);
+		if (ch == '\n') {
+			return -1;
+		}
+		if (ch == '"') {
+			return pos + 1;
+		}
+		if (ch == '\\') {
+			if (pos + 1 >= size || source.byteAt(pos + 1) == '\n') {
+				return -1;
+			}
+			pos += 2;
+			continue;
+		}
+		pos += 1;
+	}
+	return -1;
+}
+
+i64 matchCharEnd(string source, i64 offset) {
+	i64 size = source.length;
+	i64 pos = offset + 1;
+	if (pos >= size) {
+		return -1;
+	}
+	u8 ch = source.byteAt(pos);
+	if (ch == '\\') {
+		pos += 1;
+		if (pos >= size) {
+			return -1;
+		}
+		if (source.byteAt(pos) == 'u' && pos + 1 < size && source.byteAt(pos + 1) == '{') {
+			pos += 2;
+			i64 digits = 0;
+			while (pos < size && ASCII.isHexDigit(source.byteAt(pos))) {
+				pos += 1;
+				digits += 1;
+			}
+			if (digits == 0 || pos >= size || source.byteAt(pos) != '}') {
+				return -1;
+			}
+			pos += 1;
+		} else {
+			u8 esc = source.byteAt(pos);
+			if (esc < 0x20 || esc > 0x7E) {
+				return -1;
+			}
+			pos += 1;
+		}
+	} else {
+		if (ch < 0x20 || ch > 0x7E || ch == '\'' || ch == '\\') {
+			return -1;
+		}
+		pos += 1;
+	}
+	return (pos < size && source.byteAt(pos) == '\'') ? pos + 1 : -1;
+}
+
+string wrongAt(string source, i64 offset) {
+	u8 ch = source.byteAt(offset);
+	if (ASCII.isDigit(ch)) {
+		i64 end = offset;
+		while (end < source.length && isIdentContinue(source.byteAt(end))) {
+			end += 1;
+		}
+		return f"'{source.slice(offset, end)}' isn't a number";
+	}
+	if (ch == '\'') {
+		return "a character is one character in single quotes, like 'a'";
+	}
+	if (ch == '"') {
+		return "a string is in double quotes on one line";
+	}
+	return f"nothing here starts with '{string.fromByte(ch)}'";
+}
+
+/// Precomputed scanner tables for a language's symbol set.
+public class LexTable {
+	public const Set<string> symbolSet = Set<string>();
+	public const Set<string> nameOpeners = Set<string>();
+	public const Set<string> otherOpeners = Set<string>();
+	public const Set<string> lists = Set<string>();
+	public const Map<u8, Vector<string>> byFirst = {};
+
+	public LexTable(Vector<string> symbols) {
+		for s in symbols {
+			self.symbolSet.add(s);
+			if (s.length > 1 && s.endsWith("\"")) {
+				string prefix = s.slice(0, s.length - 1);
+				if (isIdentifier(prefix)) {
+					self.nameOpeners.add(prefix);
+				} else {
+					self.otherOpeners.add(s);
+				}
+			}
+			if (s.length > 1 && s.endsWith("(")) {
+				self.lists.add(s);
+			}
+		}
+		Vector<string> plain = [];
+		for s in symbols {
+			if (s == "\"") {
+				continue;
+			}
+			if (s.length > 1 && s.endsWith("\"") && self.nameOpeners.has(s.slice(0, s.length - 1))) {
+				continue;
+			}
+			plain.push(s);
+		}
+		plain.sortBy((string a, string b) => {
+			if (a.length != b.length) {
+				return b.length - a.length;
+			}
+			return a < b ? -1 : (a == b ? 0 : 1);
+		});
+		for s in plain {
+			if (!s.isEmpty) {
+				u8 first = s.byteAt(0);
+				Vector<string>? bucket = self.byFirst[first];
+				if (bucket == null) {
+					Vector<string> made = [s];
+					self.byFirst[first] = made;
+				} else {
+					bucket.push(s);
+				}
+			}
+		}
+	}
+
+	i64 matchSymbol(string source, i64 offset) {
+		Vector<string>? bucket = self.byFirst[source.byteAt(offset)];
+		if (bucket == null) {
+			return -1;
+		}
+		i64 size = source.length;
+		for sym in bucket {
+			i64 end = offset + sym.length;
+			if (end > size) {
+				continue;
+			}
+			bool ok = true;
+			for (i64 k = 0; k < sym.length; k += 1) {
+				if (source.byteAt(offset + k) != sym.byteAt(k)) {
+					ok = false;
+					break;
+				}
+			}
+			if (!ok) {
+				continue;
+			}
+			u8 last = sym.byteAt(sym.length - 1);
+			if (isIdentContinue(last) && end < size && isIdentContinue(source.byteAt(end))) {
+				continue;
+			}
+			return end;
+		}
+		return -1;
+	}
+}
+
+/// Lexes `source` using `table` (or construct `LexTable(symbols)`).
+public Tokens lexWith(string source, LexTable table) {
+	Tokens tokens = Tokens(source);
+	i64 offset = 0;
+	i64 first = 0;
+	Vector<i64> braces = [];
+	i64 size = source.length;
+	while (offset < size) {
+		u8 ch = source.byteAt(offset);
+		if (ASCII.isSpace(ch)) {
+			offset += 1;
+			while (offset < size && ASCII.isSpace(source.byteAt(offset))) {
+				offset += 1;
+			}
+			continue;
+		}
+		if (ch == '/' && offset + 1 < size && source.byteAt(offset + 1) == '/') {
+			offset += 2;
+			while (offset < size && source.byteAt(offset) != '\n') {
+				offset += 1;
+			}
+			continue;
+		}
+		i32 kind = -1;
+		i64 end = -1;
+		if (isIdentStart(ch)) {
+			end = offset + 1;
+			while (end < size && isIdentContinue(source.byteAt(end))) {
+				end += 1;
+			}
+			kind = TOK_NAME;
+		} else if (ASCII.isDigit(ch)) {
+			end = matchNumberEnd(source, offset);
+			if (end >= 0) {
+				kind = TOK_NUMBER;
+			}
+		} else if (ch == '"') {
+			end = matchStringEnd(source, offset);
+			if (end >= 0) {
+				kind = TOK_STRING;
+			}
+		} else if (ch == '\'') {
+			end = matchCharEnd(source, offset);
+			if (end >= 0) {
+				kind = TOK_CHARACTER;
+			}
+		}
+		if (kind < 0) {
+			end = table.matchSymbol(source, offset);
+			if (end >= 0) {
+				kind = TOK_SYMBOL;
+			}
+		}
+		if (kind < 0) {
+			throw LexError(offset, wrongAt(source, offset));
+		}
+		if (kind == TOK_STRING || kind == TOK_CHARACTER) {
+			checkEscapes(source, offset, end, kind == TOK_CHARACTER ? LAST_BYTE_CODEPOINT : LAST_CODEPOINT);
+		}
+		bool opens = kind == TOK_NAME && !table.nameOpeners.isEmpty && end < size && source.byteAt(end) == '"' && table.nameOpeners.has(source.slice(offset, end));
+		if (opens) {
+			kind = TOK_SYMBOL;
+			end += 1;
+		}
+		tokens.add(kind, offset, end);
+		if (kind == TOK_SYMBOL && (!table.otherOpeners.isEmpty || !braces.isEmpty)) {
+			string text = source.slice(offset, end);
+			opens = opens || table.otherOpeners.has(text);
+			if (!braces.isEmpty && text == "{") {
+				braces[braces.length - 1] = braces[braces.length - 1] + 1;
+			} else if (!braces.isEmpty && text == "}") {
+				i64 nextDepth = braces[braces.length - 1] - 1;
+				braces[braces.length - 1] = nextDepth;
+				if (nextDepth < 0) {
+					braces.pop();
+					opens = true;
+				}
+			}
+		}
+		if (opens) {
+			if (braces.isEmpty && source.byteAt(offset) != '}') {
+				first = offset;
+			}
+			end = scanInterpolatedText(source, end, tokens, braces, first);
+		}
+		offset = end;
+	}
+	if (!braces.isEmpty) {
+		throw LexError(first, "a string is in double quotes on one line");
+	}
+	tokens.add(TOK_END, offset, offset);
+	if (!table.lists.isEmpty) {
+		bool hasList = false;
+		for (i64 i = 0; i < table.lists.length; i += 1) {
+			if (source.contains(table.lists.get(i))) {
+				hasList = true;
+				break;
+			}
+		}
+		if (hasList) {
+			return writeOutLists(tokens, table.lists, table.symbolSet);
+		}
+	}
+	return tokens;
+}
+
+public Tokens lexSource(string source, Vector<string> symbols) {
+	return lexWith(source, LexTable(symbols));
+}

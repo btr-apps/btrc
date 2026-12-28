@@ -1,0 +1,932 @@
+//! Declaration effect summary, `checker.reached` population, whole-program `keeps` (`\1...\1`) resolution,
+//! and whole-program `forward` (`\0failed\0never\0`) resolution (`effects.py` & `effect_graph.py`).
+
+import Btrcc.Elements;
+import Btrcc.Ownership;
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Reader;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.Rules;
+import Btrcc.SymbolTable;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+
+public class EffectNodeSummary {
+	public Vector<Vector<string>> calls = []; // [module, label, nStr, types...]
+	public Set<string> sets = Set<string>(); // field names or "" for unknown or "&field"
+	public bool isLate = false;
+	public Vector<(Vector<string>, Vector<Vector<string>>)> inners = []; // (forbids, calls)
+
+	public EffectNodeSummary() {}
+}
+
+public class DeclEffectSummary {
+	public const string module;
+	public const string label;
+	public const i64 n;
+	public const Vector<string> types;
+	public EffectNodeSummary root = EffectNodeSummary();
+	public Vector<(string, i64, EffectNodeSummary)> nodes = []; // (subLabel, subN, summary)
+	public Vector<(Vector<string>, Vector<string>)> under = []; // (baseKey, endKey)
+	public Vector<(Vector<string>, Vector<string>)> held = []; // (baseKey, endKey)
+
+	public DeclEffectSummary(string module, string label, i64 n, Vector<string> types = []) {
+		self.module = module;
+		self.label = label;
+		self.n = n;
+		self.types = types;
+	}
+}
+
+public string callKeyStr(Vector<string> row) {
+	return string.join(row, "\u{1}");
+}
+
+Vector<string> makeTargetRow(TypeTable types, string module, string label, i64 n, Vector<string> args) {
+	Vector<string> out = [module, label, f"{n}"];
+	bool allKnown = true;
+	for a in args {
+		ResolvedType? rt = types.get(a);
+		if (rt == null || rt.isTypeParam) {
+			allKnown = false;
+			break;
+		}
+	}
+	if (allKnown) {
+		for a in args {
+			out.push(a);
+		}
+	}
+	return out;
+}
+
+Vector<string> makeReleaseRow(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	if (rt != null && rt.isUser) {
+		Vector<string> flat = rt.allArgTypes();
+		return makeTargetRow(types, rt.module, f"{rt.word}#", 0, flat);
+	}
+	return ["", f"{types.language.spell(name)}#", "0"];
+}
+
+Vector<string> makeCalleeRow(TypeTable types, Core core, FnSig fn, string mark = "") {
+	bool hasSuper = false;
+	for p in core.feature.parameters {
+		if (p.has("super")) {
+			hasSuper = true;
+			break;
+		}
+	}
+	string vmark = (fn.isVirtual && !fn.isInline && fn.access != "private" && !hasSuper) ? "#" : "";
+	string fullMark = f"{vmark}{mark}";
+	string baseLbl = fn.declaredIn != null ? (fn.declaredIn || "") : fn.name;
+	string lbl = baseLbl + fullMark;
+	Vector<string> args = [];
+	for (i64 gi = 0; gi < fn.generics.length; gi += 1) {
+		var (_, r) = core.resolve(types.language, fn.generics.keyAt(gi));
+		if (r != null) {
+			args.push(r);
+		}
+	}
+	return makeTargetRow(types, fn.module, lbl, fn.n, args);
+}
+
+void recordReached(Checker checker, Core item, Vector<string> key) {
+	Set<string>? existing = checker.reached[item.id];
+	if (existing == null) {
+		existing = Set<string>();
+		checker.reached[item.id] = existing;
+	}
+	existing.add(callKeyStr(key));
+}
+
+Vector<Vector<string>> droppedRows(Checker checker, EndItem item) {
+	TypeTable types = checker.types;
+	switch (item) {
+		case EndItem.TypeItem(name):
+			return [makeReleaseRow(types, name)];
+		case EndItem.CallItem(each):
+			FnSig? fn = calledFn(each);
+			if (fn != null && (fn.tag != null || (fn.hasNativeNames && !writtenKinds(checker.target, each, ["keep"]).isEmpty))) {
+				return [];
+			}
+			ResolvedType? et = each.typeName != null ? types.get(each.typeName) : null;
+			if (fn == null || fn.hasNativeNames || fn.isAbstract || (fn.isConstructor && et != null && et.heap)) {
+				Vector<Vector<string>> out = [];
+				if (each.typeName != null) {
+					for nm in endingTypes(types, each.typeName || "") {
+						out.push(makeReleaseRow(types, nm));
+					}
+				}
+				return out;
+			}
+			return [makeCalleeRow(types, each, fn, "$")];
+	}
+}
+
+bool isConcreteUserType(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	if (rt == null || !rt.isUser) {
+		return true;
+	}
+	for a in rt.allArgTypes() {
+		ResolvedType? at = types.get(a);
+		if (at != null && at.isTypeParam) {
+			return false;
+		}
+		if (!isConcreteUserType(types, a)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public DeclEffectSummary summarizeEffects(Checker checker, Core declaration) {
+	FnSig own = checker.table.own;
+	TypeTable types = checker.types;
+	Language lang = checker.language;
+	DeclEffectSummary summary = DeclEffectSummary(checker.table.module, own.name, own.n, own.concreteTypes);
+	Word declWord = checker.declaredWord || declaration.word;
+	string declName = !declWord.text.isEmpty ? declWord.text : own.name;
+	Core? innerNode = withinNode(declaration, (Parameter p) => p.has("declares") && p.takes == "Function");
+	Core inner = innerNode != null ? innerNode : declaration;
+	for eff in own.effects {
+		string? forb = matchingForbid(own.forbids, eff);
+		if (forb != null && (!inner.feature.effects.contains(eff) || matchingForbid(inner.feature.forbids, eff) == null)) {
+			string pe = plainEffect(eff);
+			string pf = plainEffect(forb);
+			throw CheckError(declWord, "E0136", f"effect '{pe}' conflicts with restriction '{pf}' on '{declName}'");
+		}
+	}
+	LastsResult lasts = lastsAnalysis(types, checker.target, own, checker.table.owner, declaration);
+	Vector<Local> takes = !own.parameters.isEmpty ? givenLocals(inner) : [];
+	checker.ownedParams = [];
+	checker.takenCoreIds = Set<i64>();
+	for (i64 ti = 0; ti < takes.length; ti += 1) {
+		if (own.exclusiveParams.contains(ti)) {
+			ResolvedType? rt = types.get(takes[ti].typeName);
+			if (rt != null && rt.referenceCounted) {
+				checker.ownedParams.push(takes[ti]);
+				Vector<EndItem>? il = lasts.ends[inner.id];
+				if (il == null) {
+					il = [];
+					lasts.ends[inner.id] = il;
+				}
+				for one in endingTypes(types, takes[ti].typeName) {
+					il.push(EndItem.TypeItem(one));
+				}
+			}
+		}
+	}
+	Vector<Vector<string>> ending = [];
+	for pname in own.promises {
+		Feature? pf = lang.byName[pname];
+		if (pf != null && endsLaterEffects(lang, pf.forbids)) {
+			summary.root.isLate = true;
+		}
+	}
+	walkSummaryNode(checker, CoreVal.Node(declaration), own.forbids, false, summary.root, summary, ending, lasts.ends);
+	if (own.isConstructor && checker.table.owner != null) {
+		ResolvedType? ot = types.get(checker.table.owner);
+		if (ot != null) {
+			summary.root.calls.push([checker.table.module, ot.word, "0"]);
+		}
+	}
+	// Under / held release relationships from `moved`, `flows`, and `holds`
+	Vector<Core> allNodes = everyNodesVal(CoreVal.Node(declaration));
+	Vector<(string, string)> flowList = [];
+	for nd in allNodes {
+		for fp in flowsPairs(types, nd) {
+			flowList.push(fp);
+		}
+	}
+	Vector<(string, string)> holdList = holdsPairs(types, checker.owner, checker.table.owner, own.isConstructor, allNodes, takes);
+	Set<string> kindKeys = Set<string>();
+	for fp in flowList {
+		var (to, each) = fp;
+		Vector<string> rTo = makeReleaseRow(types, to);
+		Vector<string> rEach = makeReleaseRow(types, each);
+		if (callKeyStr(rTo) != callKeyStr(rEach) && isConcreteUserType(types, each)) {
+			kindKeys.add(f"{callKeyStr(rTo)}\u{2}{callKeyStr(rEach)}");
+		}
+	}
+	Set<string> underKeys = Set<string>();
+	for mp in lasts.moved {
+		var (to, each) = mp;
+		Vector<string> rTo = makeReleaseRow(types, to);
+		Vector<string> rEach = makeReleaseRow(types, each);
+		string pk = f"{callKeyStr(rTo)}\u{2}{callKeyStr(rEach)}";
+		if (callKeyStr(rTo) != callKeyStr(rEach) && isConcreteUserType(types, each) && !underKeys.has(pk)) {
+			underKeys.add(pk);
+			summary.under.push((rTo, rEach));
+		}
+	}
+	Set<string> heldKeys = Set<string>();
+	for hp in holdList {
+		var (to, each) = hp;
+		Vector<string> rTo = makeReleaseRow(types, to);
+		Vector<string> rEach = makeReleaseRow(types, each);
+		string pk = f"{callKeyStr(rTo)}\u{2}{callKeyStr(rEach)}";
+		if (callKeyStr(rTo) != callKeyStr(rEach) && isConcreteUserType(types, each)) {
+			if (kindKeys.has(pk)) {
+				if (!underKeys.has(pk)) {
+					underKeys.add(pk);
+					summary.under.push((rTo, rEach));
+				}
+			} else if (!heldKeys.has(pk)) {
+				heldKeys.add(pk);
+				summary.held.push((rTo, rEach));
+			}
+		}
+	}
+	if (!lasts.results.isEmpty) {
+		EffectNodeSummary resSum = EffectNodeSummary();
+		Set<string> rseen = Set<string>();
+		for each in lasts.results {
+			for rkey in droppedRows(checker, EndItem.CallItem(each)) {
+				string rk = callKeyStr(rkey);
+				if (!rseen.has(rk)) {
+					rseen.add(rk);
+					resSum.calls.push(rkey);
+				}
+			}
+		}
+		summary.nodes.push((f"{own.name}$", own.n, resSum));
+	}
+	if (checker.owner != null) {
+		ResolvedType? ot = types.get(checker.owner);
+		if (ot != null && ot.heap) {
+			EffectNodeSummary relSum = EffectNodeSummary();
+			for e in ending {
+				relSum.calls.push(e);
+			}
+			for pair in ownedFields(types, ot.name) {
+				var (ft, _) = pair;
+				for name in endingTypes(types, ft) {
+					relSum.calls.push(makeReleaseRow(types, name));
+				}
+			}
+			summary.nodes.push((f"{ot.word}#", 0, relSum));
+			Vector<ResolvedType> chain = types.chain(ot.name);
+			for (i64 ci = 1; ci < chain.length; ci += 1) {
+				summary.under.push((makeReleaseRow(types, chain[ci].name), makeReleaseRow(types, ot.name)));
+			}
+		}
+	}
+	for rep in checker.replaced {
+		var (bPair, oPair) = rep;
+		var (baseT, baseFn) = bPair;
+		var (ownT, ownFn) = oPair;
+		Vector<string> bArgs = baseT.allArgTypes();
+		Vector<string> oArgs = ownT.allArgTypes();
+		summary.under.push((makeTargetRow(types, baseFn.module, f"{baseFn.name}#", baseFn.n, bArgs), makeTargetRow(types, ownFn.module, f"{ownFn.name}#", ownFn.n, oArgs)));
+		summary.under.push((makeTargetRow(types, baseFn.module, f"{baseFn.name}#$", baseFn.n, bArgs), makeTargetRow(types, ownFn.module, f"{ownFn.name}#$", ownFn.n, oArgs)));
+	}
+	return summary;
+}
+
+void recordDirectEffects(Checker checker, Vector<string> found, Vector<string> enforced, Word word, string label, bool isCaught, string hint = "") {
+	string errEff = checker.language.errorEffect;
+	for eff in found {
+		if (isCaught && eff == errEff) {
+			continue;
+		}
+		string? forb = matchingForbid(enforced, eff);
+		if (forb != null) {
+			string pe = plainEffect(eff);
+			string pf = plainEffect(forb);
+			string why = f"has effect '{pe}', forbidden here ({pf})";
+			Feature? ef = word.expansion.feature;
+			if (ef != null) {
+				for each in checker.language.features {
+					if (each.otherwise == ef.name) {
+						Word ew = word.expansion.word || word;
+						throw CheckError(ew, "E0136", f"this index isn't proven to be in range, and its check {why}: compare it with the length");
+					}
+				}
+			}
+			string adv = adviceFor(checker.language, enforced, eff);
+			string msg = !hint.isEmpty ? hint : f"'{label}' {why}{adv}";
+			throw CheckError(word, "E0136", msg);
+		}
+	}
+}
+
+void walkSummaryNode(Checker checker, CoreVal val, Vector<string> enforced, bool isCaught, EffectNodeSummary out, DeclEffectSummary declSum, Vector<Vector<string>> ending, Map<i64, Vector<EndItem>> endsMap) {
+	Vector<CoreVal>? lst = asList(val);
+	if (lst != null) {
+		for each in lst {
+			walkSummaryNode(checker, each, enforced, isCaught, out, declSum, ending, endsMap);
+		}
+		return;
+	}
+	Core? item = asCore(val);
+	if (item == null) {
+		return;
+	}
+	if (item.values == null || item.feature.table) {
+		if (item.feature.declares.isEmpty) {
+			bool hasBody = false;
+			for p in item.feature.parameters {
+				if (p.has("body")) {
+					hasBody = true;
+					break;
+				}
+			}
+			DeclUseKey? uk = item.useKey;
+			if (hasBody && uk != null) {
+				ending.push(makeTargetRow(checker.types, uk.module, uk.label, uk.n, uk.types));
+			}
+		}
+		return;
+	}
+	Feature feat = item.feature;
+	Language lang = checker.language;
+	TypeTable types = checker.types;
+	Vector<CoreVal> vals = item.values || [];
+	if (feat.callable == "statements" && item.closure != null) {
+		ClosureInfo? cl = item.closure;
+		if (cl != null) {
+			Feature? cell = lang.cell;
+			if (!cl.captures.isEmpty && cell != null) {
+				recordDirectEffects(checker, cell.effects, enforced, item.word, feat.label, isCaught);
+			}
+			Vector<string> lamForbids = cl.forbids.toVector();
+			lamForbids.sort();
+			EffectNodeSummary sub = EffectNodeSummary();
+			CoreVal? b = markedVal(item, "body");
+			if (b != null) {
+				walkSummaryNode(checker, b, lamForbids, false, sub, declSum, ending, endsMap);
+			}
+			string subLbl = f"{checker.table.own.name}'{declSum.nodes.length}";
+			declSum.nodes.push((subLbl, checker.table.own.n, sub));
+			if (!lamForbids.isEmpty && !sub.calls.isEmpty) {
+				out.inners.push((lamForbids, sub.calls));
+			}
+			Vector<string> key = makeTargetRow(types, checker.table.module, subLbl, checker.table.own.n, checker.table.own.concreteTypes);
+			if (lamForbids.isEmpty) {
+				out.calls.push(key);
+				recordReached(checker, item, key);
+			}
+		}
+		return;
+	}
+	if (feat.defaultValue) {
+		FnSig? fnD = null;
+		Word? idxW = null;
+		CoreVal? valNode = null;
+		for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = feat.parameters[pi];
+			if (p.has("defaultValue") && asFn(vals[pi]) != null) {
+				fnD = asFn(vals[pi]);
+			} else if (p.has("defaultValue") && p.takes == "Number") {
+				idxW = asWord(vals[pi]);
+			} else if (p.takes == "value") {
+				valNode = vals[pi];
+			}
+		}
+		if (fnD != null && idxW != null && valNode != null) {
+			EffectNodeSummary sub = EffectNodeSummary();
+			walkSummaryNode(checker, valNode, enforced, false, sub, declSum, ending, endsMap);
+			string subLbl = f"{fnD.name}@{idxW.text}";
+			declSum.nodes.push((subLbl, fnD.n, sub));
+			if (!enforced.isEmpty) {
+				Vector<string> key = [checker.table.module, subLbl, f"{fnD.n}"];
+				out.calls.push(key);
+				Core? vc = asCore(valNode);
+				if (vc != null) {
+					recordReached(checker, vc, key);
+				}
+			}
+		}
+		return;
+	}
+	if (feat.hasHandles) {
+		i64 gIdx = feat.handlesGuarded;
+		i64 hIdx = feat.handlesHandlers;
+		i64 cIdx = feat.handlesCleanup;
+		if (gIdx < vals.length) {
+			walkSummaryNode(checker, vals[gIdx], enforced, isCaught || catchesAll(lang, item), out, declSum, ending, endsMap);
+		}
+		if (hIdx < vals.length) {
+			walkSummaryNode(checker, vals[hIdx], enforced, isCaught, out, declSum, ending, endsMap);
+		}
+		if (cIdx < vals.length) {
+			walkSummaryNode(checker, vals[cIdx], enforced, isCaught, out, declSum, ending, endsMap);
+		}
+		return;
+	}
+	if (!feat.endless.isEmpty && !checker.bounded.has(item.id)) {
+		string proofLbl = "";
+		for f in lang.features {
+			if (f.proven == "loop") {
+				proofLbl = f.label;
+				break;
+			}
+		}
+		recordDirectEffects(checker, [feat.endless], enforced, item.word, feat.label, isCaught, f"nothing shows that this '{feat.label}' ends: compare a number that each round moves with a limit, or say why it ends with '{proofLbl}(\"why\")'");
+	}
+	for loc in declaredLocals(item) {
+		if (loc.boxed && lang.cell != null) {
+			recordDirectEffects(checker, (lang.cell || feat).effects, enforced, item.word, feat.label, isCaught);
+		}
+	}
+	bool isDecl = feat.declares.contains("Function") || feat.declares.contains("TypeName");
+	if (!lang.effectKinds.has(feat.kind) && !isDecl && !runsMethods(lang, feat)) {
+		recordDirectEffects(checker, feat.effects, enforced, item.word, feat.label, isCaught);
+	}
+	for pair in methodsOf(types, item) {
+		var (has, mfn) = pair;
+		string mBaseLbl = mfn.declaredIn != null ? (mfn.declaredIn || "") : mfn.name;
+		string lbl = mBaseLbl + "#";
+		Vector<string> key = makeTargetRow(types, mfn.module, lbl, mfn.n, has.allArgTypes());
+		out.calls.push(key);
+		recordReached(checker, item, key);
+	}
+	Set<string>? setsFound = setsFields(types, checker.target, item);
+	if (setsFound == null) {
+		out.sets.add("");
+	} else {
+		for (i64 si = 0; si < setsFound.length; si += 1) {
+			out.sets.add(setsFound.get(si));
+		}
+	}
+	StaticFieldInfo? sf = staticFieldOf(types, item);
+	if (sf != null && sf.made) {
+		Vector<string> key = [sf.owner.module, f"{sf.owner.word}.{sf.name}", "0"];
+		out.calls.push(key);
+		recordReached(checker, item, key);
+	}
+	// Release calls for ended objects on this node (exact `releases.lasts` + `dropped`)
+	Vector<EndItem>? endedList = endsMap[item.id];
+	if (endedList != null) {
+		for ended in endedList {
+			for rkey in droppedRows(checker, ended) {
+				out.calls.push(rkey);
+				recordReached(checker, item, rkey);
+			}
+		}
+	}
+	bool isRaise = feat.annotation("terminates") != null && !lang.errorEffect.isEmpty && feat.effects.contains(lang.errorEffect);
+	for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+		Parameter p = feat.parameters[pi];
+		if (isRaise || p.takes != "Function" || p.has("declares") || p.has("defaultValue")) {
+			continue;
+		}
+		FnSig? fn = asFn(vals[pi]);
+		if (fn == null) {
+			continue;
+		}
+		bool openFn = !fn.hasNativeNames && !fn.module.isEmpty && fn.tag == null;
+		if (feat.callable == "reference" || feat.callable == "bound") {
+			if (openFn) {
+				Vector<string> key = makeCalleeRow(types, item, fn, "'");
+				out.calls.push(key);
+				recordReached(checker, item, key);
+			}
+			continue;
+		}
+		recordDirectEffects(checker, fn.effects, enforced, item.word, fn.name, isCaught);
+		if (feat.defaultArgument && !fn.hasNativeNames && !fn.module.isEmpty && vals.length > 1) {
+			Word? w1 = asWord(vals[1]);
+			if (w1 != null) {
+				Vector<string> key = [fn.module, f"{fn.name}@{w1.text}", f"{fn.n}"];
+				out.calls.push(key);
+				recordReached(checker, item, key);
+			}
+		} else if (openFn) {
+			Vector<string> key = makeCalleeRow(types, item, fn);
+			out.calls.push(key);
+			recordReached(checker, item, key);
+		}
+	}
+	for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+		if (!lang.effectKinds.has(feat.parameters[pi].kind)) {
+			if (asCore(vals[pi]) != null || asList(vals[pi]) != null) {
+				walkSummaryNode(checker, vals[pi], enforced, isCaught, out, declSum, ending, endsMap);
+			}
+		}
+	}
+}
+
+// --- effect_graph.py (`keeps` + `forward`) ---
+
+bool isReleaseKey(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length < 2) {
+		return false;
+	}
+	string mod = parts[0];
+	string lbl = parts[1];
+	return lbl.endsWith("#") && !(!mod.isEmpty && lbl.indexOf(".") >= 0);
+}
+
+void parseAskedJson(string jsonText, Vector<string> outNames, Vector<Vector<string>> outCalls) {
+	// Parse `[["f1","f2"],[["mod","lbl",0,"T1"],...]]`
+	i64 n = jsonText.length;
+	i64 pos = 0;
+	// Find first '[' then second '['
+	while (pos < n && jsonText.byteAt(pos) != '[') {
+		pos += 1;
+	}
+	pos += 1;
+	while (pos < n && jsonText.byteAt(pos) != '[') {
+		pos += 1;
+	}
+	pos += 1;
+	// Parse names array
+	while (pos < n && jsonText.byteAt(pos) != ']') {
+		if (jsonText.byteAt(pos) == '"') {
+			var (s, nxt) = parseJsonString(jsonText, pos);
+			outNames.push(s);
+			pos = nxt;
+		} else {
+			pos += 1;
+		}
+	}
+	pos += 1;
+	// Advance to calls '['
+	while (pos < n && jsonText.byteAt(pos) != '[') {
+		pos += 1;
+	}
+	pos += 1;
+	while (pos < n && jsonText.byteAt(pos) != ']') {
+		if (jsonText.byteAt(pos) == '[') {
+			pos += 1;
+			Vector<string> row = [];
+			while (pos < n && jsonText.byteAt(pos) != ']') {
+				u8 c = jsonText.byteAt(pos);
+				if (c == '"') {
+					var (s, nxt) = parseJsonString(jsonText, pos);
+					row.push(s);
+					pos = nxt;
+				} else if ((c >= '0' && c <= '9') || c == '-') {
+					i64 start = pos;
+					pos += 1;
+					while (pos < n && jsonText.byteAt(pos) >= '0' && jsonText.byteAt(pos) <= '9') {
+						pos += 1;
+					}
+					row.push(jsonText.slice(start, pos));
+				} else {
+					pos += 1;
+				}
+			}
+			pos += 1;
+			outCalls.push(row);
+		} else {
+			pos += 1;
+		}
+	}
+}
+
+(string, i64) parseJsonString(string text, i64 start) {
+	StringBuilder sb = StringBuilder();
+	i64 i = start + 1;
+	while (i < text.length) {
+		u8 b = text.byteAt(i);
+		if (b == '"') {
+			return (sb.toString(), i + 1);
+		}
+		if (b == '\\' && i + 1 < text.length) {
+			i += 1;
+			sb.appendByte(text.byteAt(i));
+		} else {
+			sb.appendByte(b);
+		}
+		i += 1;
+	}
+	return (sb.toString(), i);
+}
+
+void addGraphEdge(Map<string, Vector<string>> adj, string from, string to) {
+	Vector<string>? lst = adj[from];
+	if (lst == null) {
+		adj[from] = [to];
+	} else if (!lst.contains(to)) {
+		lst.push(to);
+	}
+}
+
+public Set<string> resolveKeeps(Vector<DeclEffectSummary> summaries, Set<string> asked, Language lang) {
+	Map<string, EffectNodeSummary> nodes = {};
+	Vector<(string, Vector<string>)> rows = [];
+	Set<string> others = Set<string>();
+	Vector<(Vector<string>, Vector<string>)> ways = [];
+	for s in summaries {
+		Vector<string> rootKeyV = [s.module, s.label, f"{s.n}"];
+		for t in s.types {
+			rootKeyV.push(t);
+		}
+		string rootK = callKeyStr(rootKeyV);
+		nodes[rootK] = s.root;
+		for c in s.root.calls {
+			rows.push((rootK, c));
+		}
+		for sub in s.nodes {
+			var (slbl, sn, sinfo) = sub;
+			Vector<string> skv = [s.module, slbl, f"{sn}"];
+			for t in s.types {
+				skv.push(t);
+			}
+			string sk = callKeyStr(skv);
+			nodes[sk] = sinfo;
+			for c in sinfo.calls {
+				rows.push((sk, c));
+			}
+		}
+		for u in s.under {
+			var (base, end) = u;
+			if (base.length >= 3) {
+				others.add(callKeyStr([base[0], base[1], base[2]]));
+			}
+			ways.push((base, end));
+		}
+		for h in s.held {
+			ways.push(h);
+		}
+	}
+	for w in ways {
+		var (base, end) = w;
+		string bk = callKeyStr(base);
+		if (!nodes.has(bk) && base.length >= 3 && base[1].indexOf("#") >= 0) {
+			nodes[bk] = EffectNodeSummary();
+			if (base[1].indexOf(".") >= 0) {
+				Vector<string> stripped = base.clone();
+				stripped[1] = base[1].replace("#", "");
+				rows.push((bk, stripped));
+			} else {
+				rows.push((bk, [base[0], base[1], base[2]]));
+			}
+		}
+		rows.push((bk, end));
+	}
+	// Resolve synthetic nodes (`'` closures, `#` methods/releases, generic base fallback)
+	i64 rIdx = 0;
+	while (rIdx < rows.length) {
+		var (_, targetRow) = rows[rIdx];
+		rIdx += 1;
+		string tk = callKeyStr(targetRow);
+		if (nodes.has(tk)) {
+			continue;
+		}
+		if (targetRow.length >= 3 && targetRow[1].endsWith("'")) {
+			nodes[tk] = EffectNodeSummary();
+			Vector<string> stripped = targetRow.clone();
+			stripped[1] = targetRow[1].slice(0, targetRow[1].length - 1);
+			rows.push((tk, stripped));
+		} else if (targetRow.length >= 3 && targetRow[1].indexOf("#") >= 0) {
+			nodes[tk] = EffectNodeSummary();
+			if (targetRow[1].indexOf(".") >= 0) {
+				Vector<string> stripped = targetRow.clone();
+				stripped[1] = targetRow[1].replace("#", "");
+				rows.push((tk, stripped));
+			} else {
+				rows.push((tk, [targetRow[0], targetRow[1], targetRow[2]]));
+			}
+		} else if (targetRow.length > 3) {
+			string baseK = callKeyStr([targetRow[0], targetRow[1], targetRow[2]]);
+			EffectNodeSummary? own = nodes[baseK];
+			if (own != null) {
+				nodes[tk] = own;
+				for c in own.calls {
+					Vector<string> inst = c.clone();
+					if (inst.length <= 3) {
+						for (i64 ti = 3; ti < targetRow.length; ti += 1) {
+							inst.push(targetRow[ti]);
+						}
+					}
+					rows.push((tk, inst));
+				}
+			}
+		}
+	}
+	// Build bitmask / field-set propagation (supports arbitrary number of field names via Set<string> + bool anySet!)
+	Map<string, (Vector<string>, Vector<string>)> starts = {};
+	for q in asked.toVector() {
+		Vector<string> names = [];
+		Vector<Vector<string>> callRows = [];
+		parseAskedJson(q, names, callRows);
+		Vector<string> callKeys = [];
+		for cr in callRows {
+			string ck = callKeyStr(cr);
+			if (!nodes.has(ck) && cr.length > 3) {
+				ck = callKeyStr([cr[0], cr[1], cr[2]]);
+			}
+			callKeys.push(ck);
+		}
+		starts[q] = (names, callKeys);
+	}
+	// Late releases
+	Map<string, Vector<string>> fwdAdj = {};
+	Map<string, Vector<string>> revAdj = {};
+	for pair in rows {
+		var (from, toRow) = pair;
+		string toK = callKeyStr(toRow);
+		if (!nodes.has(toK) && toRow.length > 3) {
+			toK = callKeyStr([toRow[0], toRow[1], toRow[2]]);
+		}
+		addGraphEdge(fwdAdj, from, toK);
+		addGraphEdge(revAdj, toK, from);
+	}
+	string leftKey = "\u{1}what was left#\u{1}0";
+	for (i64 i = 0; i < nodes.length; i += 1) {
+		string k = nodes.keyAt(i);
+		if (isReleaseKey(k)) {
+			addGraphEdge(revAdj, leftKey, k);
+		}
+	}
+	Vector<string> lateQueue = [];
+	Set<string> lateSeen = Set<string>();
+	for s in summaries {
+		if (s.root.isLate) {
+			for c in s.root.calls {
+				string ck = callKeyStr(c);
+				if (!lateSeen.has(ck)) {
+					lateSeen.add(ck);
+					lateQueue.push(ck);
+				}
+			}
+		}
+		for inn in s.root.inners {
+			var (fList, cList) = inn;
+			if (endsLaterEffects(lang, fList)) {
+				for c in cList {
+					string ck = callKeyStr(c);
+					if (!lateSeen.has(ck)) {
+						lateSeen.add(ck);
+						lateQueue.push(ck);
+					}
+				}
+			}
+		}
+	}
+	i64 lq = 0;
+	while (lq < lateQueue.length) {
+		string cur = lateQueue[lq];
+		lq += 1;
+		if (isReleaseKey(cur)) {
+			addGraphEdge(revAdj, cur, leftKey);
+		}
+		for nxt in fwdAdj[cur] || [] {
+			if (!lateSeen.has(nxt)) {
+				lateSeen.add(nxt);
+				lateQueue.push(nxt);
+			}
+		}
+	}
+	Set<string> takenAddr = Set<string>();
+	Map<string, bool> anyMod = {};
+	Map<string, Set<string>> modFields = {};
+	Vector<string> work = [];
+	for (i64 i = 0; i < nodes.length; i += 1) {
+		string k = nodes.keyAt(i);
+		EffectNodeSummary info = nodes.valueAt(i);
+		if (info.sets.has("")) {
+			anyMod[k] = true;
+			work.push(k);
+		} else if (!info.sets.isEmpty) {
+			Set<string> fs = Set<string>();
+			for (i64 si = 0; si < info.sets.length; si += 1) {
+				string nm = info.sets.get(si);
+				if (nm.startsWith("&")) {
+					takenAddr.add(nm.sliceFrom(1));
+				} else {
+					fs.add(nm);
+				}
+			}
+			if (!fs.isEmpty) {
+				modFields[k] = fs;
+				work.push(k);
+			}
+		}
+	}
+	i64 wi = 0;
+	while (wi < work.length) {
+		string cur = work[wi];
+		wi += 1;
+		bool curAny = anyMod[cur] == true;
+		Set<string>? curFs = modFields[cur];
+		for caller in revAdj[cur] || [] {
+			if (anyMod[caller] == true) {
+				continue;
+			}
+			if (curAny) {
+				anyMod[caller] = true;
+				work.push(caller);
+			} else if (curFs != null) {
+				Set<string>? cf = modFields[caller];
+				if (cf == null) {
+					cf = Set<string>();
+					modFields[caller] = cf;
+				}
+				bool grew = false;
+				for (i64 fi = 0; fi < curFs.length; fi += 1) {
+					string f = curFs.get(fi);
+					if (!cf.has(f)) {
+						cf.add(f);
+						grew = true;
+					}
+				}
+				if (grew) {
+					work.push(caller);
+				}
+			}
+		}
+	}
+	Set<string> yes = Set<string>();
+	for (i64 i = 0; i < starts.length; i += 1) {
+		string q = starts.keyAt(i);
+		var (names, callKeys) = starts.valueAt(i);
+		bool ok = true;
+		for nm in names {
+			if (takenAddr.has(nm)) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			for ck in callKeys {
+				if (names.isEmpty) {
+					Vector<string> parts = ck.split("\u{1}");
+					string k3 = parts.length >= 3 ? callKeyStr([parts[0], parts[1], parts[2]]) : ck;
+					if (others.has(k3)) {
+						ok = false;
+						break;
+					}
+				} else {
+					if (anyMod[ck] == true) {
+						ok = false;
+						break;
+					}
+					Set<string>? cf = modFields[ck];
+					if (cf != null) {
+						for nm in names {
+							if (cf.has(nm)) {
+								ok = false;
+								break;
+							}
+						}
+					}
+					if (!ok) {
+						break;
+					}
+				}
+			}
+		}
+		if (ok) {
+			yes.add(q);
+		}
+	}
+	return yes;
+}
+
+public string answerQuestions(string text, Set<string> yesSet) {
+	if (text.indexOf("\u{1}") < 0) {
+		return text;
+	}
+	StringBuilder out = StringBuilder(text.length);
+	i64 i = 0;
+	while (i < text.length) {
+		if (text.byteAt(i) == 1) {
+			i64 end = text.indexOf("\u{1}", i + 1);
+			if (end >= 0) {
+				string q = text.slice(i + 1, end);
+				out.appendByte(yesSet.has(q) ? '1' : '0');
+				i = end + 1;
+				continue;
+			}
+		}
+		out.appendByte(text.byteAt(i));
+		i += 1;
+	}
+	return out.toString();
+}
+
+public string resolveForwardMarker(string text, bool canFail) {
+	if (text.indexOf("\u{0}") < 0) {
+		return text;
+	}
+	StringBuilder out = StringBuilder(text.length);
+	i64 i = 0;
+	while (i < text.length) {
+		if (text.byteAt(i) == 0) {
+			i64 mid = text.indexOf("\u{0}", i + 1);
+			i64 end = mid >= 0 ? text.indexOf("\u{0}", mid + 1) : -1;
+			if (mid >= 0 && end >= 0) {
+				out.append(canFail ? text.slice(i + 1, mid) : text.slice(mid + 1, end));
+				i = end + 1;
+				continue;
+			}
+		}
+		out.appendByte(text.byteAt(i));
+		i += 1;
+	}
+	return out.toString();
+}

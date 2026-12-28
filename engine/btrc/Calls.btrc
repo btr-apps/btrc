@@ -1,0 +1,695 @@
+//! Member lookup, operator/setter dispatch, and argument checking (`members.py` & `arguments.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Checker;
+import Btrcc.CheckerFit;
+import Btrcc.CheckerState;
+import Btrcc.Closures;
+import Btrcc.Commit;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
+import Btrcc.Inference;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lowering;
+import Btrcc.Members;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public (ResolvedType?, string, Vector<string>, Parameter?, string) ownerOfParam(Checker checker, Core core, Parameter param, Word word) {
+	Annotation? memAnn = param.annotation("memberOf");
+	string named = (memAnn != null && !memAnn.values.isEmpty) ? annValueText(memAnn.values[0]) : "";
+	Vector<string> known = [];
+	if (memAnn != null) {
+		for (i64 i = 1; i < memAnn.values.length; i += 1) {
+			known.push(annValueText(memAnn.values[i]));
+		}
+	}
+	Parameter? other = null;
+	for p in core.feature.parameters {
+		if (p.name == named) {
+			other = p;
+			break;
+		}
+	}
+	string generic = other == null ? named : (other.takes == "value" ? other.kind : (other.of || ""));
+	string? bound = null;
+	if (!known.isEmpty) {
+		var (_, r) = core.resolve(checker.language, generic);
+		bound = r;
+	} else {
+		bound = core.types[generic];
+	}
+	if (bound == null) {
+		throw CheckError(word, "E0104", "can't infer the type that this is a member of");
+	}
+	var (bhead, _) = splitType(bound);
+	ResolvedType? t = checker.types.get(bound) || checker.types.generic[bhead];
+	return (t, bound, known, other, generic);
+}
+
+public string memberFieldLookup(Checker checker, Core core, Parameter param, Word word) {
+	var (type, bound, known, other, generic) = ownerOfParam(checker, core, param, word);
+	if (known.contains(word.text)) {
+		bool hasOwn = false;
+		for each in checker.types.chain(bound) {
+			if (each.staticFields.has(word.text) || each.functions.has(word.text)) {
+				hasOwn = true;
+				break;
+			}
+		}
+		if (!hasOwn) {
+			var (_, r) = core.resolve(checker.language, param.of);
+			return r || "";
+		}
+	}
+	if (type == null || !known.isEmpty) {
+		if (type == null) {
+			checker.types.instantiate(bound, false);
+			throw CheckError(word, "E0102", checker.types.lastError);
+		}
+		throw CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'");
+	}
+	if (!core.feature.components.isEmpty) {
+		return checker.table.componentField(core, type, word);
+	}
+	var (declaring, fieldType) = checker.table.memberField(type, word, param.has("super"));
+	if (declaring.name != type.name && other != null) {
+		Vector<CoercionStep>? conv = conversionOf(checker, type.name, declaring.name, word);
+		if (conv != null) {
+			i64 idx = core.feature.byName[other.name] || 0;
+			Vector<CoreVal> vals = core.values || [];
+			if (other.takes == "value" && idx < vals.length) {
+				Core? vc = asCore(vals[idx]);
+				if (vc != null) {
+					vals[idx] = CoreVal.Node(wrapImplicit(checker, vc, conv));
+				}
+			}
+			core.types[generic] = declaring.name;
+		}
+	}
+	if (declaring.staticFields.has(word.text)) {
+		checker.hasStatics = true;
+	}
+	TypeShape? dsh = declaring.shape;
+	bool isStatic = (dsh != null && dsh.variants != null && (dsh.variants || {}).has(word.text)) || declaring.staticFields.has(word.text);
+	bool wantStatic = other != null && other.takes == "TypeName";
+	if (isStatic != wantStatic) {
+		throw CheckError(word, "E0101", isStatic ? f"'{word.text}' is accessed on '{type.word}' itself, not on a value" : f"'{word.text}' is a field of an object, not of '{type.word}' itself");
+	}
+	return fieldType;
+}
+
+public FnSig memberFnLookup(Checker checker, Core core, Parameter param, Word word) {
+	var (type, bound, known, other, generic) = ownerOfParam(checker, core, param, word);
+	if (type == null || !known.isEmpty) {
+		if (type == null) {
+			checker.types.instantiate(bound, false);
+			throw CheckError(word, "E0102", checker.types.lastError);
+		}
+		throw CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'");
+	}
+	var (declaring, fn) = checker.table.memberFn(type, word, param.has("super"), null, core.feature.accessor);
+	if (!core.feature.accessor.isEmpty && declaring.name != type.name && other != null) {
+		Vector<CoercionStep>? conv = conversionOf(checker, type.name, declaring.name, word);
+		if (conv != null) {
+			i64 idx = core.feature.byName[other.name] || 0;
+			Vector<CoreVal> vals = core.values || [];
+			if (other.takes == "value" && idx < vals.length) {
+				Core? vc = asCore(vals[idx]);
+				if (vc != null) {
+					vals[idx] = CoreVal.Node(wrapImplicit(checker, vc, conv));
+				}
+			}
+			core.types[generic] = declaring.name;
+		}
+	}
+	for cp in fn.constraints {
+		var (g, cat) = cp;
+		string? arg = declaring.arguments[g];
+		if (arg != null) {
+			ResolvedType? at = checker.types.get(arg);
+			if (at == null || !at.categories.has(cat)) {
+				CheckError err = CheckError(word, "E0103", f"'{word.text}' requires {articleA(cat)}, not {checker.language.spell(arg)}");
+				err.called = true;
+				throw err;
+			}
+		}
+	}
+	for (i64 i = 0; i < declaring.arguments.length; i += 1) {
+		core.types[declaring.arguments.keyAt(i)] = declaring.arguments.valueAt(i);
+	}
+	bool wantObj = other == null || other.takes != "TypeName";
+	if (fn.isObject != wantObj) {
+		throw CheckError(word, "E0101", fn.isObject ? f"'{word.text}' is called on an object, not on '{type.word}' itself" : f"'{word.text}' is called on '{type.word}' itself, not on an object");
+	}
+	if (core.feature.callable.isEmpty) {
+		checkMutatingCallCore(checker, core, fn, word);
+	}
+	return fn;
+}
+
+public void nameParam(Checker checker, Core core, Parameter param, CoreVal valItem, Vector<(string, CoreVal)> deferred) {
+	Word? value = asWord(valItem);
+	if (value == null) {
+		Core? c = asCore(valItem);
+		throw CheckError(c != null ? c.word : core.word, "E0101", "expected a name", false);
+	}
+	if (param.takes == TYPE_KIND) {
+		string? sub = param.subtype;
+		if (sub != null && value.text != sub && !checker.types.subtype(value.text, sub)) {
+			throw mismatchError(checker, value, sub, value.text);
+		}
+		bool kept = core.feature.annotation("immutable") != null;
+		if (!kept) {
+			for each in core.feature.parameters {
+				if (each.of == param.of && each.has("immutable")) {
+					kept = true;
+					break;
+				}
+			}
+		}
+		string bound = kept ? readOnlyType(checker.types, value.text) : value.text;
+		bindType(checker, core, param.of, bound, value);
+	} else if (param.takes == "TypeName") {
+		Word qualified = Word(checker.qualifiedType(value.text, value.expansion), value.token, value.expansion);
+		ResolvedType? gen = checker.types.generic[qualified.text];
+		var (known, expected) = core.resolve(checker.language, param.of);
+		string? matched = checker.matched;
+		if (param.has("matches") && matched != null) {
+			string got = checker.namedWord(qualified).text;
+			if (got != matched) {
+				throw mismatchError(checker, value, matched, got);
+			}
+			bindType(checker, core, param.of, got, value);
+		} else if (gen == null || gen.shape == null) {
+			bindType(checker, core, param.of, checker.namedWord(qualified).text, value);
+		} else if (!known && param.of != null && core.generics.has(param.of || "")) {
+			Vector<string> gkeys = gen.generics.keys();
+			string joined = string.join(gkeys, ",");
+			core.types[param.of || ""] = f"{qualified.text}<{joined}>";
+		} else if (expected != null) {
+			var (eh, _) = splitType(expected);
+			if (eh != qualified.text) {
+				throw mismatchError(checker, value, expected, qualified.text);
+			}
+		}
+	} else if (param.takes == "Field") {
+		string ft = memberFieldLookup(checker, core, param, value);
+		bindType(checker, core, param.of, knownType(checker, core, ft, value), value);
+	} else if (param.takes == "OfType" && !checker.language.categories.has(value.text)) {
+		throw CheckError(value, "E0102", f"unknown category '{value.text}'");
+	} else if (param.takes == "Annotation") {
+		var hit = checker.table.annotations[f":{value.text}"];
+		if (hit == null) {
+			throw CheckError(value, "E0101", f"unknown annotation '@{value.text}'");
+		}
+		var (_, rules) = hit;
+		if (rules != null && checker.language.producedKinds.has(core.feature.kind)) {
+			throw CheckError(value, "E0139", f"'@{value.text}' is a rule, and a rule forbids effects");
+		}
+	} else if (param.takes == "Number" && param.of != null && (core.generics[param.of || ""] || "") == LENGTH_CAT) {
+		bindType(checker, core, param.of, checker.lengthOfWord(value).text, value);
+	} else if (param.takes == "Number") {
+		deferred.push((param.of || "", CoreVal.WordVal(value)));
+	}
+}
+
+public void checkFunctionRef(Checker checker, Core core, FnSig fn, Word word) {
+	Feature feat = core.feature;
+	if (!feat.accessor.isEmpty || feat.setterFor != null) {
+		return;
+	}
+	for p in feat.parameters {
+		if (p.takes == "Arguments" || p.has("binds")) {
+			return;
+		}
+	}
+	Vector<Core> vals = [];
+	Vector<CoreVal> cvals = core.values || [];
+	for (i64 i = 0; i < feat.parameters.length && i < cvals.length; i += 1) {
+		if (feat.parameters[i].takes == "value") {
+			Core? c = asCore(cvals[i]);
+			if (c != null && c.typeName != null) {
+				vals.push(c);
+			}
+		}
+	}
+	if (fn.parameters.length != vals.length) {
+		string argW = pluralWord(fn.parameters.length, "argument");
+		throw CheckError(word, "E0103", f"'{fn.name}' takes {argW}, not {vals.length}");
+	}
+	for (i64 i = 0; i < fn.parameters.length; i += 1) {
+		var (known, expT) = core.resolve(checker.language, fn.parameters[i]);
+		string argT = vals[i].typeName || "";
+		if (known && expT != null && expT != argT && conversionOf(checker, argT, expT, vals[i].word) == null) {
+			throw mismatchError(checker, vals[i].word, expT, argT);
+		}
+	}
+}
+
+(ResolvedType, FnSig)? operatorMember(Checker checker, ResolvedType recvType, string name, i64 arity, Word word) {
+	try {
+		var (decl, fn) = checker.table.memberFn(recvType, Word(name, word.token, word.expansion), false, arity);
+		TypeShape? dsh = decl.shape;
+		if (fn.isObject && dsh != null && fn.generics.length == dsh.generics.length) {
+			return (decl, fn);
+		}
+		return null;
+	} catch (CheckError err) {
+		if (err.code == "E0101") {
+			return null;
+		}
+		throw err;
+	}
+}
+
+public Core finishOperator(Checker checker, Feature feat, Vector<CoreVal> values, ResolvedType declaring, FnSig fn, Vector<CoreVal> args, Word word, bool doCommit = true) {
+	Core core = checker.newCore(feat, values, word);
+	Vector<(string, CoreVal)> deferred = [];
+	for (i64 i = 0; i < fn.generics.length; i += 1) {
+		core.generics[fn.generics.keyAt(i)] = fn.generics.valueAt(i);
+	}
+	for (i64 i = 0; i < declaring.arguments.length; i += 1) {
+		core.types[declaring.arguments.keyAt(i)] = declaring.arguments.valueAt(i);
+	}
+	if (!feat.parameters.isEmpty && feat.generics.has(feat.parameters[0].kind)) {
+		core.types[feat.parameters[0].kind] = declaring.name;
+	}
+	Core? v0 = !values.isEmpty ? asCore(values[0]) : null;
+	if (v0 != null && v0.typeName != null && (v0.typeName || "") != declaring.name) {
+		Vector<CoercionStep>? conv = conversionOf(checker, v0.typeName || "", declaring.name, v0.word);
+		if (conv != null) {
+			core.converted.push((v0, ConversionSpec(null, conv)));
+		}
+	}
+	for p in fn.parameters {
+		knownType(checker, core, p, word);
+	}
+	string? fnRes = fn.result;
+	if (fnRes != null) {
+		knownType(checker, core, fnRes, word);
+		bindType(checker, core, feat.result, fnRes, word);
+	}
+	for (i64 i = 0; i < fn.parameters.length && i < args.length; i += 1) {
+		Core? ac = asCore(args[i]);
+		if (ac != null) {
+			expectExpr(checker, core, fn.parameters[i], ac, deferred);
+		}
+	}
+	if (feat.setterFor != null) {
+		checkMutatingCallCore(checker, core, fn, word);
+	}
+	fitsCore(checker, core, deferred);
+	return doCommit ? commitCore(checker, core) : core;
+}
+
+public Core? operatorCall(Checker checker, i64 pat, Feature first, Vector<CoreVal> given, Word word, bool doCommit = true) {
+	PatternOperatorInfo? info = checker.language.patternOperators[pat];
+	if (info == null || given.isEmpty || given.length - 1 != info.arity) {
+		return null;
+	}
+	Core? g0 = asCore(given[0]);
+	if (g0 == null || g0.typeName == null) {
+		return null;
+	}
+	ResolvedType recv = checker.types.require(g0.typeName || "");
+	string? cat = info.category;
+	if (recv.isAbstract && cat != null && recv.categories.has(cat)) {
+		if (info.arity == 1) {
+			Core? g1 = asCore(given[1]);
+			if (g1 == null || g1.typeName != recv.name) {
+				return null;
+			}
+		}
+		Core made = checker.newCore(first, given.clone(), word);
+		made.typeName = info.fixedResult || recv.name;
+		for (i64 i = 0; i < first.parameters.length && i < given.length; i += 1) {
+			Parameter p = first.parameters[i];
+			Core? gc = asCore(given[i]);
+			if (first.generics.has(p.kind) && gc != null && gc.typeName != null) {
+				made.types[p.kind] = gc.typeName || "";
+			}
+		}
+		if (first.generics.has(first.result) && !made.types.has(first.result)) {
+			made.types[first.result] = made.typeName || "";
+		}
+		return made;
+	}
+	if (!recv.isUser) {
+		return null;
+	}
+	var found = operatorMember(checker, recv, info.opName, info.arity, word);
+	if (found == null) {
+		return null;
+	}
+	var (declaring, fn) = found;
+	Vector<CoreVal> rest = [];
+	for (i64 i = 1; i < given.length; i += 1) {
+		rest.push(given[i]);
+	}
+	if (first.annotation("lvalue") != null) {
+		Vector<CoreVal> vals = [given[0]];
+		vals.extend(rest);
+		vals.push(CoreVal.FnVal(fn));
+		return finishOperator(checker, first, vals, declaring, fn, rest, word, doCommit);
+	}
+	Feature? mc = checker.language.methodCall;
+	if (mc == null) {
+		return null;
+	}
+	Vector<CoreVal> vals = [given[0], CoreVal.FnVal(fn), CoreVal.List([]), CoreVal.List(rest)];
+	return finishOperator(checker, mc, vals, declaring, fn, rest, word, doCommit);
+}
+
+public Core setterCall(Checker checker, Feature first, Vector<CoreVal> given, Word word, bool doCommit = true) {
+	Core? left = !given.isEmpty ? asCore(given[0]) : null;
+	if (left == null || given.length < 2) {
+		throw CheckError(left != null ? left.word : word, "E0108", f"'{first.label}' needs a variable or a field, not a call");
+	}
+	Vector<CoreVal> lvals = left.values || [];
+	Core? recv = !lvals.isEmpty ? asCore(lvals[0]) : null;
+	Feature? setter = checker.language.setters[left.feature.name];
+	if (recv == null || setter == null) {
+		throw CheckError(word, "E0108", f"'{left.feature.label}' can't be assigned");
+	}
+	while (recv != null && recv.feature.cast) {
+		Vector<CoreVal> rvals = recv.values || [];
+		recv = !rvals.isEmpty ? asCore(rvals[0]) : null;
+	}
+	if (recv == null || recv.typeName == null) {
+		throw CheckError(word, "E0108", f"'{left.feature.label}' can't be assigned");
+	}
+	ResolvedType recvType = checker.types.require(recv.typeName || "");
+	PatternOperatorInfo? sop = checker.language.setterOperators[setter.name];
+	if (sop == null) {
+		if (!setter.accessor.isEmpty) {
+			FnSig? lfn = lvals.length > 1 ? asFn(lvals[1]) : null;
+			string propName = lfn != null ? lastDotPart(lfn.name) : "";
+			var (declaring, fn) = checker.table.memberFn(recvType, Word(propName, word.token, word.expansion), false, null, setter.accessor);
+			string? ctorField = null;
+			Local? objLoc = checker.objectLocal;
+			Vector<CoreVal> rvals = recv.values || [];
+			if (checker.table.own.isConstructor && objLoc != null && rvals.length == 1 && asLocal(rvals[0]) == objLoc) {
+				string prefix = f"{recvType.word}.{propName}.";
+				for (i64 fi = 0; fi < recvType.fields.length; fi += 1) {
+					string fkey = recvType.fields.keyAt(fi);
+					if (fkey.startsWith(prefix)) {
+						ctorField = fkey;
+						break;
+					}
+				}
+			}
+			if (ctorField == null) {
+				Core made = finishOperator(checker, setter, [CoreVal.Node(recv), CoreVal.FnVal(fn), given[1]], declaring, fn, [given[1]], word, doCommit);
+				made.named = left.named;
+				return made;
+			}
+			Feature? memFeat = checker.language.member;
+			if (memFeat != null) {
+				Core memNode = checker.newCore(memFeat, [CoreVal.Node(recv), CoreVal.WordVal(Word(ctorField, left.named.token, left.named.expansion))], word);
+				var (memFit, memErr) = fittedCore(checker, memNode, null);
+				if (memErr != null || memFit == null) {
+					throw memErr || CheckError(word, "E0108", "invalid field assignment");
+				}
+				Core assignNode = checker.newCore(first, [CoreVal.Node(memFit), given[1]], word);
+				var (asFit, asErr) = fittedCore(checker, assignNode, null);
+				if (asErr != null || asFit == null) {
+					throw asErr || CheckError(word, "E0108", "invalid assignment");
+				}
+				return doCommit ? commitCore(checker, asFit) : asFit;
+			}
+		}
+		Vector<CoreVal> svals = [lvals[0]];
+		for (i64 i = 1; i < lvals.length; i += 1) {
+			svals.push(lvals[i]);
+		}
+		svals.push(given[1]);
+		Core made = checker.newCore(setter, svals, word);
+		var (fitRes, fitErr) = fittedCore(checker, made, null);
+		if (fitErr != null || fitRes == null) {
+			throw fitErr || CheckError(word, "E0108", "invalid setter");
+		}
+		return doCommit ? commitCore(checker, fitRes) : fitRes;
+	}
+	var found = recvType.isUser ? operatorMember(checker, recvType, sop.opName, sop.arity, word) : null;
+	if (found == null) {
+		throw CheckError(word, "E0108", f"'{left.feature.label}' can't be assigned");
+	}
+	var (declaring, fn) = found;
+	Vector<CoreVal> extra = [];
+	for (i64 oi = 1; oi < left.feature.order.length; oi += 1) {
+		i64 idx = left.feature.order[oi];
+		if (idx < lvals.length) {
+			extra.push(lvals[idx]);
+		}
+	}
+	extra.push(given[1]);
+	Vector<CoreVal> vals = [CoreVal.Node(recv)];
+	vals.extend(extra);
+	vals.push(CoreVal.FnVal(fn));
+	return finishOperator(checker, setter, vals, declaring, fn, extra, word, doCommit);
+}
+
+public void checkArguments(Checker checker, Core core, i64 index, FnSig? fn, Vector<CoreVal> value, Vector<(string, CoreVal)> deferred) {
+	if (fn == null) {
+		if (!value.isEmpty) {
+			Core? v0 = asCore(value[0]);
+			string ownerWord = checker.table.owner != null ? checker.types.require(checker.table.owner || "").word : "";
+			throw CheckError(v0 != null ? v0.word : core.word, "E0103", f"'{ownerWord}' extends no type, so nothing takes these");
+		}
+		return;
+	}
+	Vector<string> expected = fn.parameters.clone();
+	Vector<string> labels = fn.labels.clone();
+	Annotation? withoutAnn = core.feature.parameters[index].annotation("without");
+	if (withoutAnn != null && !withoutAnn.values.isEmpty) {
+		string withoutCat = annValueText(withoutAnn.values[0]);
+		Vector<string> keptExp = [];
+		Vector<string> keptLbl = [];
+		for (i64 i = 0; i < expected.length; i += 1) {
+			ResolvedType? et = checker.types.get(expected[i]);
+			if (et == null || !et.categories.has(withoutCat)) {
+				keptExp.push(expected[i]);
+				if (i < labels.length) {
+					keptLbl.push(labels[i]);
+				}
+			}
+		}
+		expected = keptExp;
+		labels = keptLbl;
+	}
+	Set<i64> defaults = Set<i64>();
+	for d in fn.defaults {
+		defaults.add(d);
+	}
+	bool hasNamed = false;
+	for item in value {
+		Core? c = asCore(item);
+		if (c != null && c.feature.namedArgument) {
+			hasNamed = true;
+			break;
+		}
+	}
+	string takes = pluralWord(expected.length, "argument");
+	if (defaults.isEmpty && !hasNamed && value.length != expected.length) {
+		throw CheckError(core.word, "E0103", f"'{fn.name}' takes {takes}, not {value.length}");
+	}
+	Vector<Core?> ordered = [];
+	for (i64 i = 0; i < expected.length; i += 1) {
+		ordered.push(null);
+	}
+	bool seenNamed = false;
+	i64 pos = 0;
+	for item in value {
+		Core? each = asCore(item);
+		if (each == null) {
+			continue;
+		}
+		if (each.feature.namedArgument) {
+			seenNamed = true;
+			Vector<CoreVal> evals = each.values || [];
+			Word? labelWord = !evals.isEmpty ? asWord(evals[0]) : null;
+			Core? expr = evals.length > 1 ? asCore(evals[1]) : null;
+			if (labelWord == null || expr == null) {
+				continue;
+			}
+			i64 slot = -1;
+			for (i64 li = 0; li < labels.length; li += 1) {
+				if (labels[li] == labelWord.text) {
+					slot = li;
+					break;
+				}
+			}
+			if (slot < 0) {
+				throw CheckError(labelWord, "E0103", f"'{fn.name}' has no parameter '{labelWord.text}'");
+			}
+			if (ordered[slot] != null) {
+				throw CheckError(labelWord, "E0103", f"argument for '{labelWord.text}' is already given");
+			}
+			var eraw = each.raw;
+			if (eraw != null) {
+				var (east, eexp) = eraw;
+				if (east.children.length > 1) {
+					expr.raw = (east.children[1], eexp);
+				}
+			}
+			ordered[slot] = expr;
+		} else if (seenNamed) {
+			throw CheckError(each.word, "E0103", "positional argument can't follow a named argument");
+		} else if (pos >= expected.length) {
+			throw CheckError(core.word, "E0103", f"'{fn.name}' takes at most {takes}, not {value.length}");
+		} else {
+			ordered[pos] = each;
+			pos += 1;
+		}
+	}
+	for (i64 slot = 0; slot < expected.length; slot += 1) {
+		Core? arg = ordered[slot];
+		if (arg != null) {
+			if (fn.lazy.contains(slot)) {
+				arg = lazyArg(checker, core, expected[slot], arg);
+				ordered[slot] = arg;
+			}
+			expectExpr(checker, core, expected[slot], arg, deferred);
+		}
+	}
+	for (i64 slot = 0; slot < expected.length; slot += 1) {
+		if (ordered[slot] != null) {
+			continue;
+		}
+		if (!defaults.has(slot)) {
+			string least = pluralWord(expected.length - defaults.length, "argument");
+			string slotLbl = slot < labels.length ? labels[slot] : "";
+			string msg = (!hasNamed && !defaults.isEmpty) ? f"'{fn.name}' takes at least {least}, not {value.length}" : f"'{fn.name}' needs an argument for '{slotLbl}'";
+			throw CheckError(core.word, "E0103", msg);
+		}
+		Vector<string>? placed = fn.placed[slot];
+		if (placed != null && !placed.isEmpty) {
+			i64 patNum = i64(parseNumberLiteral(placed[0]).mag);
+			Vector<AstNode> leaves = [];
+			for (i64 pi = 1; pi < placed.length; pi += 1) {
+				leaves.push(AstNode.makeLeaf(core.word.token, placed[pi]));
+			}
+			AstNode pNode = AstNode.makeNode(patNum, core.word.token, core.word.token, leaves);
+			Core made = checkNode(checker, pNode, core.word.expansion);
+			ordered[slot] = made;
+			expectExpr(checker, core, expected[slot], made, deferred);
+			continue;
+		}
+		Feature? defArg = checker.language.defaultArgument;
+		if (defArg != null) {
+			Core arg = checker.newCore(defArg, [CoreVal.FnVal(fn), CoreVal.WordVal(Word(f"{slot}", core.word.token, core.word.expansion))], core.word);
+			for (i64 gi = 0; gi < fn.generics.length; gi += 1) {
+				arg.generics[fn.generics.keyAt(gi)] = fn.generics.valueAt(gi);
+			}
+			var (known, res) = core.resolve(checker.language, expected[slot]);
+			if (known && res != null) {
+				arg.typeName = res;
+				arg.types[arg.feature.result] = res;
+			} else {
+				arg.pending = res;
+				deferred.push((expected[slot], CoreVal.Node(arg)));
+			}
+			ordered[slot] = arg;
+		}
+	}
+	if (core.feature.body == null) {
+		Vector<CoreVal> finalList = [];
+		for o in ordered {
+			if (o != null) {
+				finalList.push(CoreVal.Node(o));
+			}
+		}
+		Vector<CoreVal>? vals = core.values;
+		if (vals != null && index < vals.length) {
+			vals[index] = CoreVal.List(finalList);
+		}
+	}
+}
+
+public Core lazyArg(Checker checker, Core core, string wanted, Core value) {
+	Core trial = checker.newCore(core.feature, core.values, core.word);
+	trial.generics = core.generics;
+	for (i64 i = 0; i < core.types.length; i += 1) {
+		trial.types[core.types.keyAt(i)] = core.types.valueAt(i);
+	}
+	trial.packs = core.packs;
+	trial.loose = null;
+	Vector<(string, CoreVal)> deferred = [];
+	try {
+		if (value.closure == null) {
+			expectExpr(checker, trial, wanted, value, deferred);
+			compatibleDeferred(checker, trial, deferred);
+		}
+		return value;
+	} catch (CheckError err) {
+		var raw = value.raw;
+		if (raw == null) {
+			throw err;
+		}
+		Feature? exprLam = null;
+		for f in checker.language.features {
+			if (f.callable == "expression") {
+				exprLam = f;
+				break;
+			}
+		}
+		Grammar? g = checker.language.grammar;
+		if (exprLam == null || g == null) {
+			throw err;
+		}
+		var (_, resType) = trial.resolve(checker.language, wanted);
+		var (_, base) = splitQualifiers(resType || "");
+		var (_, givenArgs) = splitType(base);
+		var (elHead, _) = splitType(exprLam.result);
+		while (!givenArgs.isEmpty) {
+			var (g0h, g0args) = splitType(givenArgs[0]);
+			if (g0h == elHead) {
+				givenArgs = g0args;
+			} else {
+				break;
+			}
+		}
+		string pKind = "";
+		for p in exprLam.parameters {
+			if (!p.has("body")) {
+				pKind = p.kind;
+				break;
+			}
+		}
+		i64 plainPat = 0;
+		for (i64 pat = 0; pat < g.patterns.length; pat += 1) {
+			Feature pf = g.patterns[pat][0];
+			if (pf.kind == pKind && pf.order.length == 1) {
+				plainPat = pat;
+				break;
+			}
+		}
+		checker.expansions += 1;
+		Expansion inside = Expansion(checker.expansions, exprLam, [], value.word, {});
+		Vector<AstNode> hidden = [];
+		for (i64 hi = 0; hi < givenArgs.length - 1; hi += 1) {
+			hidden.push(AstNode.makeNode(plainPat, 0, 0, [AstNode.makeLeaf(0, f"{pKind}{hi}")]));
+		}
+		var (rawAst, rawExp) = raw;
+		Vector<CoreVal> lamVals = [];
+		for p in exprLam.parameters {
+			if (p.has("body")) {
+				lamVals.push(CoreVal.Raw(rawAst, rawExp));
+			} else {
+				lamVals.push(CoreVal.Raw(AstNode.makeMany(hidden), inside));
+			}
+		}
+		var (fitRes, fitErr) = fittedCore(checker, checker.newCore(exprLam, lamVals, value.word), null);
+		if (fitErr != null || fitRes == null) {
+			throw fitErr || err;
+		}
+		return fitRes;
+	}
+}

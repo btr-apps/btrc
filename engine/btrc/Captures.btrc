@@ -1,0 +1,229 @@
+//! Closure capture and only-called parameter analysis (`captures.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerFit;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public void analyzeCaptures(Checker checker, Core declaration) {
+	Set<Local> assigned = Set<Local>();
+	for loc in mutatedLocals(checker.types, everyNodes(declaration)) {
+		assigned.add(loc);
+	}
+	Map<Local, Local> weakMade = {};
+	walkCaptures(checker, CoreVal.Node(declaration), Set<Local>(), [], null, assigned, weakMade);
+}
+
+void walkCaptures(Checker checker, CoreVal val, Set<Local> declared, Vector<Local> read, Vector<(Core, Local)>? taken, Set<Local> assigned, Map<Local, Local> weakMade) {
+	Vector<CoreVal>? lst = asList(val);
+	if (lst != null) {
+		for each in lst {
+			walkCaptures(checker, each, declared, read, taken, assigned, weakMade);
+		}
+		return;
+	}
+	Core? node = asCore(val);
+	if (node == null) {
+		return;
+	}
+	Vector<CoreVal>? vals = node.values;
+	if (vals == null) {
+		return;
+	}
+	Feature feat = node.feature;
+	ClosureInfo? cl = node.closure;
+	if (feat.callable == "statements" && cl != null) {
+		Vector<Local> found = analyzeOneClosure(checker, node, cl, assigned, weakMade);
+		for f in found {
+			read.push(f);
+		}
+		return;
+	}
+	if (taken != null && feat.weak && feat.kind == VALUE_KIND && !vals.isEmpty) {
+		Local? src = asLocal(vals[0]);
+		if (src != null) {
+			Local target = src;
+			if (!src.weak) {
+				taken.push((checker.newCore(feat, vals, node.word), src));
+				Local? existing = weakMade[src];
+				if (existing == null) {
+					Local made = checker.makeLocal(src.text, node.typeName || "", false, true, null, null, -1, src);
+					weakMade[src] = made;
+					target = made;
+				} else {
+					target = existing;
+				}
+			}
+			Feature? rf = checker.language.reads;
+			if (rf != null) {
+				node.become(addedCore(checker, rf, [CoreVal.LocalVal(target)], node.word));
+			}
+			read.push(target);
+			return;
+		}
+	}
+	for (i64 i = 0; i < feat.parameters.length && i < vals.length; i += 1) {
+		Parameter p = feat.parameters[i];
+		Local? loc = asLocal(vals[i]);
+		if (loc == null) {
+			walkCaptures(checker, vals[i], declared, read, taken, assigned, weakMade);
+		} else if (p.has("declares") || feat.generated == "temporary") {
+			declared.add(loc);
+		} else if (loc.module == null) {
+			read.push(loc);
+		}
+	}
+}
+
+Vector<Local> analyzeOneClosure(Checker checker, Core node, ClosureInfo cl, Set<Local> assigned, Map<Local, Local> weakMade) {
+	Set<Local> own = Set<Local>();
+	for pl in cl.paramLocals {
+		own.add(pl);
+	}
+	Vector<Local> inner = [];
+	Vector<(Core, Local)> named = [];
+	CoreVal? bodyVal = markedVal(node, "body");
+	if (bodyVal != null) {
+		walkCaptures(checker, bodyVal, own, inner, named, assigned, weakMade);
+	}
+	Set<Local> kept = Set<Local>();
+	for (i64 i = 0; i < own.length; i += 1) {
+		kept.add(own.get(i));
+	}
+	for loc in inner {
+		kept.add(loc);
+	}
+	for pair in named {
+		var (each, src) = pair;
+		if (kept.has(src) || assigned.has(src)) {
+			string msg = kept.has(src) ? f"'{each.feature.label}' does nothing here, since this lambda has '{src.text}' without it too" : f"'{src.text}' is assigned again somewhere: copy the object that you mean into a variable first";
+			throw CheckError(each.word, "E0140", msg);
+		}
+	}
+	Vector<Local> found = [];
+	Set<Local> seen = Set<Local>();
+	for each in inner {
+		Local? esrc = each.source;
+		if (!own.has(each) && (esrc == null || !kept.has(esrc)) && !seen.has(each)) {
+			seen.add(each);
+			found.push(each);
+		}
+	}
+	cl.captures = found;
+	Vector<CoreVal> nvals = node.values || [];
+	for loc in reassignedLocalsVal(CoreVal.List(nvals)) {
+		if (seen.has(loc)) {
+			checker.mutatedTokens.add(loc.token);
+		}
+	}
+	for each in found {
+		if (assigned.has(each)) {
+			each.boxed = true;
+		}
+		if (each.byRef) {
+			throw CheckError(node.word, "E0108", f"can't capture mutable '{each.text}' in a closure; copy it into a variable first");
+		}
+	}
+	return found;
+}
+
+public Set<Local> onlyCalledParams(Checker checker, Core declaration) {
+	Vector<Core> nodes = everyNodes(declaration);
+	Set<Local> taken = Set<Local>();
+	Map<Local, Vector<(Core, Parameter, i64)>> aroundLoc = {};
+	Map<i64, Vector<(Core, Parameter, i64)>> aroundCore = {};
+	for node in nodes {
+		ClosureInfo? cl = node.closure;
+		if (cl != null) {
+			for cap in cl.captures {
+				taken.add(cap);
+			}
+		}
+		Vector<CoreVal>? vals = node.values;
+		if (vals == null) {
+			continue;
+		}
+		for (i64 pi = 0; pi < node.feature.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = node.feature.parameters[pi];
+			if (p.has("declares")) {
+				continue;
+			}
+			Vector<CoreVal> items = asList(vals[pi]) || [vals[pi]];
+			for (i64 at = 0; at < items.length; at += 1) {
+				Local? loc = asLocal(items[at]);
+				if (loc != null) {
+					Vector<(Core, Parameter, i64)>? lst = aroundLoc[loc];
+					if (lst == null) {
+						aroundLoc[loc] = [(node, p, at)];
+					} else {
+						lst.push((node, p, at));
+					}
+				} else {
+					Core? c = asCore(items[at]);
+					if (c != null) {
+						Vector<(Core, Parameter, i64)>? lst = aroundCore[c.id];
+						if (lst == null) {
+							aroundCore[c.id] = [(node, p, at)];
+						} else {
+							lst.push((node, p, at));
+						}
+					}
+				}
+			}
+		}
+	}
+	Set<Local> result = Set<Local>();
+	for node in nodes {
+		for loc in declaredLocals(node) {
+			if (!taken.has(loc) && isOnlyCalledLocal(checker, loc, aroundLoc, aroundCore)) {
+				result.add(loc);
+			}
+		}
+	}
+	return result;
+}
+
+bool isOnlyCalledLocal(Checker checker, Local loc, Map<Local, Vector<(Core, Parameter, i64)>> aroundLoc, Map<i64, Vector<(Core, Parameter, i64)>> aroundCore) {
+	Vector<(Core, Parameter, i64)> uses = aroundLoc[loc] || [];
+	for pair in uses {
+		var (node, param, _) = pair;
+		if (node.feature.callable == "apply" && param.takes == "value" && param.kind != (node.feature.variadic || "")) {
+			continue;
+		}
+		Local? vloc = variableOf(node, true);
+		if (checker.language.converts(node.feature) || (vloc != null && vloc == loc)) {
+			if (!isOnlyCalledCore(checker, node, aroundCore)) {
+				return false;
+			}
+		} else {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool isOnlyCalledCore(Checker checker, Core core, Map<i64, Vector<(Core, Parameter, i64)>> aroundCore) {
+	Vector<(Core, Parameter, i64)> uses = aroundCore[core.id] || [];
+	for pair in uses {
+		var (node, param, _) = pair;
+		if (node.feature.callable == "apply" && param.takes == "value" && param.kind != (node.feature.variadic || "")) {
+			continue;
+		}
+		if (checker.language.converts(node.feature)) {
+			if (!isOnlyCalledCore(checker, node, aroundCore)) {
+				return false;
+			}
+		} else {
+			return false;
+		}
+	}
+	return true;
+}

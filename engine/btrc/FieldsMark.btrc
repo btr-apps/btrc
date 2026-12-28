@@ -1,0 +1,676 @@
+//! `fields.harmless` & `fields.mark` fixed/alone/settled inference and type shape construction (`fields.py`, `descriptions.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.ModuleParser;
+import Btrcc.Reader;
+import Btrcc.Signatures;
+
+// --- fields.py (`harmless` + `mark`) ---
+
+public Set<string> computeHarmless(Language lang, ParsedFile pf, bool isNativePkg) {
+	Set<string> out = Set<string>();
+	if (!pf.diagnostics.isEmpty) {
+		return out;
+	}
+	for each in pf.declarations {
+		DeclInterface d = each.declares;
+		if (d.underlying != null) {
+			string tname = d.name || "";
+			for (i64 vi = 0; vi < d.variants.length; vi += 1) {
+				out.add(f"{tname}.{d.variants.keyAt(vi)}");
+			}
+		}
+	}
+	Feature? cell = lang.cell;
+	if (cell == null || !isNativePkg) {
+		return out;
+	}
+	Set<string> plain = Set<string>();
+	Set<string> badCats = Set<string>();
+	for (i64 i = 0; i < lang.types.length; i += 1) {
+		TypeInfo ti = lang.types.valueAt(i);
+		bool isNum = !ti.referenceCounted && !ti.heap && !ti.isNative && !ti.isAbstract;
+		if (isNum) {
+			plain.add(ti.name);
+			for (i64 ci = 0; ci < ti.categories.length; ci += 1) {
+				plain.add(ti.categories.get(ci));
+			}
+		} else {
+			for (i64 ci = 0; ci < ti.categories.length; ci += 1) {
+				badCats.add(ti.categories.get(ci));
+			}
+		}
+	}
+	for (i64 i = 0; i < badCats.length; i += 1) {
+		plain.remove(badCats.get(i));
+	}
+	Map<string, bool> found = {};
+	for each in pf.declarations {
+		DeclInterface made = each.declares;
+		if (each.owner != null && made.kind == "Function" && !made.isConstructor) {
+			Map<string, string?> limits = {};
+			for gp in made.generics {
+				var (gn, gc) = gp;
+				limits[gn] = gc;
+			}
+			bool ok = !made.isObject && made.effects.isEmpty;
+			if (ok) {
+				for ce in cell.effects {
+					if (!made.forbids.contains(ce)) {
+						ok = false;
+						break;
+					}
+				}
+			}
+			if (ok) {
+				Vector<string> allT = made.parameters.clone();
+				if (made.result != null) {
+					allT.push(made.result || "");
+				}
+				for tp in allT {
+					string mapped = limits.has(tp) ? (limits[tp] || "") : tp;
+					if (!plain.has(mapped)) {
+						ok = false;
+						break;
+					}
+				}
+			}
+			bool prev = found.has(each.label) ? (found[each.label] == true) : true;
+			found[each.label] = prev && ok;
+		}
+	}
+	for (i64 i = 0; i < found.length; i += 1) {
+		if (found.valueAt(i)) {
+			out.add(found.keyAt(i));
+		}
+	}
+	return out;
+}
+
+public void markFixedAndAlone(Language lang, Vector<ParsedDecl> declared, ModuleSigs sigs, Set<string> others, Set<string> safe, Set<string> mine) {
+	Set<string> assigned = Set<string>();
+	Set<string> here = Set<string>();
+	Set<string> asked = Set<string>();
+	Map<string, Vector<(ParsedDecl, Set<string>)>> members = {};
+	for each in declared {
+		Set<string>? asg = each.mentions["Assigned"];
+		if (asg != null) {
+			for (i64 i = 0; i < asg.length; i += 1) {
+				assigned.add(asg.get(i));
+			}
+		}
+		if (each.declares.name != null) {
+			here.add(each.declares.name || "");
+		}
+		Set<string>? ask = each.mentions["Asked"];
+		if (ask != null) {
+			for (i64 i = 0; i < ask.length; i += 1) {
+				asked.add(ask.get(i));
+			}
+		}
+		var (owHead, _) = splitType(each.owner || "");
+		Set<string> selfSet = each.mentions["Self"] || Set<string>();
+		Vector<(ParsedDecl, Set<string>)>? bucket = members[owHead];
+		if (bucket == null) {
+			members[owHead] = [(each, selfSet)];
+		} else {
+			bucket.push((each, selfSet));
+		}
+	}
+	Set<string> known = Set<string>();
+	for (i64 i = 0; i < lang.types.length; i += 1) {
+		string tn = lang.types.keyAt(i);
+		if (!others.has(tn) && !here.has(tn)) {
+			known.add(tn);
+		}
+	}
+	// Mark top-level functions (word = "") plus every type in sigs.types
+	Vector<string> words = sigs.types.keys();
+	words.push("");
+	for word in words {
+		RawTypeSig? rt = word.isEmpty ? null : sigs.types[word];
+		Map<string, Vector<FnSig>> fnsMap = rt != null ? rt.functions : sigs.functions;
+		Vector<FieldDecl> fields = rt != null ? rt.fields : [];
+		i32 rc = rt != null ? rt.referenceCounted : -1;
+		Set<string> names = Set<string>();
+		for f in fields {
+			names.add(f.name);
+		}
+		Vector<(ParsedDecl, Set<string>)> own = members[word] || [];
+		Map<string, bool> stored = {};
+		for (i64 fi = 0; fi < fnsMap.length; fi += 1) {
+			string fname = fnsMap.keyAt(fi);
+			Vector<FnSig> foundFns = fnsMap.valueAt(fi);
+			bool allBacking = !foundFns.isEmpty;
+			bool allSetPriv = true;
+			for each in foundFns {
+				if (each.backing == null || each.isVirtual) {
+					allBacking = false;
+					break;
+				}
+				if (each.accessor == "set" && each.access != "private") {
+					allSetPriv = false;
+				}
+			}
+			if (allBacking) {
+				stored[fname] = allSetPriv;
+			}
+		}
+		for pair in own {
+			var (each, used) = pair;
+			Map<string, Set<string>> m = each.mentions;
+			Set<string> stat = m["Static"] || Set<string>();
+			Set<string> owners = Set<string>();
+			for (i64 si = 0; si < stat.length; si += 1) {
+				string sn = stat.get(si);
+				i64 dot = sn.indexOf(".");
+				owners.add(dot >= 0 ? sn.slice(0, dot) : sn);
+			}
+			bool plain = !m.has("Prelude");
+			if (!plain && !m.has("Library")) {
+				plain = true;
+				for f in fields {
+					if (used.has(f.name) && !lang.types.has(f.typeText)) {
+						plain = false;
+						break;
+					}
+				}
+			}
+			bool inside = each.declares.kind == "Function" && !m.has("Other");
+			if (inside) {
+				for (i64 oi = 0; oi < owners.length; oi += 1) {
+					if (here.has(owners.get(oi))) {
+						inside = false;
+						break;
+					}
+				}
+			}
+			if (inside) {
+				for (i64 si = 0; si < stat.length; si += 1) {
+					if (!safe.has(stat.get(si))) {
+						inside = false;
+						break;
+					}
+				}
+			}
+			if (inside) {
+				for (i64 ui = 0; ui < used.length; ui += 1) {
+					if (!names.has(used.get(ui))) {
+						inside = false;
+						break;
+					}
+				}
+			}
+			if (inside) {
+				Set<string> mf = m["Function"] || Set<string>();
+				for (i64 i = 0; i < mf.length; i += 1) {
+					string x = mf.get(i);
+					if (!owners.has(x) && !known.has(x)) {
+						inside = false;
+						break;
+					}
+				}
+			}
+			if (inside) {
+				Set<string> mt = m["TypeName"] || Set<string>();
+				for (i64 i = 0; i < mt.length; i += 1) {
+					string x = mt.get(i);
+					if (!owners.has(x) && !known.has(x)) {
+						inside = false;
+						break;
+					}
+				}
+			}
+			if (inside && each.declares.name != null) {
+				for fn in fnsMap[each.declares.name || ""] || [] {
+					if (fn.n == each.n && (plain || !fn.forbids.isEmpty) && !(rc == 1 && fn.isObject)) {
+						fn.aloneKnown = true;
+						fn.alonePlain = plain;
+					}
+				}
+			}
+		}
+		if (rt == null || rc == -1 || rt.extendsType != null) {
+			continue;
+		}
+		bool badCtor = false;
+		for pair in own {
+			var (each, used) = pair;
+			if (each.declares.isConstructor) {
+				for (i64 ui = 0; ui < used.length; ui += 1) {
+					string u = used.get(ui);
+					if (u != "." && !names.has(u) && !stored.has(u)) {
+						badCtor = true;
+						break;
+					}
+				}
+			}
+			if (badCtor) {
+				break;
+			}
+		}
+		if (badCtor) {
+			continue;
+		}
+		Map<string, string> called = {};
+		for f in fields {
+			i64 dot = f.name.indexOf(".");
+			if (dot >= 0) {
+				string rest = f.name.sliceFrom(dot + 1);
+				i64 dot2 = rest.indexOf(".");
+				called[f.name] = dot2 >= 0 ? rest.slice(0, dot2) : rest;
+			} else {
+				called[f.name] = f.name;
+			}
+		}
+		Map<string, bool> fixed = {};
+		for f in fields {
+			if (f.weak) {
+				continue;
+			}
+			string cn = called[f.name] || f.name;
+			bool isConst = rt.consts.has(f.name);
+			bool okStored = stored.has(cn) ? (stored[cn] == true) : (cn == f.name);
+			if (isConst || (f.access == "private" && !assigned.has(cn) && okStored)) {
+				fixed[f.name] = isConst || !assigned.has(f"{cn}[]");
+			}
+		}
+		rt.fixed = fixed;
+		Vector<string> askedList = [];
+		for (i64 fi = 0; fi < fixed.length; fi += 1) {
+			string fnm = fixed.keyAt(fi);
+			if (asked.has(called[fnm] || fnm)) {
+				askedList.push(fnm);
+			}
+		}
+		askedList.sort();
+		rt.asked = askedList;
+		Set<string> whole = Set<string>();
+		Set<string> steady = Set<string>();
+		for (i64 fi = 0; fi < fixed.length; fi += 1) {
+			if (fixed.valueAt(fi)) {
+				string fnm = fixed.keyAt(fi);
+				whole.add(fnm);
+				steady.add(fnm);
+				steady.add(called[fnm] || fnm);
+			}
+		}
+		if (rc == 0 && whole.length == names.length) {
+			bool anyMut = false;
+			for (i64 fi = 0; fi < fnsMap.length; fi += 1) {
+				for fn in fnsMap.valueAt(fi) {
+					if (fn.isMutating) {
+						anyMut = true;
+						break;
+					}
+				}
+				if (anyMut) {
+					break;
+				}
+			}
+			if (!anyMut) {
+				rt.immutable = true;
+			}
+		}
+		for pair in own {
+			var (each, used) = pair;
+			Set<string> mem = each.mentions["Member"] || Set<string>();
+			bool aloneGet = used.length == mem.length;
+			if (aloneGet) {
+				for (i64 ui = 0; ui < used.length; ui += 1) {
+					string u = used.get(ui);
+					if (!mem.has(u) || !steady.has(u)) {
+						aloneGet = false;
+						break;
+					}
+				}
+			}
+			bool copied = (rc == 1 || rt.immutable) && whole.length == names.length;
+			if (copied) {
+				for (i64 ui = 0; ui < used.length; ui += 1) {
+					string u = used.get(ui);
+					if (u != "." && !steady.has(u)) {
+						copied = false;
+						break;
+					}
+				}
+			}
+			if (each.declares.name != null) {
+				for fn in fnsMap[each.declares.name || ""] || [] {
+					if (fn.n == each.n && !fn.isVirtual) {
+						if (aloneGet && fn.accessor == "get") {
+							fn.gives = true;
+						}
+						if (copied && fn.isInline) {
+							fn.fixed = true;
+						}
+					}
+				}
+			}
+		}
+	}
+	Set<string> cases = cloneSet(safe);
+	for (i64 ti = 0; ti < sigs.types.length; ti += 1) {
+		RawTypeSig rts = sigs.types.valueAt(ti);
+		Map<string, i64>? vars = rts.variants;
+		if (rts.underlying != null && vars != null) {
+			for (i64 vi = 0; vi < vars.length; vi += 1) {
+				cases.add(f"{rts.word}.{vars.keyAt(vi)}");
+			}
+		}
+	}
+	for each in declared {
+		DeclInterface made = each.declares;
+		var (owHead, _) = splitType(each.owner || "");
+		RawTypeSig? ort = (!owHead.isEmpty && !made.isConstructor) ? sigs.types[owHead] : null;
+		Map<string, Vector<FnSig>> inside = (owHead.isEmpty || made.isConstructor) ? sigs.functions : (ort != null ? ort.functions : {});
+		if (made.name != null) {
+			for fn in inside[made.name || ""] || [] {
+				if (fn.n == each.n && !made.defaultConstants.isEmpty) {
+					Vector<i64> setl = [];
+					for (i64 di = 0; di < made.defaults.length && di < made.defaultConstants.length; di += 1) {
+						string? said = made.defaultConstants[di];
+						if (said != null && (said.isEmpty || cases.has(said))) {
+							setl.push(made.defaults[di]);
+						}
+					}
+					fn.settled = setl;
+				}
+				if (mine.has(each.label)) {
+					fn.harmless = true;
+				}
+			}
+		}
+	}
+}
+
+// --- descriptions.py (`buildShape` + `buildOwn`) ---
+
+public TypeShape buildTypeShape(Language lang, RawTypeSig raw, Vector<FnSig> ctors, string module, string pkgName, string word, Map<string, VisibleTypeEntry> visible, bool named, bool own, bool isNativePkg) {
+	Map<string, string> generic = {};
+	for gp in raw.generics {
+		var (gn, _) = gp;
+		generic[gn] = f"${gn}";
+	}
+	TypeShape sh = TypeShape(module, pkgName, word, raw.access, raw.categories, raw.referenceCounted, raw.feature, raw.isAbstract);
+	sh.underlying = raw.underlying;
+	sh.variants = raw.variants;
+	sh.spare = raw.spare;
+	sh.traced = raw.traced.clone();
+	sh.immutable = raw.immutable;
+	sh.closing = raw.closing.clone();
+	sh.align = raw.align;
+	sh.layoutName = raw.layoutName;
+	sh.isNative = isNativePkg;
+	Map<string, i64>? skip = raw.variants;
+	for f in raw.fields {
+		if (raw.referenceCounted != 1 && (skip == null || !skip.has(f.name))) {
+			sh.layoutFields.push((f.name, fullTypeName(visible, f.typeText, generic)));
+		}
+	}
+	for sf in raw.staticFields {
+		if (own || sf.access != "private") {
+			sh.staticFields[sf.name] = ShapeStaticField(fullTypeName(visible, sf.typeText, generic), sf.access, sf.isConst);
+		}
+	}
+	Set<string> seenBacking = Set<string>();
+	for (i64 fi = 0; fi < raw.functions.length; fi += 1) {
+		for fn in raw.functions.valueAt(fi) {
+			if (fn.access != "private" && fn.backing != null) {
+				seenBacking.add(fn.backing || "");
+			}
+		}
+	}
+	// `private_rc` when `!own`
+	if (!own) {
+		for f in raw.fields {
+			if (f.access == "private" && !f.weak && (skip == null || !skip.has(f.name))) {
+				string qt = fullTypeName(visible, f.typeText, generic);
+				// Conservative match for `releases.private_rc`: include non-primitive private fields
+				TypeInfo? lti = lang.types[qt];
+				if (lti == null || lti.referenceCounted) {
+					sh.privateRc.push(qt);
+				}
+			}
+		}
+	}
+	// consts & fixed
+	if (own) {
+		for (i64 ci = 0; ci < raw.consts.length; ci += 1) {
+			sh.consts[raw.consts.keyAt(ci)] = raw.consts.valueAt(ci);
+		}
+		for (i64 fi = 0; fi < raw.fixed.length; fi += 1) {
+			sh.fixed[raw.fixed.keyAt(fi)] = raw.fixed.valueAt(fi);
+		}
+	} else {
+		for f in raw.fields {
+			if (f.access != "private" && raw.consts.has(f.name)) {
+				sh.consts[f.name] = raw.consts[f.name];
+				if (raw.fixed.has(f.name)) {
+					sh.fixed[f.name] = raw.fixed[f.name] == true;
+				}
+			}
+		}
+	}
+	for (i64 ci = 0; ci < sh.consts.length; ci += 1) {
+		var lim = sh.consts.valueAt(ci);
+		if (lim != null) {
+			sh.limits.push(lim);
+		}
+	}
+	for a in raw.asked {
+		if (sh.fixed.has(a)) {
+			sh.asked.push(a);
+		}
+	}
+	if (raw.extendsType != null) {
+		sh.extendsType = fullTypeName(visible, raw.extendsType, generic);
+	}
+	for imp in raw.implementsTypes {
+		sh.implementsTypes.push(fullTypeName(visible, imp, generic));
+	}
+	for c in ctors {
+		sh.constructors.push(qualifyFnSig(module, visible, c, named, pkgName));
+	}
+	for gp in raw.generics {
+		var (gn, gc) = gp;
+		sh.generics[f"${gn}"] = gc;
+	}
+	for f in raw.fields {
+		if (own || f.access != "private" || seenBacking.has(f.name)) {
+			sh.fields[f.name] = ShapeField(fullTypeName(visible, f.typeText, generic), f.access, f.uninitialized, f.weak);
+		}
+	}
+	for (i64 fi = 0; fi < raw.functions.length; fi += 1) {
+		string fname = raw.functions.keyAt(fi);
+		Vector<FnSig> vis = [];
+		for fn in raw.functions.valueAt(fi) {
+			if (own || fn.access != "private") {
+				vis.push(qualifyFnSig(module, visible, fn, named, pkgName));
+			}
+		}
+		if (!vis.isEmpty) {
+			sh.functions[fname] = vis;
+		}
+	}
+	return sh;
+}
+
+public FnSig buildOwnFnSig(string module, string pkgName, string label, i64 n, Vector<string> concreteTypes, DeclInterface iface) {
+	FnSig own = FnSig();
+	own.module = module;
+	own.packageName = pkgName;
+	own.name = label;
+	own.n = n;
+	own.parameters = iface.parameters.clone();
+	for gp in iface.generics {
+		var (gn, gc) = gp;
+		own.generics[gn] = gc;
+	}
+	own.concreteTypes = concreteTypes.clone();
+	own.labels = iface.labels.clone();
+	own.defaults = iface.defaults.clone();
+	own.lazy = iface.lazy.clone();
+	own.closesParams = iface.closesParams.clone();
+	own.exclusiveParams = iface.exclusiveParams.clone();
+	own.constraints = iface.constraints.clone();
+	own.paramRanges = iface.paramRanges.clone();
+	own.proven = iface.proven.clone();
+	own.effects = iface.effects.clone();
+	own.forbids = iface.forbids.clone();
+	own.promises = iface.promises.clone();
+	own.isInline = iface.isInline;
+	own.isConstructor = iface.isConstructor;
+	own.closes = iface.closes;
+	own.isMutating = iface.isMutating;
+	own.memberwise = iface.memberwise;
+	own.derived = iface.derived;
+	own.hasTest = iface.testLimits != null;
+	own.access = iface.access;
+	own.accessor = iface.accessor;
+	own.result = iface.result;
+	own.exclusive = iface.exclusive;
+	own.resultRange = iface.resultRange;
+	own.exported = iface.exported;
+	for (i64 ci = 0; ci < iface.consts.length; ci += 1) {
+		var lim = iface.consts.valueAt(ci);
+		if (lim != null) {
+			own.consts[iface.consts.keyAt(ci)] = lim;
+		}
+	}
+	return own;
+}
+
+public string settleTypeString(string text, Map<string, (string, Vector<string>?)> known) {
+	if (known.isEmpty || text.indexOf("@") < 0) {
+		return text;
+	}
+	StringBuilder out = StringBuilder(text.length);
+	i64 i = 0;
+	i64 n = text.length;
+	while (i < n) {
+		if (text.byteAt(i) == '@') {
+			i64 bang = text.indexOf("!", i);
+			i64 lp = text.indexOf("(", i);
+			if (bang >= 0 && (lp < 0 || bang < lp)) {
+				string group = text.slice(i + 1, bang);
+				Vector<string> tags = group.split("@");
+				Set<string> merged = Set<string>();
+				bool bad = false;
+				for tag in tags {
+					var entry = known[tag];
+					if (entry != null) {
+						var (_, rule) = entry;
+						if (rule == null) {
+							bad = true;
+							break;
+						}
+						for r in rule {
+							merged.add(r);
+						}
+					} else {
+						merged.add(tag);
+					}
+				}
+				if (bad) {
+					out.append("@!");
+				} else {
+					out.append(qualifyType(merged.toVector(), ""));
+				}
+				i = bang + 1;
+				continue;
+			}
+		}
+		out.appendByte(text.byteAt(i));
+		i += 1;
+	}
+	return out.toString();
+}
+
+public void settleDeclInterface(DeclInterface iface, Map<string, (string, Vector<string>?)> known) {
+	if (known.isEmpty) {
+		return;
+	}
+	for (i64 i = 0; i < iface.parameters.length; i += 1) {
+		iface.parameters[i] = settleTypeString(iface.parameters[i], known);
+	}
+	if (iface.result != null) {
+		iface.result = settleTypeString(iface.result || "", known);
+	}
+	Vector<string> newEffects = iface.effects.clone();
+	Vector<string> newForbids = [];
+	for fb in iface.forbids {
+		var entry = known[fb];
+		if (entry != null) {
+			var (effName, rule) = entry;
+			if (rule == null) {
+				if (!newEffects.contains(effName)) {
+					newEffects.push(effName);
+				}
+			} else {
+				for r in rule {
+					if (!newForbids.contains(r)) {
+						newForbids.push(r);
+					}
+				}
+			}
+		} else if (!newForbids.contains(fb)) {
+			newForbids.push(fb);
+		}
+	}
+	iface.effects = newEffects;
+	iface.forbids = newForbids;
+}
+
+public FnSig declToFnSig(ParsedDecl pd, DeclInterface iface, RawTypeSig? ownerType) {
+	FnSig s = FnSig();
+	s.name = pd.label;
+	s.n = pd.n;
+	s.access = pd.access;
+	s.parameters = iface.parameters.clone();
+	s.result = iface.result;
+	s.isObject = iface.isObject;
+	for gp in iface.generics {
+		var (gn, gc) = gp;
+		s.generics[gn] = gc;
+	}
+	s.labels = iface.labels.clone();
+	s.defaults = iface.defaults.clone();
+	s.isVirtual = iface.isVirtual;
+	s.isInline = iface.isInline;
+	s.overrides = iface.overrides;
+	s.accessor = iface.accessor;
+	s.effects = iface.effects.clone();
+	s.forbids = iface.forbids.clone();
+	s.promises = iface.promises.clone();
+	s.isConstructor = iface.isConstructor;
+	s.closes = iface.closes;
+	s.closesParams = iface.closesParams.clone();
+	s.exclusive = iface.exclusive;
+	s.exclusiveParams = iface.exclusiveParams.clone();
+	s.lazy = iface.lazy.clone();
+	for (i64 pi = 0; pi < iface.placed.length; pi += 1) {
+		s.placed[iface.placed.keyAt(pi)] = iface.placed.valueAt(pi).clone();
+	}
+	s.constraints = iface.constraints.clone();
+	s.paramRanges = iface.paramRanges.clone();
+	s.resultRange = iface.resultRange;
+	s.proven = iface.proven.clone();
+	s.isMutating = iface.isMutating;
+	s.memberwise = iface.memberwise;
+	s.derived = iface.derived;
+	s.stored = iface.stored;
+	s.backing = iface.backing;
+	s.hasTest = iface.testLimits != null;
+	s.hasNativeNames = iface.hasNativeNames;
+	s.nativeNames = iface.nativeNames.clone();
+	if (iface.isConstructor) {
+		s.isAbstract = ownerType != null && ownerType.isAbstract;
+	} else {
+		s.isAbstract = !iface.hasBody && !iface.hasNativeNames;
+	}
+	return s;
+}

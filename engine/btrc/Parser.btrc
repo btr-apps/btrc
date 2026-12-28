@@ -1,0 +1,422 @@
+//! Recursive-descent + Pratt source parser, mirroring `engine/python/btrc/parser.py`.
+
+import Btrcc.BtrdModel;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+
+public struct ShorthandParam {
+	public const i64 index;
+	public const ParamShape shape;
+}
+
+public class SourceParser {
+	public const Tokens tokens;
+	public const Grammar grammar;
+	public const Map<string, ShorthandParam> parameters;
+	public i64 position = 0;
+	public i64 taken = 0;
+	public i64 base = 0;
+	public ParseError? furthest = null;
+	private const Vector<Set<string>> stops = [];
+
+	public SourceParser(Tokens tokens, Grammar grammar, Map<string, ShorthandParam> parameters = {}) {
+		self.tokens = tokens;
+		self.grammar = grammar;
+		self.parameters = parameters;
+	}
+
+	private string word() {
+		i32 k = self.tokens.kinds[self.position];
+		if (k != TOK_NAME && k != TOK_SYMBOL) {
+			return "";
+		}
+		string t = self.tokens.words[self.position];
+		return self.taken > 0 ? t.sliceFrom(self.taken) : t;
+	}
+
+	private i64 partIn(Map<string, TrieState> literals) {
+		string w = self.word();
+		for (i64 size = w.length - 1; size > 0; size -= 1) {
+			if (literals.has(w.slice(0, size))) {
+				return size;
+			}
+		}
+		return 0;
+	}
+
+	private i64 partInSet(Set<string> literals) {
+		string w = self.word();
+		for (i64 size = w.length - 1; size > 0; size -= 1) {
+			if (literals.has(w.slice(0, size))) {
+				return size;
+			}
+		}
+		return 0;
+	}
+
+	public void fail(string expected, bool outer = true, bool guess = false) {
+		i64 tok = self.position;
+		ParseError? f = self.furthest;
+		if (f == null || tok > f.token || (tok == f.token && (outer || f.guess))) {
+			self.furthest = ParseError(tok, expected, guess);
+		}
+		throw ParseError(tok, expected, guess);
+	}
+
+	public Vector<(i64, AstNode)> declarations(string kind) {
+		Vector<(i64, AstNode)> found = [];
+		while (self.tokens.kinds[self.position] != TOK_END) {
+			self.base = self.position;
+			found.push((self.base, self.parseNode(kind)));
+		}
+		return found;
+	}
+
+	public AstNode parseNode(string kind, i64 minimum = 0) {
+		i64 first = self.position;
+		string w = self.word();
+		TrieState? startOpt = self.grammar.prefix[kind];
+		if (startOpt == null) {
+			self.fail(articleA(kind));
+		}
+		TrieState start = startOpt || TrieState(kind);
+		ShorthandParam? passed = self.parameters[w];
+		AstNode node = AstNode(AST_NODE);
+		if (passed != null && passed.shape.kind == SHAPE_CODE && passed.shape.codeKind == kind) {
+			self.position += 1;
+			node = AstNode.makeParameter(passed.index, first - self.base);
+		} else {
+			if (kind == TYPE_KIND && first > self.base && !w.isEmpty && start.literals.has(w) && isIdentContinue(w.byteAt(w.length - 1)) && self.tokens.words[first - 1] == w) {
+				self.fail(self.expectedFor(start));
+			}
+			Vector<AstNode> children = [];
+			i64 pat = self.matchState(start, children);
+			node = AstNode.makeNode(pat, first - self.base, first - self.base, children);
+		}
+		TrieState? infixRoot = self.grammar.infix[kind];
+		while (infixRoot != null) {
+			TrieState? step = infixRoot.literals[self.word()];
+			if (step == null || (step.precedence || 0) < minimum) {
+				return node;
+			}
+			i64 opPos = self.position;
+			Vector<AstNode> children = [node];
+			self.position = opPos + 1;
+			self.taken = 0;
+			i64 pat = self.matchState(step, children);
+			node = AstNode.makeNode(pat, opPos - self.base, first - self.base, children);
+		}
+		return node;
+	}
+
+	private i64 matchState(TrieState state, Vector<AstNode> children) {
+		i64 here = self.position;
+		i64 savedTaken = self.taken;
+		i64 filled = children.length;
+		string w = self.word();
+		TrieState? after = state.literals[w];
+		if (after != null) {
+			self.position = here + 1;
+			if (savedTaken > 0) {
+				self.taken = 0;
+			}
+		} else if (w.length > 1 && self.tokens.kinds[here] == TOK_SYMBOL) {
+			i64 p = self.partIn(state.literals);
+			if (p > 0) {
+				after = state.literals[w.slice(0, p)];
+				self.taken = savedTaken + p;
+			}
+		}
+		if (after != null) {
+			try {
+				return self.matchState(after, children);
+			} catch (ParseError err) {
+				self.position = here;
+				self.taken = savedTaken;
+				children.truncate(filled);
+			}
+		}
+		for (i64 idx = 0; idx < state.parameters.length; idx += 1) {
+			GuardSpec? guard = state.guards[idx];
+			if (guard != null && !self.hasMarker(guard)) {
+				continue;
+			}
+			TrieEdge edge = state.parameters[idx];
+			ParamShape wanted = edge.shape;
+			if (wanted.kind == SHAPE_WORD && self.tokens.kinds[here] != wanted.wordKind && self.parameters.isEmpty) {
+				continue;
+			}
+			try {
+				if (wanted.kind == SHAPE_GROUP_EACH) {
+					Vector<AstNode> groups = self.eachGroup(wanted.steps, wanted.separator, edge.next);
+					children.extend(groups);
+				} else {
+					children.push(self.parseParameter(wanted, edge.next));
+				}
+				return self.matchState(edge.next, children);
+			} catch (ParseError err) {
+				self.position = here;
+				self.taken = savedTaken;
+				children.truncate(filled);
+			}
+		}
+		if (state.pattern == null) {
+			self.fail(self.expectedFor(state), state.kind != null, state.guess == true);
+		}
+		i64 pat = state.pattern || 0;
+		for pos in self.grammar.absent[pat] {
+			children.insert(pos, AstNode.makeMany([]));
+		}
+		return pat;
+	}
+
+	private bool hasMarker(GuardSpec guard) {
+		i64 pos = self.position;
+		i64 depth = 1;
+		while (depth > 0 && self.tokens.kinds[pos] != TOK_END) {
+			i32 k = self.tokens.kinds[pos];
+			if (k == TOK_NAME || k == TOK_SYMBOL) {
+				string t = self.tokens.words[pos];
+				if (t == guard.openLit) {
+					depth += 1;
+				} else if (t == guard.closeLit) {
+					depth -= 1;
+				}
+			}
+			pos += 1;
+		}
+		if (depth != 0) {
+			return false;
+		}
+		i32 pk = self.tokens.kinds[pos];
+		return (pk == TOK_NAME || pk == TOK_SYMBOL) && self.tokens.words[pos] == guard.marker;
+	}
+
+	private string expectedFor(TrieState state) {
+		string? k = state.kind;
+		if (k != null) {
+			return articleA(k);
+		}
+		if (!state.literals.isEmpty) {
+			Vector<string> lits = state.literals.keys();
+			lits.sort();
+			Vector<string> q = [];
+			for w in lits {
+				q.push(f"'{w}'");
+			}
+			return string.join(q, " or ");
+		}
+		ParamShape wanted = state.parameters[0].shape;
+		if (wanted.kind == SHAPE_GROUP_EACH) {
+			GroupStep first = wanted.steps[0];
+			if (first.isLiteral) {
+				return f"'{first.literal}'";
+			}
+			ParamShape? sh = first.shape;
+			return sh != null ? self.expectedOf(sh) : "a name";
+		}
+		if (wanted.kind == SHAPE_EACH || wanted.kind == SHAPE_OPTIONAL) {
+			ParamShape? inner = wanted.inner;
+			if (inner != null) {
+				wanted = inner;
+			}
+		}
+		return self.expectedOf(wanted);
+	}
+
+	private string expectedOf(ParamShape wanted) {
+		if (wanted.kind == SHAPE_ARGUMENT) {
+			return articleA(VALUE_KIND);
+		}
+		if (wanted.kind == SHAPE_CODE) {
+			return articleA(wanted.codeKind);
+		}
+		if (wanted.kind == SHAPE_WORD) {
+			return expectedWordName(wanted.wordKind);
+		}
+		return "a name";
+	}
+
+	private AstNode parseParameter(ParamShape wanted, TrieState after) {
+		i64 tok = self.position;
+		if (wanted.kind == SHAPE_EACH) {
+			Vector<GroupStep> one = [GroupStep(false, "", wanted.inner)];
+			return self.eachGroup(one, wanted.separator, after)[0];
+		}
+		if (wanted.kind == SHAPE_OPTIONAL) {
+			ParamShape? inner = wanted.inner;
+			if (inner == null) {
+				self.fail("a value", false);
+			}
+			return AstNode.makeMany([self.parseParameter(inner || wanted, after)]);
+		}
+		if (wanted.kind == SHAPE_CODE) {
+			return self.parseNode(wanted.codeKind, wanted.minimum);
+		}
+		ShorthandParam? passed = self.parameters.isEmpty ? null : self.parameters[self.word()];
+		if (passed != null && (passed.shape.key == wanted.key || (wanted.kind == SHAPE_FUNCTION_NAME && passed.shape.kind == SHAPE_WORD && passed.shape.wordKind == TOK_NAME))) {
+			self.position += 1;
+			return AstNode.makeParameter(passed.index, tok - self.base);
+		}
+		if (wanted.kind == SHAPE_ARGUMENT || wanted.kind == SHAPE_FUNCTION_NAME) {
+			bool isArg = wanted.kind == SHAPE_ARGUMENT;
+			i64 savedTaken = self.taken;
+			TrieState? state = self.grammar.prefix[isArg ? "Arguments" : "Function"];
+			if (state != null) {
+				bool trySpecial = state.literals.has(self.word());
+				if (!trySpecial && isArg && self.tokens.kinds[tok] == TOK_NAME && !self.parameters.has(self.word()) && !state.parameters.isEmpty && tok + 1 < self.tokens.words.length && state.parameters[0].next.literals.has(self.tokens.words[tok + 1])) {
+					trySpecial = true;
+				}
+				if (trySpecial) {
+					Vector<AstNode> children = [];
+					try {
+						i64 pat = self.matchState(state, children);
+						i64 start = tok - self.base;
+						if (isArg) {
+							return AstNode.makeNode(pat, start, start, children);
+						}
+						Annotation? irr = self.grammar.patterns[pat][0].annotation("irreducible");
+						return AstNode.makeLeaf(start, irr != null ? irr.text() : "");
+					} catch (ParseError err) {
+						self.position = tok;
+						self.taken = savedTaken;
+					}
+				}
+			}
+			return isArg ? self.parseNode(VALUE_KIND, 0) : AstNode.makeLeaf(tok - self.base, self.takeOne(TOK_NAME));
+		}
+		if (passed != null && passed.shape.kind == SHAPE_WORD) {
+			self.fail(wanted.kind == SHAPE_WORD ? expectedWordName(wanted.wordKind) : "a name", false);
+		}
+		i32 oneKind = wanted.kind == SHAPE_PATH ? TOK_NAME : wanted.wordKind;
+		Vector<string> names = [self.takeOne(oneKind)];
+		while (wanted.kind == SHAPE_PATH && self.word() == "." && self.position + 1 < self.tokens.kinds.length && self.tokens.kinds[self.position + 1] == TOK_NAME) {
+			self.position += 1;
+			self.taken = 0;
+			names.push(self.takeOne(TOK_NAME));
+		}
+		return AstNode.makeLeaf(tok - self.base, string.join(names, "."));
+	}
+
+	private bool endsAt(Set<string> literals) {
+		string w = self.word();
+		if (literals.has(w)) {
+			return true;
+		}
+		return w.length > 1 && self.tokens.kinds[self.position] == TOK_SYMBOL && self.partInSet(literals) > 0;
+	}
+
+	private string takeOne(i32 kind) {
+		string text = self.tokens.words[self.position];
+		if (self.tokens.kinds[self.position] != kind || (kind == TOK_NAME && self.grammar.language.keywords.has(text))) {
+			self.fail(expectedWordName(kind), false);
+		}
+		self.position += 1;
+		return text;
+	}
+
+	private Vector<AstNode> eachGroup(Vector<GroupStep> steps, string? sep, TrieState after) {
+		Vector<Vector<AstNode>> groups = [];
+		for step in steps {
+			if (!step.isLiteral) {
+				groups.push([]);
+			}
+		}
+		Set<string>? startLits = null;
+		string? sk = after.startKind;
+		if (sk != null) {
+			TrieState? sp = self.grammar.prefix[sk];
+			if (sp != null) {
+				Set<string> s = Set<string>();
+				for (i64 i = 0; i < sp.literals.length; i += 1) {
+					s.add(sp.literals.keyAt(i));
+				}
+				startLits = s;
+			}
+		}
+		Set<string> literals = Set<string>();
+		if (!after.literals.isEmpty || after.stopKind == null) {
+			for (i64 i = 0; i < after.literals.length; i += 1) {
+				literals.add(after.literals.keyAt(i));
+			}
+		} else {
+			if (!self.stops.isEmpty) {
+				Set<string> outer = self.stops[self.stops.length - 1];
+				for (i64 i = 0; i < outer.length; i += 1) {
+					literals.add(outer.get(i));
+				}
+			}
+			string? stopK = after.stopKind;
+			if (stopK != null) {
+				TrieState? stopPre = self.grammar.prefix[stopK];
+				if (stopPre != null) {
+					for (i64 i = 0; i < stopPre.literals.length; i += 1) {
+						literals.add(stopPre.literals.keyAt(i));
+					}
+				}
+			}
+		}
+		self.stops.push(literals);
+		try {
+			while (true) {
+				bool keepGoing = false;
+				if (startLits != null) {
+					keepGoing = startLits.has(self.word());
+				} else {
+					keepGoing = !self.endsAt(literals) && self.tokens.kinds[self.position] != TOK_END;
+				}
+				if (!keepGoing) {
+					break;
+				}
+				self.parseItem(steps, after, groups);
+				if (sep == null) {
+					continue;
+				}
+				if (self.word() != sep) {
+					break;
+				}
+				self.position += 1;
+				self.taken = 0;
+				string nw = self.word();
+				if (self.endsAt(literals) && (nw == "(" || nw == "[" || nw == "{")) {
+					GroupStep first = steps[0];
+					if (first.isLiteral) {
+						self.fail(f"'{first.literal}'");
+					} else {
+						ParamShape? fsh = first.shape;
+						self.fail(fsh != null ? self.expectedOf(fsh) : "a value");
+					}
+				}
+			}
+		} finally {
+			self.stops.pop();
+		}
+		Vector<AstNode> out = [];
+		for grp in groups {
+			out.push(AstNode.makeMany(grp));
+		}
+		return out;
+	}
+
+	private void parseItem(Vector<GroupStep> steps, TrieState after, Vector<Vector<AstNode>> groups) {
+		i64 slotIdx = 0;
+		for step in steps {
+			if (!step.isLiteral) {
+				ParamShape? sh = step.shape;
+				if (sh != null) {
+					groups[slotIdx].push(self.parseParameter(sh, after));
+				}
+				slotIdx += 1;
+				continue;
+			}
+			if (self.word() != step.literal) {
+				self.fail(f"'{step.literal}'", false);
+			}
+			self.position += 1;
+			self.taken = 0;
+		}
+	}
+}

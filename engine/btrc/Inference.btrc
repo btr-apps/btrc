@@ -1,0 +1,631 @@
+//! Type inference, implicit coercion search, generic binding, and literal validation (`inference.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public string pluralWord(i64 count, string noun) {
+	return count == 1 ? f"1 {noun}" : f"{count} {noun}s";
+}
+
+public CheckError unknownTypeError(Core core) {
+	for (i64 i = 0; i < core.generics.length; i += 1) {
+		string name = core.generics.keyAt(i);
+		if (!core.types.has(name) && !core.feature.generics.has(name)) {
+			string shown = stripLeadingDollar(name);
+			return CheckError(core.word, "E0104", f"can't infer which type '{shown}' is: write it out in the call");
+		}
+	}
+	return CheckError(core.word, "E0104", "can't infer which type this is");
+}
+
+public Core wrapImplicit(Checker checker, Core core, Vector<CoercionStep> steps) {
+	Core made = core;
+	for st in steps {
+		Core next = checker.newCore(st.feature, [CoreVal.Node(made)], core.word);
+		for (i64 i = 0; i < st.types.length; i += 1) {
+			next.types[st.types.keyAt(i)] = st.types.valueAt(i);
+		}
+		var (_, res) = next.resolve(checker.language, st.feature.result);
+		next.typeName = res;
+		ClosureInfo? cl = core.closure;
+		if (cl != null && next.typeName != null && core.typeName != null) {
+			var (_, nb) = splitQualifiers(next.typeName || "");
+			var (_, cb) = splitQualifiers(core.typeName || "");
+			if (nb == cb) {
+				cl.givenType = next.typeName;
+			}
+		}
+		made = next;
+	}
+	return made;
+}
+
+public CheckError mismatchError(Checker checker, Word word, string expected, string found) {
+	Language lang = checker.language;
+	bool full = lang.spell(expected) == lang.spell(found);
+	ResolvedType? ft = checker.types.get(found);
+	string hint = "";
+	if (ft != null && ft.isUser) {
+		for (i64 i = 0; i < ft.functions.length; i += 1) {
+			for fn in ft.functions.valueAt(i) {
+				if (fn.exclusive == "result" && fn.access == "public" && fn.parameters.isEmpty) {
+					Vector<string> sig = ft.signature(fn);
+					string r = sig[sig.length - 1];
+					if (r == expected || checker.types.subtype(r, expected)) {
+						hint = f": its '{lastDotPart(fn.name)}()' gives one";
+						break;
+					}
+				}
+			}
+			if (!hint.isEmpty) {
+				break;
+			}
+		}
+	}
+	return CheckError(word, "E0103", f"expected {lang.spell(expected, full)}, found {lang.spell(found, full)}{hint}");
+}
+
+public string? categoryOf(Checker checker, Core core, string typeText) {
+	if (core.generics.has(typeText)) {
+		return core.generics[typeText] || null;
+	}
+	var (head, _) = splitType(typeText);
+	ResolvedType? gen = checker.types.generic[head];
+	return gen != null ? gen.category : null;
+}
+
+public string wantsOf(Checker checker, Core core, string typeText, ResolvedType? found = null) {
+	var (head, _) = splitType(typeText);
+	TypeInfo? own = checker.language.generic[head];
+	string? cat = core.generics[typeText] || null;
+	if (cat == null) {
+		if (own != null) {
+			cat = own.category;
+		} else if (!typeText.contains("<")) {
+			cat = core.category;
+		}
+	}
+	if (cat != null && !(found != null && found.categories.has(cat))) {
+		return articleA(cat);
+	}
+	return checker.language.spell(typeText);
+}
+
+public string knownType(Checker checker, Core core, string typeText, Word word) {
+	Vector<string> tns = findTypeNames(typeText);
+	bool inside = false;
+	for tn in tns {
+		if (core.generics.has(tn)) {
+			inside = true;
+			break;
+		}
+	}
+	Vector<string> toCheck = inside ? tns : [typeText];
+	for name in toCheck {
+		if (!core.generics.has(name) && !(inside && checker.types.generic.has(name)) && !checker.types.has(name)) {
+			throw CheckError(word, "", f"unknown type '{typeText}'");
+		}
+	}
+	return typeText;
+}
+
+public void bindType(Checker checker, Core core, string? wanted, string typeText, Word word, bool top = true) {
+	var (known, expected) = core.resolve(checker.language, wanted);
+	if (known && expected != null && expected != typeText) {
+		throw mismatchError(checker, word, expected, typeText);
+	}
+	if (known || expected == null) {
+		return;
+	}
+	if (core.generics.has(expected)) {
+		string? cat = core.generics[expected] || null;
+		bool nonFeat = !core.feature.generics.has(expected);
+		ResolvedType? bound = (cat != null || nonFeat) ? checker.types.get(typeText) : null;
+		if (bound != null && bound.isVoid && nonFeat) {
+			throw CheckError(word, "E0103", f"expected a value, found {checker.language.spell(typeText)}");
+		}
+		if (bound != null && cat != null && !bound.categories.has(cat)) {
+			throw CheckError(word, "E0103", f"expected {articleA(cat)}, found {checker.language.spell(typeText)}");
+		}
+		core.types[expected] = typeText;
+		return;
+	}
+	var (expQVec, expBase) = splitQualifiers(expected);
+	var (gotQVec, gotBase) = splitQualifiers(typeText);
+	Set<string> expQ = Set<string>();
+	for q in expQVec {
+		expQ.add(q);
+	}
+	Set<string> gotQ = Set<string>();
+	for q in gotQVec {
+		gotQ.add(q);
+	}
+	bool sameQ = expQ.length == gotQ.length;
+	if (sameQ) {
+		for (i64 i = 0; i < expQ.length; i += 1) {
+			if (!gotQ.has(expQ.get(i))) {
+				sameQ = false;
+				break;
+			}
+		}
+	}
+	if (!sameQ && !(top && allowsQualifiers(checker.language, gotQ, expQ))) {
+		throw mismatchError(checker, word, expected, typeText);
+	}
+	var (head, arguments) = splitType(expBase);
+	var (found, gotTypes) = splitType(gotBase);
+	if (head != found || arguments.length != gotTypes.length) {
+		if (head == found) {
+			throw CheckError(word, "E0103", f"expected {arguments.length} elements, found {checker.language.spell(typeText)}");
+		}
+		string wants = wantsOf(checker, core, expected, checker.types.get(typeText));
+		string foundSpell = checker.language.spell(typeText);
+		if (wants == checker.language.spell(expected)) {
+			throw mismatchError(checker, word, expected, typeText);
+		}
+		throw CheckError(word, "E0103", f"expected {wants}, found {foundSpell}");
+	}
+	bool childTop = top && checker.language.flattens.has(head);
+	for (i64 i = 0; i < arguments.length; i += 1) {
+		bindType(checker, core, arguments[i], gotTypes[i], word, childTop);
+	}
+}
+
+public bool bindsType(Checker checker, Core core, string? wanted, string typeText, Word word) {
+	try {
+		bindType(checker, core, wanted, typeText, word);
+		return true;
+	} catch (CheckError err) {
+		return false;
+	}
+}
+
+public Vector<(Core, bool, string?)> makersOf(Checker checker, string typeText, Word word) {
+	Vector<(Core, bool, string?)> out = [];
+	for feat in checker.language.implicit {
+		Core made = checker.newCore(feat, [CoreVal.NoneVal], word);
+		if (bindsType(checker, made, feat.result, typeText, word)) {
+			var (known, src) = made.resolve(checker.language, feat.parameters[0].kind);
+			out.push((made, known, src));
+		}
+	}
+	return out;
+}
+
+public Vector<CoercionStep>? conversionOf(Checker checker, string found, string wanted, Word word, bool inner = true) {
+	if (!checker.types.has(found) || !checker.types.has(wanted)) {
+		return null;
+	}
+	ResolvedType? ft = checker.types.get(found);
+	ResolvedType? wt = checker.types.get(wanted);
+	if (ft == null || wt == null) {
+		return null;
+	}
+	for entry in makersOf(checker, wanted, word) {
+		var (made, known, src) = entry;
+		Vector<CoercionStep>? first = [];
+		if (known && src != null && src != found) {
+			first = inner ? conversionOf(checker, found, src, word, false) : null;
+		} else if (!bindsType(checker, made, made.feature.parameters[0].kind, found, word)) {
+			continue;
+		}
+		if (first == null) {
+			continue;
+		}
+		Annotation? coAnn = made.feature.annotation("coercion");
+		Set<string> words = coAnn != null ? coAnn.words() : Set<string>();
+		if (words.has("lossless") && !wt.holds(ft)) {
+			continue;
+		}
+		if (words.has("subtype") && !checker.types.subtype(found, wanted)) {
+			continue;
+		}
+		Vector<CoercionStep> steps = first.clone();
+		steps.push(CoercionStep(made.feature, made.types));
+		return steps;
+	}
+	return null;
+}
+
+public (CoercionStep, string)? throughOf(Checker checker, string typeText, string category, Word word) {
+	for entry in makersOf(checker, typeText, word) {
+		var (made, known, src) = entry;
+		if (known && src != null) {
+			ResolvedType? st = checker.types.get(src);
+			if (st != null && st.categories.has(category)) {
+				return (CoercionStep(made.feature, made.types), src);
+			}
+		}
+	}
+	return null;
+}
+
+public Core? narrowingCore(Checker checker, Core value) {
+	string? vt = value.typeName;
+	if (vt == null) {
+		return null;
+	}
+	for feat in checker.language.narrowed {
+		Core made = checker.newCore(feat, [CoreVal.Node(value)], value.word);
+		if (bindsType(checker, made, feat.parameters[0].kind, vt, value.word)) {
+			var (_, res) = made.resolve(checker.language, feat.result);
+			made.typeName = res;
+			return made;
+		}
+	}
+	return null;
+}
+
+public Core narrowCore(Checker checker, Core core) {
+	if (!checker.isNarrowedFeature(core.feature)) {
+		NarrowPlace? np = checker.testedPlace(core);
+		if (np != null && checker.narrowed.has(np.key)) {
+			checker.unwraps = true;
+			Core? nar = narrowingCore(checker, core);
+			if (nar != null) {
+				return nar;
+			}
+		}
+	}
+	return core;
+}
+
+public void storeLocal(Checker checker, Local local, Core? value) {
+	Core? made = (value != null && checker.isImplicitFeature(value.feature)) ? narrowingCore(checker, value) : null;
+	bool hasVal = false;
+	if (!local.weak && !checker.isClosureMutated(local)) {
+		NarrowPlace? np = checker.testedPlace(value);
+		if (np != null && checker.narrowed.has(np.key)) {
+			hasVal = true;
+		} else if (made != null && value != null) {
+			Vector<CoreVal>? vvals = value.values;
+			Core? inner = (vvals != null && !vvals.isEmpty) ? asCore(vvals[0]) : null;
+			if (inner != null && made.typeName == inner.typeName) {
+				hasVal = true;
+			}
+		}
+	}
+	Map<string, NarrowPlace> next = {};
+	for (i64 i = 0; i < checker.narrowed.length; i += 1) {
+		NarrowPlace np = checker.narrowed.valueAt(i);
+		if (np.base != local) {
+			next[checker.narrowed.keyAt(i)] = np;
+		}
+	}
+	if (hasVal) {
+		NarrowPlace selfNp = NarrowPlace(local);
+		next[selfNp.key] = selfNp;
+	}
+	checker.narrowed = next;
+}
+
+public bool ownNarrowed(Checker checker, Core core, string wanted, Core value) {
+	if (!checker.isNarrowedFeature(value.feature)) {
+		return false;
+	}
+	Vector<CoreVal>? vals = value.values;
+	Core? inner = (vals != null && !vals.isEmpty) ? asCore(vals[0]) : null;
+	string? it = inner != null ? inner.typeName : null;
+	if (it == null || !bindsType(checker, core, wanted, it, value.word)) {
+		return false;
+	}
+	core.converted.push((value, ConversionSpec(null, [], true)));
+	return true;
+}
+
+public string? widerType(Checker checker, string typeText, string? category, Word word) {
+	if (category == null) {
+		return null;
+	}
+	for (i64 i = 0; i < checker.types.generic.length; i += 1) {
+		ResolvedType gen = checker.types.generic.valueAt(i);
+		if (gen.categories.has(category)) {
+			string cand = f"{gen.name}<{typeText}>";
+			if (conversionOf(checker, typeText, cand, word) != null) {
+				return cand;
+			}
+		}
+	}
+	return null;
+}
+
+public string? narrowerCat(Checker checker, string? one, string? other) {
+	if (one == null) {
+		return other;
+	}
+	if (other == null || one == other) {
+		return one;
+	}
+	Vector<ResolvedType> allTypes = [];
+	for (i64 i = 0; i < checker.types.map.length; i += 1) {
+		allTypes.push(checker.types.map.valueAt(i));
+	}
+	for (i64 i = 0; i < checker.types.generic.length; i += 1) {
+		allTypes.push(checker.types.generic.valueAt(i));
+	}
+	Vector<(string, string)> pairs = [(one, other), (other, one)];
+	for pair in pairs {
+		var (inner, outer) = pair;
+		if (checker.language.countedCategories.has(inner) && !checker.language.countedCategories.has(outer)) {
+			continue;
+		}
+		bool sub = true;
+		for t in allTypes {
+			if (t.categories.has(inner) && !t.categories.has(outer)) {
+				sub = false;
+				break;
+			}
+		}
+		if (sub) {
+			return inner;
+		}
+	}
+	return null;
+}
+
+public string? supercategoryOf(Checker checker, Vector<string> categories) {
+	Vector<ResolvedType> allTypes = [];
+	for (i64 i = 0; i < checker.types.map.length; i += 1) {
+		allTypes.push(checker.types.map.valueAt(i));
+	}
+	for (i64 i = 0; i < checker.types.generic.length; i += 1) {
+		allTypes.push(checker.types.generic.valueAt(i));
+	}
+	for t in allTypes {
+		i64 hits = 0;
+		for c in categories {
+			if (t.categories.has(c)) {
+				hits += 1;
+			}
+		}
+		if (hits > 1) {
+			return null;
+		}
+	}
+	Vector<string> cands = checker.language.categories.toVector();
+	cands.sort();
+	string? best = null;
+	for cand in cands {
+		bool coversAll = true;
+		for c in categories {
+			if (narrowerCat(checker, c, cand) != c) {
+				coversAll = false;
+				break;
+			}
+		}
+		if (coversAll) {
+			string? nar = narrowerCat(checker, cand, best);
+			if (nar != null) {
+				best = nar;
+			}
+		}
+	}
+	return best;
+}
+
+public bool convertsExpr(Checker checker, Core core, string wanted, string typeText, Core value, bool subtypeOnly = false) {
+	string? vt = value.typeName;
+	if (vt == null) {
+		return false;
+	}
+	Map<string, string> saved = {};
+	for (i64 i = 0; i < core.types.length; i += 1) {
+		saved[core.types.keyAt(i)] = core.types.valueAt(i);
+	}
+	Vector<(string, string)> pairs = [];
+	if (!subtypeOnly) {
+		for entry in makersOf(checker, typeText, value.word) {
+			var (_, _, src) = entry;
+			if (src != null) {
+				pairs.push((src, vt));
+			}
+		}
+	}
+	for inh in checker.types.inherited(vt) {
+		pairs.push((wanted, inh.name));
+	}
+	for pair in pairs {
+		var (src, found) = pair;
+		if (bindsType(checker, core, src, found, value.word)) {
+			var (_, resolvedWanted) = core.resolve(checker.language, wanted);
+			if (resolvedWanted != null) {
+				Vector<CoercionStep>? steps = conversionOf(checker, vt, resolvedWanted, value.word);
+				if (steps != null) {
+					core.converted.push((value, ConversionSpec(null, steps)));
+					return true;
+				}
+			}
+		}
+		core.types = {};
+		for (i64 i = 0; i < saved.length; i += 1) {
+			core.types[saved.keyAt(i)] = saved.valueAt(i);
+		}
+	}
+	return false;
+}
+
+public (i64, i64, i64, i64, i64) rankCore(Checker checker, Core core) {
+	i64 converts = core.converted.length;
+	for pair in core.deferred {
+		var (name, itemVal) = pair;
+		Core? item = asCore(itemVal);
+		if (item != null && item.category != null) {
+			var (_, res) = core.resolve(checker.language, name);
+			ResolvedType? rt = checker.types.get(res);
+			if (rt != null && !rt.categories.has(item.category || "")) {
+				converts += 1;
+			}
+		}
+	}
+	i64 openGens = 0;
+	if (core.feature.kind != VALUE_KIND) {
+		for (i64 i = 0; i < core.feature.generics.length; i += 1) {
+			if (core.feature.generics.valueAt(i) == null) {
+				openGens += 1;
+			}
+		}
+	}
+	return (core.feature.last ? 1 : 0, (converts > 0 || core.widened) ? 1 : 0, core.feature.derived ? 1 : 0, core.feature.generics.length, openGens);
+}
+
+public i64 compareRanks((i64, i64, i64, i64, i64) a, (i64, i64, i64, i64, i64) b) {
+	var (a0, a1, a2, a3, a4) = a;
+	var (b0, b1, b2, b3, b4) = b;
+	if (a0 != b0) {
+		return a0 - b0;
+	}
+	if (a1 != b1) {
+		return a1 - b1;
+	}
+	if (a2 != b2) {
+		return a2 - b2;
+	}
+	if (a3 != b3) {
+		return a3 - b3;
+	}
+	return a4 - b4;
+}
+
+public void checkLiteralWord(Checker checker, Core core, Word word, ResolvedType type) {
+	if (word.text.isEmpty || !(word.text.byteAt(0) >= '0' && word.text.byteAt(0) <= '9')) {
+		return;
+	}
+	bool negative = false;
+	Vector<CoreVal>? vals = core.values;
+	if (vals != null) {
+		for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+			CoreVal v = vals[i];
+			Word? w = asWord(v);
+			if (w != null && w.token == word.token && w.text == word.text) {
+				negative = core.feature.parameters[i].has("negative");
+				break;
+			}
+			Vector<CoreVal>? lst = asList(v);
+			if (lst != null) {
+				for item in lst {
+					Word? iw = asWord(item);
+					if (iw != null && iw.token == word.token && iw.text == word.text) {
+						negative = core.feature.parameters[i].has("negative");
+						break;
+					}
+				}
+			}
+		}
+	}
+	NumBound val = parseNumberLiteral(word.text, negative);
+	NumBound? lo = type.lowest;
+	NumBound? hi = type.highest;
+	bool fits = lo != null && hi != null && lo.compare(val) <= 0 && val.compare(hi) <= 0;
+	i64? mant = type.mantissa;
+	if (val.isFloat) {
+		fits = fits && mant != null;
+	} else if (val.mag != 0 && mant != null) {
+		u64 m = val.mag;
+		while ((m & 1) == 0) {
+			m = m >> 1;
+		}
+		i64 bits = 0;
+		while (m > 0) {
+			bits += 1;
+			m = m >> 1;
+		}
+		fits = fits && bits <= mant;
+	}
+	if (!fits) {
+		string negSign = negative ? "-" : "";
+		throw CheckError(word, "E0105", f"{negSign}{word.text} doesn't fit in {type.described}");
+	}
+	if (val.isFloat) {
+		word.text = word.text.replace("_", "");
+	} else if (mant != null) {
+		word.text = f"{val.mag}.0";
+	} else {
+		word.text = f"{val.mag}";
+	}
+}
+
+public void setupVariadic(Core core) {
+	string? pack = core.feature.variadic;
+	if (pack == null) {
+		return;
+	}
+	i64 count = 0;
+	Vector<CoreVal>? vals = core.values;
+	if (vals != null) {
+		for (i64 i = 0; i < core.feature.parameters.length && i < vals.length; i += 1) {
+			Parameter p = core.feature.parameters[i];
+			Annotation? bindsAnn = p.annotation("binds");
+			bool matchesPack = p.kind == pack || (p.of || "") == pack || (bindsAnn != null && !bindsAnn.values.isEmpty && annValueText(bindsAnn.values[0]) == pack);
+			if (!matchesPack) {
+				continue;
+			}
+			var raw = asRaw(vals[i]);
+			if (raw != null) {
+				var (ast, _) = raw;
+				count = ast.tag == AST_MANY ? ast.children.length : 1;
+				break;
+			}
+			Vector<CoreVal>? lst = asList(vals[i]);
+			if (lst != null) {
+				count = lst.length;
+				break;
+			}
+		}
+	}
+	core.expandPack(core.feature, count);
+}
+
+public Local providedFor(Checker checker, Core core, Parameter param) {
+	for (i64 i = checker.provided.length - 1; i >= 0; i -= 1) {
+		Local loc = checker.provided[i];
+		Map<string, string> saved = {};
+		for (i64 k = 0; k < core.types.length; k += 1) {
+			saved[core.types.keyAt(k)] = core.types.valueAt(k);
+		}
+		if (bindsType(checker, core, param.kind, loc.typeName, core.word)) {
+			return loc;
+		}
+		core.types = saved;
+	}
+	throw CheckError(core.word, "E0101", f"no value for '{param.name}' here");
+}
+
+public CheckError unexpectedError(Checker checker, Core value, string typeText) {
+	var (head, wanted) = splitType(typeText);
+	var (found, had) = splitType(value.pending || "");
+	if (head == found && !had.isEmpty && !wanted.isEmpty) {
+		string lastHad = had[had.length - 1];
+		string lastWanted = wanted[wanted.length - 1];
+		if (!lastHad.isEmpty && lastHad.byteAt(0) >= '0' && lastHad.byteAt(0) <= '9' && lastHad != lastWanted) {
+			return CheckError(value.word, "E0103", f"expected {lastWanted} elements, found {lastHad}");
+		}
+	}
+	return CheckError(value.word, "E0103", f"expected {checker.language.spell(typeText)}, found {value.described(checker.language)}");
+}
+
+public Vector<string> locatedError(CheckError error) {
+	Word w = error.word;
+	string msg = error.message();
+	while (w.expansion.feature != null) {
+		Feature? ef = w.expansion.feature;
+		if (ef != null) {
+			msg = f"{msg}, in the body of '{ef.label}'";
+		}
+		Word? outer = w.expansion.word;
+		if (outer == null) {
+			break;
+		}
+		w = outer;
+	}
+	return [f"{w.token}", error.code, msg];
+}

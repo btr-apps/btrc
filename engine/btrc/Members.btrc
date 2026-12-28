@@ -1,0 +1,616 @@
+//! Mutability, assignability, length checks, coercions, and inference (`members.py` & `inference.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Calls;
+import Btrcc.Checker;
+import Btrcc.CheckerFit;
+import Btrcc.CheckerState;
+import Btrcc.Closures;
+import Btrcc.Commit;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
+import Btrcc.Inference;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lowering;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public void checkLocalMut(Checker checker, Local local, Word word, string verb) {
+	if (local.immutable) {
+		throw CheckError(word, "E0108", f"'{local.text}' is a constant, so it can't be {verb}");
+	}
+	ResolvedType lt = checker.types.require(local.typeName);
+	TypeShape? sh = lt.shape;
+	bool isValStruct = !lt.heap && sh != null && sh.underlying == null && sh.variants == null;
+	if (local.borrowed && !local.byRef && (lt.referenceCounted || isValStruct)) {
+		string noun = lt.referenceCounted ? "object" : "value";
+		throw CheckError(word, "E0108", f"'{local.text}' borrows its {noun} from the caller, so it can't be {verb}; copy it into a variable first");
+	}
+}
+
+public void checkAssignableCore(Checker checker, Feature feat, Core target, bool direct = false) {
+	Vector<Parameter> ps = target.feature.parameters;
+	Feature? setter = checker.language.setters[target.feature.name];
+	if (direct && setter != null && setter.part != null) {
+		return;
+	}
+	if (target.feature.annotation("lvalue") == null || (direct && (setter != null || !target.feature.calls.isEmpty))) {
+		throw CheckError(target.word, "E0108", f"'{feat.label}' needs an expression that can be assigned to");
+	}
+	bool hasTypeName = false;
+	bool hasFieldMem = false;
+	for p in ps {
+		if (p.takes == "TypeName") {
+			hasTypeName = true;
+		}
+		if (p.has("memberOf") && p.takes == "Field") {
+			hasFieldMem = true;
+		}
+	}
+	Vector<CoreVal> vals = target.values || [];
+	if (hasTypeName) {
+		StaticFieldInfo? sf = staticFieldOf(checker.types, target);
+		if (sf == null) {
+			throw CheckError(target.word, "E0108", f"'{feat.label}' needs an expression that can be assigned to");
+		}
+		ResolvedType? sft = checker.types.get(sf.typeName);
+		if (sf.constant || sf.made || (sft != null && sft.referenceCounted)) {
+			throw CheckError(target.word, "E0108", f"'{sf.name}' can't be assigned");
+		}
+		return;
+	}
+	if (target.feature.otherwise != null || hasFieldMem) {
+		Core? base = null;
+		for (i64 i = 0; i < ps.length && i < vals.length; i += 1) {
+			if (ps[i].takes == "value") {
+				base = asCore(vals[i]);
+				break;
+			}
+		}
+		if (base != null && base.typeName != null) {
+			ResolvedType? bt = checker.types.get(base.typeName);
+			if (bt != null) {
+				TypeShape? bsh = bt.shape;
+				if (bt.isUser && bsh != null && !bsh.consts.isEmpty) {
+					string? constName = null;
+					for (i64 i = 0; i < ps.length && i < vals.length; i += 1) {
+						if (ps[i].takes == "Field") {
+							Word? fw = asWord(vals[i]);
+							if (fw != null && bsh.consts.has(fw.text)) {
+								constName = fw.text;
+								break;
+							}
+						}
+					}
+					if (constName != null) {
+						Vector<CoreVal> bvals = base.values || [];
+						Local? b0 = !bvals.isEmpty ? asLocal(bvals[0]) : null;
+						Local? obj = checker.objectLocal;
+						Word? declW = checker.declaredWord;
+						bool inOwnCtor = checker.table.own.isConstructor && obj != null && b0 != null && b0 == obj && declW != null && declW.text == lastDotPart(checker.table.own.name);
+						if (!inOwnCtor) {
+							throw CheckError(target.word, "E0108", f"'{constName}' is const: only the constructors of '{bt.word}' can set it");
+						}
+					}
+				}
+				if (!bt.heap) {
+					checkAssignableCore(checker, feat, base, true);
+				}
+			}
+		}
+		return;
+	}
+	for v in vals {
+		Local? loc = asLocal(v);
+		if (loc != null) {
+			checkLocalMut(checker, loc, target.word, "assigned");
+		}
+	}
+}
+
+public void checkMutatingCallCore(Checker checker, Core core, FnSig fn, Word word) {
+	if (!fn.isMutating) {
+		return;
+	}
+	i64? idx = receiverIndex(core);
+	Vector<CoreVal> vals = core.values || [];
+	if (idx == null || idx >= vals.length) {
+		return;
+	}
+	Local? loc = asLocal(vals[idx]);
+	if (loc != null) {
+		checkLocalMut(checker, loc, word, "mutated");
+	} else {
+		Core? pc = asCore(vals[idx]);
+		if (pc != null) {
+			checkAssignableCore(checker, core.feature, pc, true);
+		}
+	}
+}
+
+public void measureLength(Checker checker, Core core, string wanted, Core value) {
+	var (known, typeText) = core.resolve(checker.language, wanted);
+	if (known || typeText == null || core.generics.has(typeText)) {
+		return;
+	}
+	var (vhead, _) = splitType(value.typeName || value.pending || "");
+	for ov in value.others {
+		var (fhead, _) = splitType(ov.feature.result);
+		if (fhead == vhead) {
+			continue;
+		}
+		Core made = checker.newCore(ov.feature, [], value.word);
+		if (bindsType(checker, made, ov.feature.result, typeText, value.word)) {
+			Map<string, string> unknownMap = {};
+			Map<string, string> knownTypes = {};
+			for (i64 i = 0; i < made.types.length; i += 1) {
+				string k = made.types.keyAt(i);
+				string v = made.types.valueAt(i);
+				if (!core.unbound(v).isEmpty) {
+					unknownMap[k] = v;
+				} else {
+					knownTypes[k] = v;
+				}
+			}
+			Vector<CoreVal> dummyCalled = [];
+			Vector<(Core?, CheckError?)> tried = fitOverload(checker, ov.feature, ov.order, ov.given, value.word, dummyCalled, knownTypes);
+			if (!tried.isEmpty) {
+				var (found, _) = tried[0];
+				if (found != null) {
+					for (i64 ui = 0; ui < unknownMap.length; ui += 1) {
+						string ownKey = unknownMap.keyAt(ui);
+						string each = unknownMap.valueAt(ui);
+						string? boundVal = found.types[ownKey];
+						if (boundVal != null && core.generics.has(each)) {
+							bindType(checker, core, each, boundVal, value.word);
+						} else if (boundVal == null) {
+							Vector<CoreVal> fvals = found.values || [];
+							for fv in fvals {
+								Vector<CoreVal>? lst = asList(fv);
+								if (lst != null && !lst.isEmpty) {
+									Core? first = asCore(lst[0]);
+									if (first != null) {
+										measureLength(checker, core, each, first);
+									}
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+public ConversionSpec? otherOverload(Checker checker, Core value, string targetType) {
+	for ov in value.others {
+		for res in checker.resultTypesOf(ov.feature.result) {
+			Core made = checker.newCore(ov.feature, [], value.word);
+			if (ov.feature.variadic != null) {
+				made.generics = value.generics;
+				made.packs = value.packs;
+			}
+			if (!bindsType(checker, made, res, targetType, value.word)) {
+				continue;
+			}
+			Vector<CoreVal> dummyCalled = [];
+			Vector<(Core?, CheckError?)> tried = fitOverload(checker, ov.feature, ov.order, ov.given, value.word, dummyCalled, made.types);
+			if (!tried.isEmpty) {
+				var (found, err) = tried[0];
+				if (found != null) {
+					if (res == ov.feature.result) {
+						return ConversionSpec(found, []);
+					}
+					Vector<CoercionStep>? ways = conversionOf(checker, found.typeName || "", targetType, value.word);
+					if (ways != null) {
+						return ConversionSpec(found, ways);
+					}
+				} else if (err != null) {
+					var (fh, _) = splitType(ov.feature.result);
+					var (vh, _) = splitType(value.typeName || value.pending || "");
+					if (fh != vh) {
+						throw err;
+					}
+				}
+			}
+		}
+	}
+	if (!value.others.isEmpty) {
+		for entry in makersOf(checker, targetType, value.word) {
+			var (made, known, src) = entry;
+			if (known && src != null) {
+				ConversionSpec? sub = otherOverload(checker, value, src);
+				if (sub != null) {
+					Vector<CoercionStep> steps = sub.steps.clone();
+					steps.push(CoercionStep(made.feature, made.types));
+					return ConversionSpec(sub.altCore, steps);
+				}
+			}
+		}
+	}
+	return null;
+}
+
+public bool canBeType(Checker checker, Core value, string targetType) {
+	Vector<Core> sides = [];
+	for pair in value.deferred {
+		var (w, dv) = pair;
+		Core? dvc = asCore(dv);
+		if (w == (value.pending || "") && dvc != null) {
+			sides.push(dvc);
+		}
+	}
+	if (!sides.isEmpty) {
+		for s in sides {
+			if (!canBeType(checker, s, targetType)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	return otherOverload(checker, value, targetType) != null;
+}
+
+public void compatibleDeferred(Checker checker, Core core, Vector<(string, CoreVal)> deferred) {
+	for pair in deferred {
+		var (wanted, valItem) = pair;
+		var (known, typeText) = core.resolve(checker.language, wanted);
+		Core? vc = asCore(valItem);
+		if (vc != null && vc.closure != null) {
+			checkCompatibleClosure(checker, core, wanted, vc);
+			continue;
+		}
+		string? foundCat = vc != null ? vc.category : null;
+		Word w = vc != null ? vc.word : (asWord(valItem) || core.word);
+		bool fine = true;
+		if (known && typeText != null) {
+			ResolvedType? tt = checker.types.get(typeText);
+			fine = foundCat == null || (tt != null && tt.categories.has(foundCat)) || (vc != null && canBeType(checker, vc, typeText)) || throughOf(checker, typeText, foundCat, w) != null;
+			string? slotName = core.slotParam(wanted);
+			Vector<string>? loose = core.loose;
+			if (!fine && slotName != null && loose != null && loose.contains(slotName)) {
+				string? wider = widerType(checker, typeText, foundCat, w);
+				if (wider != null) {
+					throw WiderError(slotName, wider);
+				}
+			}
+		} else if (typeText != null && typeText == (core.pending || "")) {
+			string? nar = narrowerCat(checker, core.category, foundCat);
+			if (nar == null) {
+				if (core.category != null && checker.language.wraps.has(core.category || "")) {
+					nar = core.category;
+				} else if (foundCat != null && checker.language.wraps.has(foundCat)) {
+					nar = foundCat;
+				}
+			}
+			fine = nar != null || foundCat == null;
+			if (nar != null) {
+				core.category = nar;
+			}
+		} else if (foundCat != null && typeText != null) {
+			string? cat = categoryOf(checker, core, typeText);
+			if (cat != null) {
+				bool otherMatch = false;
+				if (vc != null) {
+					var (th, _) = splitType(typeText);
+					for ov in vc.others {
+						var (oh, _) = splitType(ov.feature.result);
+						if (oh == th) {
+							otherMatch = true;
+							break;
+						}
+					}
+				}
+				fine = narrowerCat(checker, cat, foundCat) != null || (checker.language.wraps.has(cat) && checker.language.wraps.has(foundCat)) || otherMatch;
+			}
+		}
+		if (!fine) {
+			string expected = (known && typeText != null) ? checker.language.spell(typeText) : wantsOf(checker, core, typeText || "");
+			string desc = vc != null ? vc.described(checker.language) : "value";
+			throw CheckError(w, "E0103", f"expected {expected}, found {desc}");
+		}
+	}
+}
+
+public void expectExpr(Checker checker, Core core, string wanted, Core value, Vector<(string, CoreVal)> deferred, bool assigned = false, Vector<(string, Core)>? retry = null) {
+	if (!value.others.isEmpty) {
+		measureLength(checker, core, wanted, value);
+	}
+	var (known, typeText) = core.resolve(checker.language, wanted);
+	if (core.feature.callable == "apply") {
+		resolveEager(checker, CoreVal.Node(value));
+	}
+	if (value.pending != null && !(known && typeText != null && value.miss != null)) {
+		deferred.push((wanted, CoreVal.Node(value)));
+		return;
+	}
+	ClosureInfo? vcl = value.closure;
+	if (vcl != null && vcl.fn != null && typeText != null && value.typeName != null) {
+		var (tf, _) = splitQualifiers(typeText);
+		Set<string> add = judgedForbids(checker.language, value, tf);
+		var (vfVec, vb) = splitQualifiers(value.typeName || "");
+		Set<string> vf = Set<string>();
+		for f in vfVec {
+			vf.add(f);
+		}
+		bool allIn = true;
+		for (i64 i = 0; i < add.length; i += 1) {
+			if (!vf.has(add.get(i))) {
+				allIn = false;
+				vf.add(add.get(i));
+			}
+		}
+		if (!allIn) {
+			value.typeName = qualifyType(vf.toVector(), vb);
+		}
+	}
+	string vtype = value.typeName || "";
+	if (!known && !core.feature.generics.has(wanted)) {
+		ResolvedType? vt = checker.types.get(vtype);
+		if (vt != null && vt.isVoid) {
+			throw CheckError(value.word, "E0103", f"expected a value, found {checker.language.spell(vtype)}");
+		}
+	}
+	if (!known && typeText != null) {
+		Vector<string> givenGens = core.generics.has(typeText) ? [typeText] : core.unbound(typeText);
+		bool boundOk = true;
+		CheckError? bindErr = null;
+		try {
+			bindType(checker, core, wanted, vtype, value.word);
+		} catch (CheckError err) {
+			boundOk = false;
+			bindErr = err;
+		}
+		if (!boundOk) {
+			if (ownNarrowed(checker, core, wanted, value)) {
+				return;
+			}
+			bool touchesFeatGen = false;
+			for g in givenGens {
+				if (core.feature.generics.has(g)) {
+					touchesFeatGen = true;
+					break;
+				}
+			}
+			if (assigned || !convertsExpr(checker, core, wanted, typeText, value, touchesFeatGen)) {
+				if (retry != null && !assigned && core.feature.generics.has(typeText) && (core.generics[typeText] || null) != null) {
+					i64 cnt = 0;
+					for p in core.feature.parameters {
+						if (p.kind == typeText) {
+							cnt += 1;
+						}
+					}
+					if (cnt > 1) {
+						retry.push((wanted, value));
+						return;
+					}
+				}
+				if (bindErr != null) {
+					throw bindErr;
+				}
+			}
+		}
+		Vector<string>? loose = core.loose;
+		if (!assigned && loose != null) {
+			for g in givenGens {
+				loose.push(g);
+			}
+		}
+	} else if (typeText != null && typeText != vtype && !ownNarrowed(checker, core, wanted, value)) {
+		ConversionSpec? conv = null;
+		if (!assigned) {
+			conv = otherOverload(checker, value, typeText);
+			if (conv == null) {
+				Vector<CoercionStep>? steps = conversionOf(checker, vtype, typeText, value.word);
+				if (steps != null) {
+					conv = ConversionSpec(null, steps);
+				}
+			}
+		}
+		if (conv != null) {
+			core.converted.push((value, conv));
+			return;
+		}
+		string? slotName = value.typeName != null ? core.slotParam(wanted) : null;
+		string? cat = slotName != null ? (core.generics[slotName] || null) : null;
+		Vector<string>? loose = core.loose;
+		ResolvedType? vt = checker.types.get(vtype);
+		if (slotName == null || loose == null || !loose.contains(slotName) || (cat != null && (vt == null || !vt.categories.has(cat))) || conversionOf(checker, typeText, vtype, value.word) == null) {
+			CheckError? miss = value.miss;
+			if (miss != null) {
+				throw miss;
+			}
+			throw mismatchError(checker, value.word, typeText, vtype);
+		}
+		throw WiderError(slotName, vtype);
+	}
+}
+
+public Core stepsCore(Checker checker, Core value, ConversionSpec spec) {
+	Core? alt = spec.altCore;
+	if (alt == null) {
+		return wrapImplicit(checker, value, spec.steps);
+	}
+	Map<string, NarrowPlace> saved = checker.narrowed;
+	Set<string>? nk = value.narrowedKeys;
+	if (nk != null) {
+		Map<string, NarrowPlace> sub = {};
+		for (i64 i = 0; i < saved.length; i += 1) {
+			if (nk.has(saved.keyAt(i))) {
+				sub[saved.keyAt(i)] = saved.valueAt(i);
+			}
+		}
+		checker.narrowed = sub;
+	}
+	try {
+		return wrapImplicit(checker, commitCore(checker, alt), spec.steps);
+	} finally {
+		checker.narrowed = saved;
+	}
+}
+
+public void convertCore(Checker checker, Core core) {
+	Vector<CoreVal>? vals = core.values;
+	if (vals == null) {
+		core.converted = [];
+		return;
+	}
+	for pair in core.converted {
+		var (value, spec) = pair;
+		Core made = value;
+		if (spec.isUnwrap) {
+			Vector<CoreVal> vvals = value.values || [];
+			made = (!vvals.isEmpty ? asCore(vvals[0]) : null) || value;
+		} else {
+			made = stepsCore(checker, value, spec);
+		}
+		for (i64 i = 0; i < vals.length; i += 1) {
+			Core? c = asCore(vals[i]);
+			if (c != null && c.id == value.id) {
+				vals[i] = CoreVal.Node(made);
+			} else {
+				Vector<CoreVal>? lst = asList(vals[i]);
+				if (lst != null) {
+					for (i64 j = 0; j < lst.length; j += 1) {
+						Core? jc = asCore(lst[j]);
+						if (jc != null && jc.id == value.id) {
+							lst[j] = CoreVal.Node(made);
+						}
+					}
+				}
+			}
+		}
+	}
+	core.converted = [];
+}
+
+public void propagateCore(Checker checker, Core core) {
+	if (core.generics.length > core.feature.generics.length) {
+		Vector<CoreVal> vals = core.values || [];
+		for v in vals {
+			Vector<CoreVal>? lst = asList(v);
+			if (lst != null) {
+				for item in lst {
+					Core? arg = asCore(item);
+					if (arg != null && arg.feature.defaultArgument) {
+						Vector<CoreVal> avals = arg.values || [];
+						FnSig? fn = !avals.isEmpty ? asFn(avals[0]) : null;
+						if (fn != null) {
+							for (i64 gi = 0; gi < fn.generics.length; gi += 1) {
+								string gn = fn.generics.keyAt(gi);
+								if (core.types.has(gn)) {
+									var (_, res) = core.resolve(checker.language, gn);
+									if (res != null) {
+										arg.types[gn] = res;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	Vector<(string, CoreVal)> deferred = propagatePartial(checker, core, core.deferred);
+	core.deferred = [];
+	for pair in deferred {
+		var (wanted, valItem) = pair;
+		var (known, typeText) = core.resolve(checker.language, wanted);
+		Word? w = asWord(valItem);
+		Core? vc = asCore(valItem);
+		if (known && typeText != null && w != null) {
+			checkLiteralWord(checker, core, w, checker.types.require(typeText));
+		} else if (known && typeText != null && vc != null) {
+			CoercionStep? th = settleExpr(checker, vc, typeText);
+			if (th != null) {
+				core.converted.push((vc, ConversionSpec(null, [th])));
+				convertCore(checker, core);
+			}
+		} else if (core.pending != null && typeText != null) {
+			Vector<string> pendUn = core.unbound(core.pending || "");
+			bool sub = true;
+			for u in core.unbound(typeText) {
+				if (!pendUn.contains(u)) {
+					sub = false;
+					break;
+				}
+			}
+			if (sub) {
+				core.deferred.push((wanted, valItem));
+			} else {
+				throw CheckError(vc != null ? vc.word : (w || core.word), "E0104", "can't infer which type this is");
+			}
+		} else {
+			CheckError? cm = vc != null ? vc.miss : null;
+			if (cm != null) {
+				throw cm;
+			}
+			throw CheckError(vc != null ? vc.word : (w || core.word), "E0104", "can't infer which type this is");
+		}
+	}
+	if (core.pending == null) {
+		for (i64 i = 0; i < core.generics.length; i += 1) {
+			string g = core.generics.keyAt(i);
+			if (!core.types.has(g) && !core.feature.generics.has(g)) {
+				throw unknownTypeError(core);
+			}
+		}
+	}
+}
+
+public void inferCore(Checker checker, Core value, string targetType) {
+	if (value.closure != null) {
+		inferClosure(checker, value, targetType);
+		return;
+	}
+	ConversionSpec? alt = otherOverload(checker, value, targetType);
+	if (alt != null) {
+		value.become(stepsCore(checker, value, alt));
+		return;
+	}
+	CheckError? vm = value.miss;
+	if (vm != null) {
+		throw vm;
+	}
+	if (!bindsType(checker, value, value.feature.result, targetType, value.word)) {
+		throw unexpectedError(checker, value, targetType);
+	}
+	value.typeName = targetType;
+	value.pending = null;
+	propagateCore(checker, value);
+	if (value.feature.body != null) {
+		expandDeferred(checker, value);
+	}
+}
+
+public void fitsCore(Checker checker, Core core, Vector<(string, CoreVal)> deferred) {
+	var (known, res) = core.resolve(checker.language, core.feature.result);
+	string? cat = (!known && res != null) ? categoryOf(checker, core, res) : null;
+	ClosureInfo? cl = core.closure;
+	if (cl != null && res != null) {
+		res = qualifyType(cl.forbids.toVector(), res);
+	}
+	if (!known) {
+		core.pending = res;
+		core.category = cat;
+	} else if (core.feature.kind == VALUE_KIND && res != null) {
+		if (!checker.types.has(res)) {
+			checker.types.instantiate(res, false);
+			throw CheckError(core.word, "E0102", checker.types.lastError);
+		}
+		core.typeName = res;
+	}
+	compatibleDeferred(checker, core, deferred);
+	core.deferred = deferred;
+}
+
+// =========================================================================
+// Members, operators, setters, arguments (`members.py`, `arguments.py`)
+// =========================================================================

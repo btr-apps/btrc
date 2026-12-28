@@ -1,0 +1,485 @@
+//! Scoped symbol table and member lookup (`symbol_table.py`: SymbolTable).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Languages;
+import Btrcc.Reader;
+import Btrcc.TypeTable;
+
+public class SymbolTable {
+	public const Language language;
+	public const Map<string, Vector<FnSig>> functions;
+	public FnSig own;
+	public const string module;
+	public const bool isNative;
+	public const Vector<string> generated;
+	public const Map<string, string> typeNames;
+	public const Map<string, (string, Vector<string>?)> annotations;
+	public const Map<string, Local> variables = {};
+	public const TypeTable types;
+	public const Vector<Map<string, Local>> scopes = [{}];
+	public bool hasRc = false;
+	public string? owner = null;
+
+	public SymbolTable(Language language, string module, FnSig own, string? rawOwner, Map<string, Vector<FnSig>> functions, Map<string, TypeShape> shapes, Map<string, string> typeNames, Map<string, Local> variables, bool isNative, Vector<string> generated = [], Map<string, (string, Vector<string>?)> annotations = {}) {
+		self.language = language;
+		self.module = module;
+		self.own = own;
+		self.functions = functions;
+		self.isNative = isNative;
+		self.generated = generated;
+		self.typeNames = typeNames;
+		self.annotations = annotations;
+		self.types = TypeTable(language, shapes);
+		for (i64 i = 0; i < variables.length; i += 1) {
+			Local v = variables.valueAt(i);
+			v.typeName = readOnlyType(self.types, v.typeName);
+			self.variables[variables.keyAt(i)] = v;
+		}
+		for (i64 i = 0; i < self.functions.length; i += 1) {
+			Vector<FnSig> flist = self.functions.valueAt(i);
+			for (i64 j = 0; j < flist.length; j += 1) {
+				FnSig f = flist[j];
+				if (f.memberwise && f.result != null) {
+					var (rhead, _) = splitType(f.result || "");
+					ResolvedType? rt = self.types.generic[rhead] || self.types.get(rhead);
+					TypeShape? rsh = rt != null ? rt.shape : null;
+					if (rsh != null && rsh.fields.length == f.parameters.length) {
+						FnSig copy = f.clone();
+						for (i64 k = 0; k < rsh.fields.length; k += 1) {
+							if (rsh.consts.has(rsh.fields.keyAt(k))) {
+								copy.parameters[k] = readOnlyType(self.types, copy.parameters[k]);
+							}
+						}
+						flist[j] = copy;
+					}
+				}
+			}
+		}
+		// Register generic type parameters for `own`
+		for (i64 i = 0; i < own.generics.length; i += 1) {
+			string gkey = own.generics.keyAt(i);
+			string rawName = stripLeadingDollar(gkey);
+			string? cat = own.generics.valueAt(i);
+			string? concrete = i < own.concreteTypes.length ? own.concreteTypes[i] : null;
+			string whole = concrete || f"{own.module}.{own.name}.{rawName}";
+			self.typeNames[rawName] = whole;
+			if (concrete == null) {
+				Set<string> cats = Set<string>();
+				if (cat != null) {
+					cats.add(cat);
+				}
+				for cp in own.constraints {
+					var (cg, cc) = cp;
+					if (stripLeadingDollar(cg) == rawName) {
+						cats.add(cc);
+					}
+				}
+				for (i64 ki = 0; ki < language.keys.length; ki += 1) {
+					string op = language.keys.keyAt(ki);
+					KeySpec ks = language.keys.valueAt(ki);
+					if (cats.has(ks.keyCategory)) {
+						string? oc = language.operatorCategories[op];
+						if (oc != null) {
+							cats.add(oc);
+						}
+					}
+				}
+				Set<string> concreteCats = Set<string>();
+				for (i64 ci = 0; ci < cats.length; ci += 1) {
+					string c = cats.get(ci);
+					if (!language.countedCategories.has(c)) {
+						concreteCats.add(c);
+					}
+				}
+				Vector<TypeInfo> matching = [];
+				if (!concreteCats.isEmpty) {
+					for (i64 ti = 0; ti < language.types.length; ti += 1) {
+						TypeInfo t = language.types.valueAt(ti);
+						bool allIn = true;
+						for (i64 ci = 0; ci < concreteCats.length; ci += 1) {
+							if (!t.categories.has(concreteCats.get(ci))) {
+								allIn = false;
+								break;
+							}
+						}
+						if (allIn) {
+							matching.push(t);
+						}
+					}
+				}
+				Set<string> shared = cloneSet(cats);
+				if (!matching.isEmpty) {
+					for (i64 ci = 0; ci < matching[0].categories.length; ci += 1) {
+						string c = matching[0].categories.get(ci);
+						bool inAll = true;
+						for (i64 mi = 1; mi < matching.length; mi += 1) {
+							if (!matching[mi].categories.has(c)) {
+								inAll = false;
+								break;
+							}
+						}
+						if (inAll) {
+							shared.add(c);
+						}
+					}
+				}
+				ResolvedType tp = ResolvedType(whole, shared);
+				tp.isAbstract = true;
+				tp.isTypeParam = true;
+				tp.word = lastDotPart(whole);
+				tp.described = f"every type {tp.word} can be";
+				tp.referenceCounted = concreteCats.isEmpty;
+				bool isHeap = false;
+				for (i64 ci = 0; ci < cats.length; ci += 1) {
+					if (language.heapCategories.has(cats.get(ci))) {
+						isHeap = true;
+						break;
+					}
+				}
+				tp.heap = isHeap;
+				bool allNums = !matching.isEmpty;
+				bool allFloat = !matching.isEmpty;
+				for mt in matching {
+					if (mt.lowest == null) {
+						allNums = false;
+					}
+					if (mt.mantissa == null) {
+						allFloat = false;
+					}
+				}
+				if (allNums) {
+					NumBound? maxLo = null;
+					NumBound? minHi = null;
+					for mt in matching {
+						NumBound? lo = mt.lowest;
+						NumBound? hi = mt.highest;
+						if (lo != null && (maxLo == null || lo.compare(maxLo) > 0)) {
+							maxLo = lo;
+						}
+						if (hi != null && (minHi == null || hi.compare(minHi) < 0)) {
+							minHi = hi;
+						}
+					}
+					tp.lowest = maxLo;
+					tp.highest = minHi;
+				}
+				if (allFloat) {
+					i64? minM = null;
+					for mt in matching {
+						i64? m = mt.mantissa;
+						if (m != null && (minM == null || m < minM)) {
+							minM = m;
+						}
+					}
+					tp.mantissa = minM;
+				}
+				self.types.map[whole] = tp;
+			}
+		}
+		if (rawOwner != null && !rawOwner.isEmpty) {
+			self.owner = renameTypeNames(rawOwner, self.typeNames);
+			if (own.isConstructor) {
+				var (oh, _) = splitType(self.owner || "");
+				self.types.starting = oh;
+			}
+		}
+	}
+
+	public void openScope() {
+		self.scopes.push({});
+	}
+
+	public void closeScope() {
+		self.scopes.pop();
+	}
+
+	public Local declare(Word word, string typeName, bool borrowed) {
+		string key = f"{word.text}\u{1}{word.expansion.number}";
+		Map<string, Local> top = self.scopes[self.scopes.length - 1];
+		if (top.has(key)) {
+			throw CheckError(word, "E0111", f"'{word.text}' is already declared in this scope");
+		}
+		i64 tok = word.expansion.feature == null ? word.token : -1;
+		ResolvedType? rt = self.types.get(typeName);
+		if (!borrowed && rt != null && rt.referenceCounted) {
+			self.hasRc = true;
+		}
+		Local made = Local(word.text, typeName, borrowed, false, null, null, tok);
+		top[key] = made;
+		return made;
+	}
+
+	public Local? local(Word word) {
+		string key = f"{word.text}\u{1}{word.expansion.number}";
+		for (i64 i = self.scopes.length - 1; i >= 0; i -= 1) {
+			Local? hit = self.scopes[i][key];
+			if (hit != null) {
+				return hit;
+			}
+		}
+		return null;
+	}
+
+	public Local variable(Word word) {
+		Local? loc = self.local(word);
+		if (loc != null) {
+			return loc;
+		}
+		Local? modVar = self.variables[word.text];
+		if (modVar != null) {
+			return modVar;
+		}
+		bool isType = self.typeNames.has(word.text) || self.types.has(word.text) || self.language.aliases.has(word.text);
+		throw CheckError(word, "E0101", isType ? f"'{word.text}' is a type, not a variable" : f"unknown name '{word.text}'", false);
+	}
+
+	public CheckError? hidden(Word word, string name, string access, string pkg, string ownerType) {
+		var (otHead, _) = splitType(ownerType);
+		string selfType = self.owner || f"{self.module}.{self.own.name}";
+		var (stHead, _) = splitType(selfType);
+		if (access == "private" && otHead != stHead) {
+			return CheckError(word, "E0115", f"'{name}' is private to '{lastDotPart(otHead)}'");
+		}
+		i64 dot = otHead.lastIndexOf(".");
+		string otMod = dot >= 0 ? otHead.slice(0, dot) : "";
+		bool shared = self.generated.contains(otMod);
+		if (access.isEmpty && pkg != self.own.packageName && !shared && word.expansion.feature == null) {
+			return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it");
+		}
+		return null;
+	}
+
+	public void checkFeatureAccess(Feature feat, Word word) {
+		if (feat.annotation("native") != null && !self.isNative && word.expansion.feature == null) {
+			string what = feat.declares.contains("Function") ? "declare a function with" : "use";
+			throw CheckError(word, "E0123", f"only a package with `native = true` can {what} '{feat.label}'");
+		}
+		if (feat.annotation("extern") != null && self.generated.isEmpty) {
+			throw CheckError(word, "E0123", f"only compiler-generated bindings can use '{feat.label}'");
+		}
+	}
+
+	public FnSig promised(ResolvedType type, FnSig fn, string word, string accessor) {
+		var used = self.types.usedMethod(type.name, word, fn.parameters.length, accessor);
+		if (used == null) {
+			return fn;
+		}
+		var (usedType, usedFn) = used;
+		if (!usedFn.overrides) {
+			return fn;
+		}
+		FnSig out = fn.clone();
+		out.forbids = usedFn.forbids.clone();
+		out.promises = usedFn.promises.clone();
+		out.effects = usedFn.effects.clone();
+		Vector<string> args = [];
+		for (i64 i = 0; i < usedType.arguments.length; i += 1) {
+			args.push(usedType.arguments.valueAt(i));
+		}
+		out.nearest = (usedFn.module, usedFn.name, usedFn.n, args);
+		return out;
+	}
+
+	public (ResolvedType, string) memberField(ResolvedType type, Word word, bool extended) {
+		Vector<ResolvedType> ch = self.types.chain(type.name);
+		if (ch.isEmpty) {
+			ch = [type];
+		}
+		Vector<ResolvedType> searched = [];
+		if (extended) {
+			for (i64 i = 1; i < ch.length; i += 1) {
+				searched.push(ch[i]);
+			}
+		} else {
+			searched.push(ch[0]);
+			for inh in self.types.inherited(type.name) {
+				searched.push(inh);
+			}
+		}
+		for each in searched {
+			ShapeField? sf = each.fields[word.text];
+			ShapeStaticField? ssf = each.staticFields[word.text];
+			if (sf != null || ssf != null) {
+				string acc = sf != null ? sf.access : (ssf != null ? ssf.access : "");
+				TypeShape? sh = each.shape;
+				CheckError? hid = self.hidden(word, word.text, acc, sh != null ? sh.packageName : "", each.name);
+				if (hid != null) {
+					throw hid;
+				}
+				if (sf != null) {
+					return (each, fieldTypeReadOnly(self.types, type, each, word.text, sf));
+				}
+				if (ssf != null) {
+					return (each, ssf.isConst ? readOnlyType(self.types, ssf.typeName) : ssf.typeName);
+				}
+			}
+		}
+		if (searched.isEmpty) {
+			throw CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in");
+		}
+		throw CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'", type.components == 0);
+	}
+
+	public (ResolvedType, FnSig) memberFn(ResolvedType type, Word word, bool extended, i64? arity = null, string accessor = "") {
+		Vector<ResolvedType> ch = self.types.chain(type.name);
+		if (ch.isEmpty) {
+			ch = [type];
+		}
+		Vector<ResolvedType> searched = [];
+		if (extended) {
+			for (i64 i = 1; i < ch.length; i += 1) {
+				searched.push(ch[i]);
+			}
+		} else {
+			searched.push(ch[0]);
+			for inh in self.types.inherited(type.name) {
+				searched.push(inh);
+			}
+		}
+		for each in searched {
+			if (!accessor.isEmpty && each.fields.has(word.text)) {
+				break;
+			}
+			Vector<FnSig>? rawList = each.functions[word.text];
+			if (rawList != null) {
+				Vector<FnSig> matched = [];
+				for fn in rawList {
+					if (fn.accessor == accessor && (arity == null || fn.parameters.length == arity)) {
+						matched.push(fn);
+					}
+				}
+				if (!matched.isEmpty && (extended || !matched[0].overrides)) {
+					FnSig first = matched[0];
+					TypeShape? sh = each.shape;
+					CheckError? hid = self.hidden(word, word.text, first.access, sh != null ? sh.packageName : "", each.name);
+					if (hid != null) {
+						throw hid;
+					}
+					if (extended && first.isAbstract) {
+						throw CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'");
+					}
+					FnSig fn = extended ? first : self.promised(type, first, word.text, accessor);
+					string? ref = refusedByReadOnly(self.types, type, fn);
+					if (ref != null) {
+						throw CheckError(word, "E0108", ref);
+					}
+					return (each, givenByReadOnly(self.types, type, each, fn));
+				}
+			}
+		}
+		if (searched.isEmpty) {
+			throw CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in");
+		}
+		if (accessor == "set") {
+			for each in searched {
+				Vector<FnSig>? rl = each.functions[word.text];
+				if (rl != null) {
+					for fn in rl {
+						if (fn.accessor == "get") {
+							throw CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned");
+						}
+					}
+				}
+			}
+		}
+		throw CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'", accessor.isEmpty);
+	}
+
+	public string componentField(Core core, ResolvedType type, Word word) {
+		Vector<i64> places = [];
+		i64 fieldIdx = -1;
+		for (i64 i = 0; i < core.feature.parameters.length; i += 1) {
+			Parameter p = core.feature.parameters[i];
+			if (p.has("components")) {
+				places.push(i);
+			}
+			if (p.takes == "Field" && fieldIdx < 0) {
+				fieldIdx = i;
+			}
+		}
+		bool fits = type.components > 0 && word.text.length == places.length;
+		string? letters = null;
+		if (fits) {
+			for each in core.feature.components {
+				string prefix = each.slice(0, type.components < each.length ? type.components : each.length);
+				bool ok = true;
+				for (i64 j = 0; j < word.text.length; j += 1) {
+					if (!prefix.contains(string.fromByte(word.text.byteAt(j)))) {
+						ok = false;
+						break;
+					}
+				}
+				if (ok) {
+					letters = each;
+					break;
+				}
+			}
+		}
+		if (letters == null) {
+			throw CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'", fits);
+		}
+		Vector<CoreVal>? vals = core.values;
+		if (vals != null) {
+			StringBuilder canon = StringBuilder();
+			for (i64 j = 0; j < places.length; j += 1) {
+				i64 lane = letters.indexOf(string.fromByte(word.text.byteAt(j)));
+				vals[places[j]] = CoreVal.WordVal(Word(f"{lane}", word.token, word.expansion));
+				if (!core.feature.components.isEmpty && lane >= 0 && lane < core.feature.components[0].length) {
+					canon.appendByte(core.feature.components[0].byteAt(lane));
+				}
+			}
+			if (fieldIdx >= 0) {
+				vals[fieldIdx] = CoreVal.WordVal(Word(canon.toString(), word.token, word.expansion));
+			}
+		}
+		return type.arguments.length > 0 ? type.arguments.valueAt(0) : "";
+	}
+}
+
+public Map<string, string?> mergeGenerics(Map<string, string?> base, FnSig fn, Map<string, TypeInfo> langTypes) {
+	Map<string, string?> out = {};
+	for (i64 i = 0; i < base.length; i += 1) {
+		out[base.keyAt(i)] = base.valueAt(i);
+	}
+	for (i64 i = 0; i < fn.generics.length; i += 1) {
+		out[fn.generics.keyAt(i)] = fn.generics.valueAt(i);
+	}
+	for cp in fn.constraints {
+		var (gk, gc) = cp;
+		string? cur = out[gk] || null;
+		if (cur == null) {
+			out[gk] = gc;
+		} else {
+			bool subset = true;
+			bool anyGc = false;
+			for (i64 ti = 0; ti < langTypes.length; ti += 1) {
+				TypeInfo t = langTypes.valueAt(ti);
+				if (t.categories.has(gc)) {
+					anyGc = true;
+					if (!t.categories.has(cur)) {
+						subset = false;
+						break;
+					}
+				}
+			}
+			if (anyGc && subset) {
+				out[gk] = gc;
+			}
+		}
+	}
+	return out;
+}
+
+public bool shadowsCallee(Language lang, SymbolTable table, Word callee) {
+	if (lang.closureCategory.isEmpty) {
+		return false;
+	}
+	Local? loc = table.local(callee);
+	if (loc == null) {
+		return false;
+	}
+	ResolvedType? rt = table.types.get(lang.present(loc.typeName));
+	return rt != null && rt.categories.has(lang.closureCategory);
+}
