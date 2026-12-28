@@ -2,6 +2,7 @@
 //!
 //! A program that imports this module starts on a computer without that backend too, and builds without its headers.
 
+import Library.GPU.Backend;
 import Library.GPU.Device;
 import Library.GPU.NativeBackend;
 import Library.GPU.Settings;
@@ -21,8 +22,10 @@ public bool isBackendAvailable(GPUBackendKind kind) {
 		return false;
 	}
 	try {
-		openNativeBackend().closeBackend();
-		return true;
+		IGPUBackend opened = openNativeBackend();
+		bool matched = opened.adapterInfo.kind == kind;
+		opened.closeBackend();
+		return matched;
 	} catch (IError none) {
 		return false;
 	}

@@ -1,0 +1,127 @@
+//! WebGPUSwapchain: offscreen and canvas-backed `IGPUSwapchain` for WebGPU.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FormatMath;
+import Library.GPU.FrameClock;
+import Library.GPU.FrameRing;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RawWebGPU;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.WebGPUFormats;
+import Library.GPU.WebGPUResources;
+
+/// WebGPU swapchain backed by `FrameRing` and real `WGPUTexture` ring buffers.
+/// When configured with a `GPUCanvasContext`, presenting blits the completed frame to the canvas.
+public class WebGPUSwapchain implements IGPUSwapchain {
+	private WebGPUState state;
+	private FrameRing ring;
+	private GPUCanvasContext? canvasContext;
+	private bool framebufferOnly;
+
+	WebGPUSwapchain(WebGPUState state, GPUResourceTable resources, SwapchainDesc desc, GPUCanvasContext? canvasContext = null) {
+		self.state = state;
+		self.canvasContext = canvasContext;
+		self.framebufferOnly = desc.framebufferOnly;
+		self.ring = FrameRing(resources, desc, null, state.finishTimes);
+		if (canvasContext != null) {
+			u32 usage = WGPU_TEX_RENDER | WGPU_TEX_COPY_DST;
+			GPUCanvasContext_configure(canvasContext, GPUCanvasConfiguration(state.rawDevice, webgpuFormatName(self.ring.format), usage = usage, colorSpace = webgpuColorSpace(self.ring.colorSpace)));
+		}
+		self.makeTextures(desc.width, desc.height);
+	}
+
+	private void makeTextures(i32 width, i32 height) {
+		u32 usage = self.framebufferOnly ? TEXTURE_USAGE_RENDER_TARGET : SWAPCHAIN_TEXTURE_USAGE;
+		if (self.canvasContext != null) {
+			usage |= TEXTURE_USAGE_COPY_SRC;
+		}
+		GPUTextureDesc desc = GPUTextureDesc(width, height, self.ring.format, usage);
+		Vector<WebGPUTextureData> made = [];
+		for (i64 i = 0; i < self.ring.frames.length; i += 1) {
+			made.push(self.state.allocateTexture(desc, 256, self.state.maxBufferBytes));
+		}
+		for (i64 i = 0; i < made.length; i += 1) {
+			self.state.replaceTexture(self.ring.frames[i].textureId, made[i]);
+		}
+	}
+
+	@inline @realtime @range(min = 1) public i32 width { get => clampMin1I32(self.ring.width); }
+	@inline @realtime @range(min = 1) public i32 height { get => clampMin1I32(self.ring.height); }
+	@inline @realtime public GPUFormat format { get => self.ring.format; }
+	@inline @realtime public f64? refreshRateHz { get => self.ring.stream.displayRateHz; }
+	@inline @realtime @range(min = 2) public i32 bufferCount { get => clampMin2I32(self.ring.stream.bufferCount); }
+	@inline @realtime public GPUPresentMode presentMode { get => self.ring.presentMode; }
+	@inline @realtime public GPUColorSpace colorSpace { get => self.ring.colorSpace; }
+	@inline @realtime public bool isClosed { get => self.ring.closed || self.state.isClosed; }
+	@inline @realtime public FrameStream frameStream { get => self.ring.stream; }
+
+	private void requireOpen() {
+		if (self.isClosed) {
+			throw StateError("the swapchain is closed");
+		}
+	}
+
+	public SwapchainFrame? acquireNextDrawable(i64 completedFence = 0, i64? nowNs = null) {
+		self.requireOpen();
+		return self.ring.acquire(self.ring.lastDone(completedFence, self.state.completedTicket), nowNs);
+	}
+
+	public void requireAcquired(SwapchainFrame frame) {
+		self.requireOpen();
+		self.ring.required(frame);
+	}
+
+	public void present(SwapchainFrame frame, i64 submittedFence, i64? nowNs = null) {
+		self.requireOpen();
+		self.ring.requirePresent(frame, submittedFence, nowNs);
+		GPUCanvasContext? ctx = self.canvasContext;
+		if (ctx != null) {
+			WebGPUTextureData? src = self.state.textures[frame.textureId];
+			if (src != null) {
+				WGPUTexture dst = GPUCanvasContext_getCurrentTexture(ctx);
+				WGPUCommandEncoder enc = GPUDevice_createCommandEncoder(self.state.rawDevice);
+				GPUCommandEncoder_copyTextureToTexture(enc, GPUTexelCopyTextureInfo(src.raw), GPUTexelCopyTextureInfo(dst), GPUExtent3DDict(u32(self.ring.width), u32(self.ring.height), 1));
+				GPUQueue_submit(self.state.rawQueue, [GPUCommandEncoder_finish(enc)]);
+			}
+		}
+		self.ring.presented(frame, submittedFence, nowNs);
+	}
+
+	public void showWithWindow(bool _isOn) {}
+
+	public void cancel(SwapchainFrame frame) {
+		self.ring.cancel(frame);
+	}
+
+	public void resize(i32 width, i32 height) {
+		self.requireOpen();
+		if (self.ring.requireResize(width, height, self.state.maxTextureDimension2D)) {
+			self.makeTextures(width, height);
+			self.ring.resized(width, height);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		GPUCanvasContext? ctx = self.canvasContext;
+		if (ctx != null) {
+			try {
+				GPUCanvasContext_unconfigure(ctx);
+			} catch (IError ignored) {}
+			self.canvasContext = null;
+		}
+		for frame in self.ring.frames {
+			self.state.forgetTexture(frame.textureId);
+		}
+		self.ring.close();
+	}
+
+	~WebGPUSwapchain() {
+		self.close();
+	}
+}

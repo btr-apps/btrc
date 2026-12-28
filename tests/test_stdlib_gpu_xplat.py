@@ -162,12 +162,13 @@ import Library.GPU.NativeDevice;
 import Library.GPU.Settings;
 
 void main() {
-\tConsole.print(f"{nativeBackendKind() == GPUBackendKind.WebGPU}, {isBackendAvailable(GPUBackendKind.WebGPU)}");
-\ttry {
-\t\topenNativeDevice().close();
-\t} catch (StateError e) {
-\t\tConsole.print(e.message());
-\t}
+\tbool webKind = nativeBackendKind() == GPUBackendKind.WebGPU;
+\tbool avail = isBackendAvailable(GPUBackendKind.WebGPU);
+\tGPUDevice dev = openNativeDevice(); try {
+\t\tbool usedWebGPU = dev.adapterInfo.kind == GPUBackendKind.WebGPU;
+\t\tbool matches = usedWebGPU == avail && (usedWebGPU ? !dev.adapterInfo.isSoftware : dev.adapterInfo.isSoftware);
+\t\tConsole.print(f"{webKind}, {matches}");
+\t} finally { dev.close(); }
 \tGPUDevice cpu = GPUDevice.createSoftware(); try {
 \t\tConsole.print(cpu.adapterInfo.isSoftware);
 \t} finally { cpu.close(); }
@@ -250,7 +251,7 @@ i64 countDrawnFrames(GPUDevice dev, ShaderModule compute, ShaderModule vert, Sha
 
 
 class GpuXplatTests(unittest.TestCase):
-    def test_web_device_says_that_there_is_no_webgpu_backend(self):
+    def test_web_device_opens_webgpu_or_falls_back_to_software(self):
         with tempfile.TemporaryDirectory() as td, real_headers.system("web", self) as web:
             tmp = Path(td)
             app = make_gpu_app(tmp, "WebDeviceApp", WEB_DEVICE_SRC)
@@ -261,8 +262,7 @@ class GpuXplatTests(unittest.TestCase):
                 proc = real_headers.run_wasi(program)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(proc.stdout.splitlines(), [
-                    "true, false",
-                    "btrc has no WebGPU backend yet: use GPUDevice.createSoftware() on the web",
+                    "true, true",
                     "true",
                 ])
 

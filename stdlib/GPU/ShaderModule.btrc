@@ -150,6 +150,15 @@ public struct ShaderModule {
 		return ShaderModule(ShaderFormat.MSL, r, mslSource, label = label);
 	}
 
+	/// Creates a WebGPU Shading Language (`ShaderFormat.WGSL`) shader module from source text.
+	public static ShaderModule fromWGSL(string entryPoint, GPUShaderStage stage, string wgslSource, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, u32 flatVaryingMask = 0, string label = "") {
+		if (wgslSource.isEmpty) {
+			throw InvalidArgumentError("WGSL shader source must not be empty");
+		}
+		ShaderReflection r = ShaderReflection(entryPoint, stage, workgroupX, workgroupY, workgroupZ, flatVaryingMask = flatVaryingMask);
+		return ShaderModule(ShaderFormat.WGSL, r, wgslSource, label = label);
+	}
+
 	/// The function `entryPoint` of the libraries that the program loaded into a Metal device. A compute function also has
 	/// the size of its workgroups, which Metal doesn't tell.
 	public static ShaderModule fromLibrary(string entryPoint, GPUShaderStage stage, i32 workgroupX = 64, i32 workgroupY = 1, i32 workgroupZ = 1, string label = "") {

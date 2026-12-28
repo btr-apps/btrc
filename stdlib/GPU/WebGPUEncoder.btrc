@@ -1,0 +1,428 @@
+//! WebGPUEncoder: translates recorded `GPUCommandBuffer` commands into WebGPU passes and copies.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleMap;
+import Library.GPU.Backend;
+import Library.GPU.BindingSets;
+import Library.GPU.Command;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FormatMath;
+import Library.GPU.RawWebGPU;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.WebGPUFormats;
+import Library.GPU.WebGPUResources;
+import Library.GPU.WebGPUShaders;
+
+/// Encodes recorded `GPUCommandBuffer` lists into a WebGPU `WGPUCommandBuffer`.
+class WebGPUEncoder {
+	private WGPUDevice device;
+	private HandleMap<GPUBuffer, WebGPUBufferData> buffers;
+	private HandleMap<GPUTexture, WebGPUTextureData> textures;
+	private HandleMap<GPUSampler, WGPUSampler> samplers;
+	private HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines;
+	private HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines;
+	private WebGPUPushPool pushPool;
+	private WebGPUMipmapCache mipmaps;
+	private GPUStageBinds firstBinds = GPUStageBinds();
+	private GPUStageBinds pixelBinds = GPUStageBinds();
+
+	WebGPUEncoder(
+		WGPUDevice device,
+		HandleMap<GPUBuffer, WebGPUBufferData> buffers,
+		HandleMap<GPUTexture, WebGPUTextureData> textures,
+		HandleMap<GPUSampler, WGPUSampler> samplers,
+		HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines,
+		HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines,
+		WebGPUPushPool pushPool,
+		WebGPUMipmapCache mipmaps,
+	) {
+		self.device = device;
+		self.buffers = buffers;
+		self.textures = textures;
+		self.samplers = samplers;
+		self.computePipelines = computePipelines;
+		self.renderPipelines = renderPipelines;
+		self.pushPool = pushPool;
+		self.mipmaps = mipmaps;
+	}
+
+	/// Encodes optional `zeros` followed by `cmdBuf` into one WebGPU command buffer.
+	(WGPUCommandBuffer, GPUCounts, GPUCounts) encode(GPUCommandBuffer cmdBuf, GPUCommandBuffer? zeros) {
+		self.pushPool.upload(cmdBuf.list);
+		WGPUCommandEncoder enc = GPUDevice_createCommandEncoder(self.device);
+		GPUCounts added = GPUCounts();
+		if (zeros != null) {
+			added = self.recordList(enc, zeros, false);
+		}
+		GPUCounts executed = self.recordList(enc, cmdBuf, true);
+		return (GPUCommandEncoder_finish(enc), executed, added);
+	}
+
+	private WebGPUBufferData requireBuffer(Handle<GPUBuffer> id) {
+		WebGPUBufferData? found = self.buffers[id];
+		if (found == null) {
+			throw StateError("the buffer is closed");
+		}
+		return found;
+	}
+
+	private WebGPUTextureData requireTexture(Handle<GPUTexture> id) {
+		WebGPUTextureData? found = self.textures[id];
+		if (found == null) {
+			throw StateError("the texture is closed");
+		}
+		return found;
+	}
+
+	private WGPUSampler requireSampler(Handle<GPUSampler> id) {
+		WGPUSampler? found = self.samplers[id];
+		if (found == null) {
+			throw StateError("the sampler is closed");
+		}
+		return found;
+	}
+
+	private GPUBindGroup buildGroup(GPUBindGroupLayout layout, Vector<WGSLBinding> bindings, i32 group, GPUStageBinds stage) {
+		Vector<GPUBindGroupEntry> entries = [];
+		for b in bindings {
+			if (b.group != group) {
+				continue;
+			}
+			switch (slotKindOf(b.kind)) {
+				case SlotKind.Buffer:
+					{
+						GPUBufferPlace place = stage.places[i64(b.binding)];
+						if (place.pushMemory >= 0) {
+							WGPUBuffer? pushBuf = self.pushPool.buffer;
+							if (pushBuf == null) {
+								throw StateError("missing push constant buffer");
+							}
+							entries.push(GPUBindGroupEntry(u32(b.binding), GPUBindingResource.GPUBufferBinding(GPUBufferBinding(pushBuf, u64(place.offset), u64(place.pushLength)))));
+						} else {
+							WebGPUBufferData buf = self.requireBuffer(Handle<GPUBuffer>(stage.ids[i64(b.binding)]));
+							entries.push(GPUBindGroupEntry(u32(b.binding), GPUBindingResource.GPUBufferBinding(GPUBufferBinding(buf.raw, u64(place.offset)))));
+						}
+					}
+				case SlotKind.Texture:
+					{
+						WebGPUTextureData tex = self.requireTexture(Handle<GPUTexture>(stage.ids[GPU_BIND_TEXTURES + i64(b.binding)]));
+						GPUTextureView view = b.kind == ShaderBindingKind.StorageTexture && tex.desc.mipLevels > 1
+							? GPUTexture_createView(tex.raw, GPUTextureViewDescriptor(dimension = webgpuViewDimension(tex.desc.dimension), baseMipLevel = 0, mipLevelCount = 1))
+							: tex.defaultView;
+						entries.push(GPUBindGroupEntry(u32(b.binding), GPUBindingResource.GPUTextureView(view)));
+					}
+				case SlotKind.Sampler:
+					{
+						WGPUSampler samp = self.requireSampler(Handle<GPUSampler>(stage.ids[GPU_BIND_SAMPLERS + i64(b.binding)]));
+						entries.push(GPUBindGroupEntry(u32(b.binding), GPUBindingResource.WGPUSampler(samp)));
+					}
+			}
+		}
+		return GPUDevice_createBindGroup(self.device, GPUBindGroupDescriptor(layout, entries));
+	}
+
+	private GPUCounts recordList(WGPUCommandEncoder enc, GPUCommandBuffer cmdBuf, bool hasPushes) {
+		GPUCounts counts = GPUCounts();
+		GPUComputePassEncoder? computePass = null;
+		GPURenderPassEncoder? renderPass = null;
+		WebGPUComputePipelineData? curCompute = null;
+		WebGPURenderPipelineData? curRender = null;
+		i32 passW = 0;
+		i32 passH = 0;
+		bool computeDirty = true;
+		bool renderGroup0Dirty = true;
+		bool renderGroup1Dirty = true;
+		self.firstBinds.reset();
+		self.pixelBinds.reset();
+
+		for cmd in cmdBuf.list.commands {
+			switch (cmd) {
+				case GPUCommand.BeginComputePass:
+					{
+						computePass = GPUCommandEncoder_beginComputePass(enc);
+						curCompute = null;
+						computeDirty = true;
+						self.firstBinds.reset();
+					}
+				case GPUCommand.EndComputePass:
+					{
+						if (computePass != null) {
+							GPUComputePassEncoder_end(computePass);
+							computePass = null;
+						}
+						curCompute = null;
+					}
+				case GPUCommand.SetComputePipeline(id):
+					{
+						WebGPUComputePipelineData? pipe = self.computePipelines[id];
+						if (pipe == null) {
+							throw StateError("the compute pipeline is closed");
+						}
+						curCompute = pipe;
+						computeDirty = true;
+						if (computePass != null) {
+							GPUComputePassEncoder_setPipeline(computePass, pipe.raw);
+						}
+					}
+				case GPUCommand.BeginRenderPass(index):
+					{
+						var (rp, w, h) = self.beginRenderPass(enc, cmdBuf.passDescAt(index));
+						renderPass = rp;
+						passW = w;
+						passH = h;
+						curRender = null;
+						renderGroup0Dirty = true;
+						renderGroup1Dirty = true;
+						self.firstBinds.reset();
+						self.pixelBinds.reset();
+					}
+				case GPUCommand.EndRenderPass:
+					{
+						if (renderPass != null) {
+							GPURenderPassEncoder_end(renderPass);
+							renderPass = null;
+						}
+						curRender = null;
+					}
+				case GPUCommand.SetRenderPipeline(id):
+					{
+						WebGPURenderPipelineData? pipe = self.renderPipelines[id];
+						if (pipe == null) {
+							throw StateError("the render pipeline is closed");
+						}
+						curRender = pipe;
+						renderGroup0Dirty = true;
+						renderGroup1Dirty = true;
+						if (renderPass != null) {
+							GPURenderPassEncoder_setPipeline(renderPass, pipe.raw);
+						}
+					}
+				case GPUCommand.BindBuffer(slot, id, offset, stages):
+					{
+						bindBufferIn(stages, self.firstBinds, self.pixelBinds, i64(slot), id, offset);
+						if (hasFirstStage(stages)) {
+							computeDirty = true;
+							renderGroup0Dirty = true;
+						}
+						if (hasPixelStage(stages)) {
+							renderGroup1Dirty = true;
+						}
+					}
+				case GPUCommand.BindTexture(slot, id, stages):
+					{
+						bindIn(stages, self.firstBinds, self.pixelBinds, GPU_BIND_TEXTURES + i64(slot), id.bits);
+						if (hasFirstStage(stages)) {
+							computeDirty = true;
+							renderGroup0Dirty = true;
+						}
+						if (hasPixelStage(stages)) {
+							renderGroup1Dirty = true;
+						}
+					}
+				case GPUCommand.BindSampler(slot, id, stages):
+					{
+						bindIn(stages, self.firstBinds, self.pixelBinds, GPU_BIND_SAMPLERS + i64(slot), id.bits);
+						if (hasFirstStage(stages)) {
+							computeDirty = true;
+							renderGroup0Dirty = true;
+						}
+						if (hasPixelStage(stages)) {
+							renderGroup1Dirty = true;
+						}
+					}
+				case GPUCommand.SetPushConstants(slot, stages, index):
+					{
+						if (hasPushes) {
+							i64 off = self.pushPool.offsets[i64(index)];
+							i64 sz = self.pushPool.sizes[i64(index)];
+							if (hasFirstStage(stages)) {
+								self.firstBinds.bindPushed(i64(slot), 0, off, sz);
+								computeDirty = true;
+								renderGroup0Dirty = true;
+							}
+							if (hasPixelStage(stages)) {
+								self.pixelBinds.bindPushed(i64(slot), 0, off, sz);
+								renderGroup1Dirty = true;
+							}
+						}
+					}
+				case GPUCommand.SetVertexBuffer(slot, id, offset):
+					{
+						if (renderPass != null) {
+							WebGPUBufferData buf = self.requireBuffer(id);
+							GPURenderPassEncoder_setVertexBuffer(renderPass, u32(slot), buf.raw, u64(offset));
+						}
+					}
+				case GPUCommand.SetIndexBuffer(id, offset, index32):
+					{
+						if (renderPass != null) {
+							WebGPUBufferData buf = self.requireBuffer(id);
+							GPURenderPassEncoder_setIndexBuffer(renderPass, buf.raw, index32 ? "uint32" : "uint16", u64(offset));
+						}
+					}
+				case GPUCommand.SetViewport(x, y, width, height, minDepth, maxDepth):
+					{
+						if (renderPass != null) {
+							GPURenderPassEncoder_setViewport(renderPass, x, y, width, height, minDepth, maxDepth);
+						}
+					}
+				case GPUCommand.SetScissor(x, y, width, height):
+					{
+						if (renderPass != null) {
+							PassClip clip = PassClip(x, y, width, height, passW, passH);
+							GPURenderPassEncoder_setScissorRect(renderPass, u32(clip.x), u32(clip.y), u32(clip.width), u32(clip.height));
+						}
+					}
+				case GPUCommand.SetBlendColor(color):
+					{
+						if (renderPass != null) {
+							GPURenderPassEncoder_setBlendConstant(renderPass, GPUColorDict(f64(color.x), f64(color.y), f64(color.z), f64(color.w)));
+						}
+					}
+				case GPUCommand.SetStencilReference(frontRef, _):
+					{
+						if (renderPass != null) {
+							GPURenderPassEncoder_setStencilReference(renderPass, frontRef);
+						}
+					}
+				case GPUCommand.SetDepthBias(_):
+					{}
+				case GPUCommand.Dispatch(gx, gy, gz):
+					{
+						if (computePass != null && curCompute != null) {
+							if (computeDirty) {
+								GPUBindGroup bg = self.buildGroup(curCompute.group0, curCompute.bindings, 0, self.firstBinds);
+								GPUComputePassEncoder_setBindGroup(computePass, 0, bg);
+								computeDirty = false;
+							}
+							GPUComputePassEncoder_dispatchWorkgroups(computePass, u32(gx), u32(gy), u32(gz));
+							counts.dispatches += 1;
+						}
+					}
+				case GPUCommand.Draw(verts, insts, firstV, firstI):
+					{
+						if (renderPass != null && curRender != null) {
+							if (renderGroup0Dirty) {
+								GPUBindGroup bg0 = self.buildGroup(curRender.group0, curRender.vertexBindings, 0, self.firstBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 0, bg0);
+								renderGroup0Dirty = false;
+							}
+							GPUBindGroupLayout? g1 = curRender.group1;
+							if (g1 != null && renderGroup1Dirty) {
+								GPUBindGroup bg1 = self.buildGroup(g1, curRender.pixelBindings, 1, self.pixelBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 1, bg1);
+								renderGroup1Dirty = false;
+							}
+							GPURenderPassEncoder_draw(renderPass, u32(verts), u32(insts), u32(firstV), u32(firstI));
+							counts.draws += 1;
+						}
+					}
+				case GPUCommand.DrawIndexed(idxs, insts, firstIdx, baseV, firstI):
+					{
+						if (renderPass != null && curRender != null) {
+							if (renderGroup0Dirty) {
+								GPUBindGroup bg0 = self.buildGroup(curRender.group0, curRender.vertexBindings, 0, self.firstBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 0, bg0);
+								renderGroup0Dirty = false;
+							}
+							GPUBindGroupLayout? g1 = curRender.group1;
+							if (g1 != null && renderGroup1Dirty) {
+								GPUBindGroup bg1 = self.buildGroup(g1, curRender.pixelBindings, 1, self.pixelBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 1, bg1);
+								renderGroup1Dirty = false;
+							}
+							GPURenderPassEncoder_drawIndexed(renderPass, u32(idxs), u32(insts), u32(firstIdx), baseV, u32(firstI));
+							counts.draws += 1;
+						}
+					}
+				case GPUCommand.CopyBufferToBuffer(srcId, srcOff, dstId, dstOff, byteCount):
+					{
+						if (byteCount > 0) {
+							WebGPUBufferData src = self.requireBuffer(srcId);
+							WebGPUBufferData dst = self.requireBuffer(dstId);
+							GPUCommandEncoder_copyBufferToBuffer(enc, src.raw, u64(srcOff), dst.raw, u64(dstOff), u64(byteCount));
+						}
+						counts.copies += 1;
+					}
+				case GPUCommand.CopyBufferToTexture(source, target):
+					{
+						WebGPUBufferData src = self.requireBuffer(source.buffer);
+						WebGPUTextureData dst = self.requireTexture(target.texture);
+						GPUTexelCopyBufferInfo bufInfo = GPUTexelCopyBufferInfo(src.raw, u64(source.offset), u32(source.rowPitch), u32(target.height));
+						GPUTexelCopyTextureInfo texInfo = GPUTexelCopyTextureInfo(dst.raw, u32(target.mipLevel), GPUOrigin3DDict(u32(target.x), u32(target.y), u32(target.layer)));
+						GPUCommandEncoder_copyBufferToTexture(enc, bufInfo, texInfo, GPUExtent3DDict(u32(target.width), u32(target.height), 1));
+						counts.copies += 1;
+					}
+				case GPUCommand.CopyTextureToBuffer(source, target):
+					{
+						WebGPUTextureData src = self.requireTexture(source.texture);
+						WebGPUBufferData dst = self.requireBuffer(target.buffer);
+						GPUTexelCopyTextureInfo texInfo = GPUTexelCopyTextureInfo(src.raw, u32(source.mipLevel), GPUOrigin3DDict(u32(source.x), u32(source.y), u32(source.layer)));
+						GPUTexelCopyBufferInfo bufInfo = GPUTexelCopyBufferInfo(dst.raw, u64(target.offset), u32(target.rowPitch), u32(source.height));
+						GPUCommandEncoder_copyTextureToBuffer(enc, texInfo, bufInfo, GPUExtent3DDict(u32(source.width), u32(source.height), 1));
+						counts.copies += 1;
+					}
+				case GPUCommand.CopyTextureToTexture(source, target):
+					{
+						WebGPUTextureData src = self.requireTexture(source.texture);
+						WebGPUTextureData dst = self.requireTexture(target.texture);
+						GPUTexelCopyTextureInfo srcInfo = GPUTexelCopyTextureInfo(src.raw, u32(source.mipLevel), GPUOrigin3DDict(u32(source.x), u32(source.y), u32(source.layer)));
+						GPUTexelCopyTextureInfo dstInfo = GPUTexelCopyTextureInfo(dst.raw, u32(target.mipLevel), GPUOrigin3DDict(u32(target.x), u32(target.y), u32(target.layer)));
+						GPUCommandEncoder_copyTextureToTexture(enc, srcInfo, dstInfo, GPUExtent3DDict(u32(source.width), u32(source.height), 1));
+						counts.copies += 1;
+					}
+				case GPUCommand.GenerateMipmaps(id):
+					{
+						self.mipmaps.generate(enc, self.requireTexture(id));
+						counts.copies += 1;
+					}
+			}
+		}
+		return counts;
+	}
+
+	private (GPURenderPassEncoder, i32, i32) beginRenderPass(WGPUCommandEncoder enc, RenderPassDesc desc) {
+		Vector<GPURenderPassColorAttachment?> colors = [];
+		i32 passW = 0;
+		i32 passH = 0;
+		for att in desc.colorAttachments {
+			WebGPUTextureData tex = self.requireTexture(att.textureId);
+			passW = textureMipExtent(tex.desc.width, att.mipLevel);
+			passH = textureMipExtent(tex.desc.height, att.mipLevel);
+			GPUTextureView view = GPUTexture_createView(tex.raw, GPUTextureViewDescriptor(dimension = "2d", baseMipLevel = u32(att.mipLevel), mipLevelCount = 1, baseArrayLayer = u32(att.arrayLayer), arrayLayerCount = 1));
+			GPUTextureView? resolveView = null;
+			if (!att.resolveTargetId.isNone) {
+				WebGPUTextureData resTex = self.requireTexture(att.resolveTargetId);
+				resolveView = GPUTexture_createView(resTex.raw, GPUTextureViewDescriptor(dimension = "2d", baseMipLevel = u32(att.resolveMipLevel), mipLevelCount = 1, baseArrayLayer = u32(att.resolveArrayLayer), arrayLayerCount = 1));
+			}
+			GPUColorDict clear = GPUColorDict(att.clearColor.x, att.clearColor.y, att.clearColor.z, att.clearColor.w);
+			colors.push(GPURenderPassColorAttachment(view, webgpuLoadOp(att.loadOp), webgpuStoreOp(att.storeOp), resolveTarget = resolveView, clearValue = clear));
+		}
+		GPURenderPassDepthStencilAttachment? depthAtt = null;
+		DepthStencilAttachmentDesc? ds = desc.depthStencilAttachment;
+		if (ds != null) {
+			WebGPUTextureData dTex = self.requireTexture(ds.textureId);
+			if (passW == 0) {
+				passW = textureMipExtent(dTex.desc.width, ds.mipLevel);
+				passH = textureMipExtent(dTex.desc.height, ds.mipLevel);
+			}
+			GPUTextureView dView = GPUTexture_createView(dTex.raw, GPUTextureViewDescriptor(dimension = "2d", baseMipLevel = u32(ds.mipLevel), mipLevelCount = 1, baseArrayLayer = u32(ds.arrayLayer), arrayLayerCount = 1));
+			if (hasStencil(dTex.desc.format)) {
+				depthAtt = GPURenderPassDepthStencilAttachment(
+					dView, depthClearValue = ds.clearDepth, depthLoadOp = webgpuLoadOp(ds.depthLoadOp), depthStoreOp = webgpuStoreOp(ds.depthStoreOp),
+					stencilClearValue = u32(ds.clearStencil), stencilLoadOp = webgpuLoadOp(ds.stencilLoadOp), stencilStoreOp = webgpuStoreOp(ds.stencilStoreOp),
+				);
+			} else {
+				depthAtt = GPURenderPassDepthStencilAttachment(
+					dView, depthClearValue = ds.clearDepth, depthLoadOp = webgpuLoadOp(ds.depthLoadOp), depthStoreOp = webgpuStoreOp(ds.depthStoreOp),
+				);
+			}
+		}
+		return (GPUCommandEncoder_beginRenderPass(enc, GPURenderPassDescriptor(colors, depthStencilAttachment = depthAtt)), passW, passH);
+	}
+}

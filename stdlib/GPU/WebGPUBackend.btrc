@@ -1,0 +1,554 @@
+//! WebGPUBackend: real browser WebGPU `IGPUBackend` backed by Web IDL dictionaries and JSPI promises,
+//! with graceful fallback to `SoftwareBackend` when `navigator.gpu` is unavailable.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleMap;
+import Library.Core.Time.Clock;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Features;
+import Library.GPU.Format;
+import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
+import Library.GPU.FrameClock;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RawWebGPU;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareBackend;
+import Library.GPU.WebGPUEncoder;
+import Library.GPU.WebGPUFormats;
+import Library.GPU.WebGPUResources;
+import Library.GPU.WebGPUShaders;
+import Library.GPU.WebGPUSwapchain;
+
+/// Real WebGPU `IGPUBackend` executing WGSL compute and render pipelines on the browser GPU.
+public class WebGPUBackend implements IGPUBackend {
+	private const WebGPUState state;
+	private const HandleMap<GPUBuffer, WebGPUBufferData> buffers;
+	private const HandleMap<GPUSampler, WGPUSampler> samplers;
+	private const HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines;
+	private const HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines;
+	private const WebGPUPushPool pushPool;
+	private const WebGPUMipmapCache mipmaps;
+	private const WebGPUEncoder encoder;
+
+	public GPUAdapterInfo adapterInfo { get; private set; }
+	@realtime public bool isClosed { get => self.state.isClosed; }
+	@realtime public GPULimits limits { get; private set; }
+	@realtime public GPUResourceTable resources { get; private set; } = GPUResourceTable();
+	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
+	@realtime public GPUCounts added { get; private set; } = GPUCounts();
+
+	private WebGPUBackend(WGPUDevice device, WGPUQueue queue, GPUAdapterInfo info, GPULimits limits, bool float32Filterable, bool depth32Stencil8) {
+		WebGPUState state = WebGPUState(device, queue, float32Filterable, depth32Stencil8, limits.maxTextureDimension2D, limits.maxBufferBytes);
+		HandleMap<GPUBuffer, WebGPUBufferData> buffers = HandleMap<GPUBuffer, WebGPUBufferData>();
+		HandleMap<GPUSampler, WGPUSampler> samplers = HandleMap<GPUSampler, WGPUSampler>();
+		HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines = HandleMap<GPUComputePipeline, WebGPUComputePipelineData>();
+		HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines = HandleMap<GPURenderPipeline, WebGPURenderPipelineData>();
+		WebGPUPushPool pushPool = WebGPUPushPool(device, queue);
+		WebGPUMipmapCache mipmaps = WebGPUMipmapCache(device);
+		self.state = state;
+		self.buffers = buffers;
+		self.samplers = samplers;
+		self.computePipelines = computePipelines;
+		self.renderPipelines = renderPipelines;
+		self.adapterInfo = info;
+		self.limits = limits;
+		self.pushPool = pushPool;
+		self.mipmaps = mipmaps;
+		self.encoder = WebGPUEncoder(device, buffers, state.textures, samplers, computePipelines, renderPipelines, pushPool, mipmaps);
+		self.resources.features = GPUFeatures();
+	}
+
+	/// Opens the browser's real WebGPU device. Throws `StateError` if `navigator.gpu` is absent or no adapter is available.
+	public static WebGPUBackend open() {
+		GPU? gpu = Navigator_gpu();
+		if (gpu == null) {
+			throw StateError("WebGPU is not available in this environment (navigator.gpu is absent)");
+		}
+		GPUAdapter? adapter = null;
+		try {
+			adapter = GPU_requestAdapter(gpu, GPURequestAdapterOptions(powerPreference = "high-performance"));
+		} catch (IError err) {
+			throw StateError(f"WebGPU requestAdapter failed: {err.message()}");
+		}
+		if (adapter == null) {
+			throw StateError("WebGPU requestAdapter returned no compatible GPU adapter");
+		}
+		GPUSupportedFeatures adapterFeats = GPUAdapter_features(adapter);
+		Vector<string> wantFeats = [];
+		if (GPUSupportedFeatures_has(adapterFeats, "float32-filterable")) {
+			wantFeats.push("float32-filterable");
+		}
+		if (GPUSupportedFeatures_has(adapterFeats, "depth32float-stencil8")) {
+			wantFeats.push("depth32float-stencil8");
+		}
+		WGPUDevice? device = null;
+		try {
+			device = GPUAdapter_requestDevice(adapter, GPUDeviceDescriptor(label = "btrc", requiredFeatures = wantFeats));
+		} catch (IError err) {
+			throw StateError(f"WebGPU requestDevice failed: {err.message()}");
+		}
+		if (device == null) {
+			throw StateError("WebGPU requestDevice returned null");
+		}
+		WGPUQueue queue = GPUDevice_queue(device);
+		GPUSupportedFeatures devFeats = GPUDevice_features(device);
+		bool f32Filt = GPUSupportedFeatures_has(devFeats, "float32-filterable");
+		bool d32s8 = GPUSupportedFeatures_has(devFeats, "depth32float-stencil8");
+		GPUAdapterInfo info = readAdapterInfo(adapter);
+		GPULimits limits = readDeviceLimits(GPUDevice_limits(device));
+		return WebGPUBackend(device, queue, info, limits, f32Filt, d32s8);
+	}
+
+	/// Opens real WebGPU if available, otherwise cleanly falls back to the CPU software GPU backend.
+	public static IGPUBackend openOrSoftware() {
+		try {
+			return WebGPUBackend.open();
+		} catch (IError unavailable) {
+			SoftwareBackend sw = SoftwareBackend();
+			sw.promise(GPUFeatures(), []);
+			return sw;
+		}
+	}
+
+	public GPUFormatSupport formatSupport(GPUFormat format) {
+		return self.state.formatSupport(format);
+	}
+
+	private void requireOpen(string what) {
+		if (self.isClosed) {
+			throw StateError(f"cannot {what} on closed GPUDevice");
+		}
+	}
+
+	private WebGPUBufferData requireBuffer(Handle<GPUBuffer> id) {
+		WebGPUBufferData? found = self.buffers[id];
+		if (self.isClosed || found == null) {
+			throw StateError("the buffer is closed");
+		}
+		return found;
+	}
+
+	private WebGPUTextureData requireTexture(Handle<GPUTexture> id) {
+		WebGPUTextureData? found = self.state.textures[id];
+		if (self.isClosed || found == null) {
+			throw StateError("the texture is closed");
+		}
+		return found;
+	}
+
+	public Handle<GPUBuffer> createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+		self.requireOpen("create buffer");
+		i64 alloc = Math.max(4, Math.alignUp(Math.max(byteLength, alignedByteLength), 4));
+		WGPUBuffer raw = GPUDevice_createBuffer(self.state.rawDevice, GPUBufferDescriptor(u64(alloc), webgpuBufferUsage(usage), label = label));
+		Handle<GPUBuffer> id = self.resources.addBuffer(byteLength, usage);
+		self.buffers[id] = WebGPUBufferData(raw, byteLength, alloc, usage);
+		return id;
+	}
+
+	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
+		self.requireOpen("write buffer");
+		if (src.isEmpty) {
+			return;
+		}
+		WebGPUBufferData buf = self.requireBuffer(bufferId);
+		if ((at & 3) == 0 && (src.length & 3) == 0) {
+			GPUQueue_writeBuffer(self.state.rawQueue, buf.raw, u64(at), src.clone(), 0, u64(src.length));
+			return;
+		}
+		i64 alignedStart = at & ~i64(3);
+		i64 alignedEnd = Math.min(buf.allocLength, Math.alignUp(at + src.length, 4));
+		i64 span = alignedEnd - alignedStart;
+		MemoryRange<u8> patch = MemoryRange.allocate<u8>(span);
+		i64 readEnd = Math.min(buf.byteLength, alignedEnd);
+		if (readEnd > alignedStart) {
+			self.readBufferInto(bufferId, alignedStart, patch.subrange(0, readEnd - alignedStart));
+		}
+		patch.copyRange(at - alignedStart, src, 0, src.length);
+		GPUQueue_writeBuffer(self.state.rawQueue, buf.raw, u64(alignedStart), patch, 0, u64(span));
+	}
+
+	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> _bufferId) {
+		return null;
+	}
+
+	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
+		self.requireOpen("read buffer");
+		if (dst.isEmpty) {
+			return;
+		}
+		WebGPUBufferData buf = self.requireBuffer(bufferId);
+		i64 alignedStart = at & ~i64(3);
+		i64 alignedEnd = Math.min(buf.allocLength, Math.alignUp(at + dst.length, 4));
+		i64 copyLen = Math.max(4, alignedEnd - alignedStart);
+		WGPUBuffer staging = GPUDevice_createBuffer(self.state.rawDevice, GPUBufferDescriptor(u64(copyLen), WGPU_BUF_MAP_READ | WGPU_BUF_COPY_DST, label = "btrc_readback"));
+		try {
+			WGPUCommandEncoder enc = GPUDevice_createCommandEncoder(self.state.rawDevice);
+			GPUCommandEncoder_copyBufferToBuffer(enc, buf.raw, u64(alignedStart), staging, 0, u64(copyLen));
+			GPUQueue_submit(self.state.rawQueue, [GPUCommandEncoder_finish(enc)]);
+			GPUBuffer_mapAsync(staging, WGPU_MAP_READ, 0, u64(copyLen));
+			try {
+				MemoryRange<u8> mapped = GPUBuffer_getMappedRange(staging, 0, u64(copyLen));
+				dst.copyRange(0, mapped, at - alignedStart, dst.length);
+			} finally {
+				GPUBuffer_unmap(staging);
+			}
+		} finally {
+			GPUBuffer_destroy(staging);
+		}
+	}
+
+	@noThrow public void destroyBuffer(Handle<GPUBuffer> bufferId) {
+		WebGPUBufferData? buf = self.buffers[bufferId];
+		if (buf != null) {
+			try {
+				GPUBuffer_destroy(buf.raw);
+			} catch (IError ignored) {}
+			self.buffers.remove(bufferId);
+		}
+		self.resources.removeBuffer(bufferId);
+	}
+
+	public (Handle<GPUTexture>, i64) createTexture(GPUTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+		self.requireOpen("create texture");
+		WebGPUTextureData tex = self.state.allocateTexture(desc, rowPitchAlignment, maxMemoryBytes);
+		Handle<GPUTexture> id = self.resources.addTexture(desc);
+		self.state.textures[id] = tex;
+		return (id, tex.totalBytes);
+	}
+
+	public i64 textureMipRowPitch(Handle<GPUTexture> textureId, i32 mipLevel) {
+		return self.requireTexture(textureId).mips[i64(mipLevel)].rowPitch;
+	}
+
+	public i64 textureMipByteSize(Handle<GPUTexture> textureId, i32 mipLevel) {
+		return self.requireTexture(textureId).mips[i64(mipLevel)].byteSize;
+	}
+
+	public MemoryRange<u8> readTextureMipBytes(Handle<GPUTexture> textureId, i32 mipLevel, i32 layer) {
+		self.requireOpen("read texture");
+		WebGPUTextureData tex = self.requireTexture(textureId);
+		i32 mw = textureMipExtent(tex.desc.width, mipLevel);
+		i32 mh = textureMipExtent(tex.desc.height, mipLevel);
+		i64 pitch = tex.mips[i64(mipLevel)].rowPitch;
+		i64 total = pitch * i64(mh);
+		WGPUBuffer staging = GPUDevice_createBuffer(self.state.rawDevice, GPUBufferDescriptor(u64(total), WGPU_BUF_MAP_READ | WGPU_BUF_COPY_DST, label = "btrc_tex_readback"));
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(total);
+		try {
+			WGPUCommandEncoder enc = GPUDevice_createCommandEncoder(self.state.rawDevice);
+			GPUTexelCopyTextureInfo srcInfo = GPUTexelCopyTextureInfo(tex.raw, u32(mipLevel), GPUOrigin3DDict(0, 0, u32(layer)));
+			GPUTexelCopyBufferInfo dstInfo = GPUTexelCopyBufferInfo(staging, 0, u32(pitch), u32(mh));
+			GPUCommandEncoder_copyTextureToBuffer(enc, srcInfo, dstInfo, GPUExtent3DDict(u32(mw), u32(mh), 1));
+			GPUQueue_submit(self.state.rawQueue, [GPUCommandEncoder_finish(enc)]);
+			GPUBuffer_mapAsync(staging, WGPU_MAP_READ, 0, u64(total));
+			try {
+				MemoryRange<u8> mapped = GPUBuffer_getMappedRange(staging, 0, u64(total));
+				out.copyRange(0, mapped, 0, total);
+			} finally {
+				GPUBuffer_unmap(staging);
+			}
+		} finally {
+			GPUBuffer_destroy(staging);
+		}
+		return out;
+	}
+
+	@noThrow public void destroyTexture(Handle<GPUTexture> textureId) {
+		self.state.forgetTexture(textureId);
+		self.resources.removeTexture(textureId);
+	}
+
+	public Handle<GPUSampler> createSampler(SamplerDesc desc) {
+		self.requireOpen("create sampler");
+		GPUCompareOp? cmp = desc.compareOp;
+		string? compareStr = cmp == null ? null : webgpuCompareOp(cmp);
+		WGPUSampler raw = GPUDevice_createSampler(self.state.rawDevice, GPUSamplerDescriptor(
+			label = desc.label,
+			addressModeU = webgpuAddressMode(desc.addressU),
+			addressModeV = webgpuAddressMode(desc.addressV),
+			addressModeW = webgpuAddressMode(desc.addressW),
+			magFilter = webgpuFilterMode(desc.magFilter),
+			minFilter = webgpuFilterMode(desc.minFilter),
+			mipmapFilter = webgpuFilterMode(desc.mipFilter),
+			lodMinClamp = desc.lodMinClamp,
+			lodMaxClamp = desc.lodMaxClamp,
+			compare = compareStr,
+			maxAnisotropy = u16(desc.maxAnisotropy),
+		));
+		Handle<GPUSampler> id = self.resources.addSampler(desc);
+		self.samplers[id] = raw;
+		return id;
+	}
+
+	@noThrow public void destroySampler(Handle<GPUSampler> samplerId) {
+		self.samplers.remove(samplerId);
+		self.resources.removeSampler(samplerId);
+	}
+
+	private void checkValidationScope(string what) {
+		GPUError? err = GPUDevice_popErrorScope(self.state.rawDevice);
+		if (err != null) {
+			throw StateError(f"WebGPU {what} failed: {GPUError_message(err)}");
+		}
+	}
+
+	public Handle<GPUComputePipeline> createComputePipeline(ShaderModule shader, string label, Vector<ShaderSpecConstant>? specializationConstants = null) {
+		self.requireOpen("create compute pipeline");
+		string code = wgslSourceOf(shader);
+		Vector<WGSLBinding> bindings = reflectWGSL(code, shader.entryPoint);
+		GPUDevice_pushErrorScope(self.state.rawDevice, "validation");
+		GPUShaderModule mod = GPUDevice_createShaderModule(self.state.rawDevice, GPUShaderModuleDescriptor(code, label = shader.name));
+		GPUBindGroupLayout group0 = buildBindGroupLayout(self.state.rawDevice, bindings, 0, WGPU_STAGE_COMPUTE);
+		GPUPipelineLayout layout = GPUDevice_createPipelineLayout(self.state.rawDevice, GPUPipelineLayoutDescriptor([group0]));
+		Vector<ShaderSpecConstant> merged = mergeSpecConstants(shader.reflection.specConstants, specializationConstants);
+		GPUProgrammableStage stage = GPUProgrammableStage(mod, entryPoint = shader.entryPoint, constants = specConstantsMap(merged, code));
+		WGPUComputePipeline raw = GPUDevice_createComputePipeline(self.state.rawDevice, GPUComputePipelineDescriptor(layout, stage, label = label));
+		self.checkValidationScope(f"compute pipeline '{shader.name}'");
+		GPUPipelineFacts facts = GPUPipelineFacts();
+		facts.addNeeds(shader.reflection, BindingStage.First);
+		Vector<GPUBindingNeed> needs = [];
+		appendWGSLNeeds(needs, bindings, code, BindingStage.First);
+		facts.compiled(needs);
+		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
+		self.computePipelines[id] = WebGPUComputePipelineData(raw, group0, bindings);
+		return id;
+	}
+
+	@noThrow public void destroyComputePipeline(Handle<GPUComputePipeline> pipelineId) {
+		self.computePipelines.remove(pipelineId);
+		self.resources.removeComputePipeline(pipelineId);
+	}
+
+	public Handle<GPURenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
+		self.requireOpen("create render pipeline");
+		ShaderModule? vModSpec = desc.vertexShader;
+		if (vModSpec == null) {
+			throw InvalidArgumentError("render pipeline requires a vertex shader");
+		}
+		string vCode = wgslSourceOf(vModSpec);
+		Vector<WGSLBinding> vBinds = reflectWGSL(vCode, vModSpec.entryPoint);
+		ShaderModule? pModSpec = desc.pixelShader;
+		string pCode = "";
+		Vector<WGSLBinding> pBinds = [];
+		if (pModSpec != null) {
+			pCode = rewritePixelGroup(wgslSourceOf(pModSpec));
+			pBinds = reflectWGSL(pCode, pModSpec.entryPoint);
+		}
+		GPUDevice_pushErrorScope(self.state.rawDevice, "validation");
+		GPUShaderModule vShader = GPUDevice_createShaderModule(self.state.rawDevice, GPUShaderModuleDescriptor(vCode, label = vModSpec.name));
+		GPUBindGroupLayout group0 = buildBindGroupLayout(self.state.rawDevice, vBinds, 0, WGPU_STAGE_VERTEX);
+		GPUBindGroupLayout? group1 = null;
+		Vector<GPUBindGroupLayout?> bgls = [group0];
+		if (pModSpec != null) {
+			GPUBindGroupLayout g1 = buildBindGroupLayout(self.state.rawDevice, pBinds, 1, WGPU_STAGE_FRAGMENT);
+			group1 = g1;
+			bgls.push(g1);
+		}
+		GPUPipelineLayout pipeLayout = GPUDevice_createPipelineLayout(self.state.rawDevice, GPUPipelineLayoutDescriptor(bgls));
+		Vector<ShaderSpecConstant> vSpecs = mergeSpecConstants(vModSpec.reflection.specConstants, desc.specializationConstants);
+		Vector<GPUVertexBufferLayout?> vLayouts = buildVertexLayouts(desc);
+		GPUVertexState vertexState = GPUVertexState(vShader, entryPoint = vModSpec.entryPoint, constants = specConstantsMap(vSpecs, vCode), buffers = vLayouts);
+		GPUPrimitiveState primitive = GPUPrimitiveState(topology = webgpuTopology(desc.topology), frontFace = webgpuFrontFace(desc.frontFace), cullMode = webgpuCullMode(desc.cullMode));
+		GPUDepthStencilState? depthState = buildDepthStencilState(desc.depthStencil);
+		GPUMultisampleState multisample = GPUMultisampleState(count = u32(desc.sampleCount));
+		GPUFragmentState? fragmentState = null;
+		if (pModSpec != null) {
+			GPUShaderModule pShader = GPUDevice_createShaderModule(self.state.rawDevice, GPUShaderModuleDescriptor(pCode, label = pModSpec.name));
+			Vector<ShaderSpecConstant> pSpecs = mergeSpecConstants(pModSpec.reflection.specConstants, desc.specializationConstants);
+			Vector<GPUColorTargetState?> targets = [];
+			for ct in desc.colorTargets {
+				GPUBlendState? blend = null;
+				if (ct.blendEnabled) {
+					blend = GPUBlendState(
+						GPUBlendComponent(webgpuBlendOp(ct.colorBlendOp), webgpuBlendFactor(ct.srcColorBlend), webgpuBlendFactor(ct.dstColorBlend)),
+						GPUBlendComponent(webgpuBlendOp(ct.alphaBlendOp), webgpuBlendFactor(ct.srcAlphaBlend), webgpuBlendFactor(ct.dstAlphaBlend)),
+					);
+				}
+				targets.push(GPUColorTargetState(webgpuFormatName(ct.format), blend = blend, writeMask = u32(ct.writeMask)));
+			}
+			fragmentState = GPUFragmentState(pShader, targets, entryPoint = pModSpec.entryPoint, constants = specConstantsMap(pSpecs, pCode));
+		}
+		WGPURenderPipeline raw = GPUDevice_createRenderPipeline(self.state.rawDevice, GPURenderPipelineDescriptor(
+			pipeLayout, vertexState, label = desc.label, primitive = primitive, depthStencil = depthState, multisample = multisample, fragment = fragmentState,
+		));
+		self.checkValidationScope(f"render pipeline '{desc.label}'");
+		GPUPipelineFacts facts = GPUPipelineFacts.ofRender(desc);
+		Vector<GPUBindingNeed> needs = [];
+		appendWGSLNeeds(needs, vBinds, vCode, BindingStage.First);
+		if (pModSpec != null) {
+			appendWGSLNeeds(needs, pBinds, pCode, BindingStage.Pixel);
+		}
+		facts.compiled(needs);
+		Handle<GPURenderPipeline> id = self.resources.addRenderPipeline(facts);
+		self.renderPipelines[id] = WebGPURenderPipelineData(self.state.rawDevice, raw, group0, group1, vBinds, pBinds);
+		return id;
+	}
+
+	@noThrow public void destroyRenderPipeline(Handle<GPURenderPipeline> pipelineId) {
+		self.renderPipelines.remove(pipelineId);
+		self.resources.removeRenderPipeline(pipelineId);
+	}
+
+	public IGPUSwapchain createSwapchain(SwapchainDesc desc, GPUWindow? _window) {
+		self.requireOpen("create swapchain");
+		return WebGPUSwapchain(self.state, self.resources, desc);
+	}
+
+	/// Creates a swapchain presenting to an HTML `<canvas>` `GPUCanvasContext`.
+	public WebGPUSwapchain createCanvasSwapchain(SwapchainDesc desc, GPUCanvasContext context) {
+		self.requireOpen("create canvas swapchain");
+		return WebGPUSwapchain(self.state, self.resources, desc, context);
+	}
+
+	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? _frame, GPUCommandBuffer? zeros) {
+		self.requireOpen("submit command buffer");
+		var (rawCmd, execCounts, addCounts) = self.encoder.encode(cmdBuf, zeros);
+		GPUQueue_submit(self.state.rawQueue, [rawCmd]);
+		self.state.submittedTicket = fenceTicket;
+		self.executed = self.executed + execCounts;
+		self.added = self.added + addCounts;
+	}
+
+	public i64 pollCompletedFence() {
+		return self.state.completedTicket;
+	}
+
+	public i64? finishedNs(i64 ticket) {
+		return self.state.finishTimes.finishedNs(ticket);
+	}
+
+	public void waitForFence(i64 ticket) {
+		if (self.isClosed || ticket <= self.state.completedTicket) {
+			return;
+		}
+		self.waitUntilIdle();
+	}
+
+	public void waitUntilIdle() {
+		if (self.isClosed) {
+			return;
+		}
+		if (self.state.submittedTicket > self.state.completedTicket) {
+			GPUQueue_onSubmittedWorkDone(self.state.rawQueue);
+			self.state.completedTicket = self.state.submittedTicket;
+			self.state.finishTimes.record(self.state.completedTicket, Clock.monotonicNanos());
+		}
+	}
+
+	@noThrow public void closeBackend() {
+		if (self.state.isClosed) {
+			return;
+		}
+		self.state.isClosed = true;
+		self.pushPool.close();
+		self.mipmaps.close();
+		self.buffers.clear();
+		self.state.textures.clear();
+		self.samplers.clear();
+		self.computePipelines.clear();
+		self.renderPipelines.clear();
+		try {
+			GPUDevice_destroy(self.state.rawDevice);
+		} catch (IError ignored) {}
+	}
+}
+
+GPUAdapterInfo readAdapterInfo(GPUAdapter adapter) {
+	WGPUAdapterInfo? info = GPUAdapter_info(adapter);
+	if (info == null) {
+		return GPUAdapterInfo("WebGPU Adapter", "WebGPU", GPUBackendKind.WebGPU, isSoftware = false, unifiedMemory = false);
+	}
+	string vendor = GPUAdapterInfo_vendor(info);
+	string arch = GPUAdapterInfo_architecture(info);
+	string dev = GPUAdapterInfo_device(info);
+	string desc = GPUAdapterInfo_description(info);
+	string name = !desc.isEmpty ? desc : !dev.isEmpty ? dev : !arch.isEmpty ? f"{vendor} {arch}" : !vendor.isEmpty ? vendor : "WebGPU Adapter";
+	string lower = name.toLowerASCII();
+	bool isSw = lower.contains("swiftshader") || lower.contains("llvmpipe") || lower.contains("lavapipe") || lower.contains("basic render");
+	return GPUAdapterInfo(name, vendor.isEmpty ? "WebGPU" : vendor, GPUBackendKind.WebGPU, isSoftware = isSw, unifiedMemory = vendor.toLowerASCII().contains("apple"));
+}
+
+GPULimits readDeviceLimits(GPUSupportedLimits lim) {
+	return GPULimits(
+		maxBufferBytes = i64(GPUSupportedLimits_maxBufferSize(lim)),
+		maxTextureDimension2D = i32(GPUSupportedLimits_maxTextureDimension2D(lim)),
+		maxTextureArrayLayers = i32(GPUSupportedLimits_maxTextureArrayLayers(lim)),
+		minUniformBufferOffsetAlignment = i64(GPUSupportedLimits_minUniformBufferOffsetAlignment(lim)),
+		minStorageBufferOffsetAlignment = i64(GPUSupportedLimits_minStorageBufferOffsetAlignment(lim)),
+		textureRowPitchAlignment = 256,
+		maxBindGroups = 16,
+		maxVertexBuffers = i32(GPUSupportedLimits_maxVertexBuffers(lim)),
+		maxComputeWorkgroupSizeX = i32(GPUSupportedLimits_maxComputeWorkgroupSizeX(lim)),
+		maxComputeWorkgroupSizeY = i32(GPUSupportedLimits_maxComputeWorkgroupSizeY(lim)),
+		maxComputeWorkgroupSizeZ = i32(GPUSupportedLimits_maxComputeWorkgroupSizeZ(lim)),
+		maxComputeInvocationsPerWorkgroup = i32(GPUSupportedLimits_maxComputeInvocationsPerWorkgroup(lim)),
+		maxComputeWorkgroupsPerDimension = i32(GPUSupportedLimits_maxComputeWorkgroupsPerDimension(lim)),
+		maxColorAttachments = i32(GPUSupportedLimits_maxColorAttachments(lim)),
+		maxTextureDimension3D = i32(GPUSupportedLimits_maxTextureDimension3D(lim)),
+		maxStorageBuffersPerStage = i32(GPUSupportedLimits_maxStorageBuffersPerShaderStage(lim)),
+		maxStorageTexturesPerStage = i32(GPUSupportedLimits_maxStorageTexturesPerShaderStage(lim)),
+		maxUniformBufferBindingBytes = i64(GPUSupportedLimits_maxUniformBufferBindingSize(lim)),
+		maxColorAttachmentBytesPerSample = i64(GPUSupportedLimits_maxColorAttachmentBytesPerSample(lim)),
+		maxStorageBufferBindingBytes = i64(GPUSupportedLimits_maxStorageBufferBindingSize(lim)),
+		maxComputeWorkgroupStorageBytes = i64(GPUSupportedLimits_maxComputeWorkgroupStorageSize(lim)),
+	);
+}
+
+Vector<GPUVertexBufferLayout?> buildVertexLayouts(RenderPipelineDesc desc) {
+	if (desc.vertexLayouts.isEmpty) {
+		return [];
+	}
+	i32 maxSlot = -1;
+	for l in desc.vertexLayouts {
+		if (l.bufferSlot > maxSlot) {
+			maxSlot = l.bufferSlot;
+		}
+	}
+	Vector<GPUVertexBufferLayout?> out = [];
+	for (i32 slot = 0; slot <= maxSlot; slot += 1) {
+		VertexBufferLayoutDesc? layout = desc.layoutOf(slot);
+		if (layout == null) {
+			out.push(null);
+			continue;
+		}
+		Vector<GPUVertexAttribute> attrs = [];
+		for a in desc.vertexAttributes {
+			if (a.bufferSlot == slot) {
+				attrs.push(GPUVertexAttribute(webgpuVertexFormat(a.format), u64(a.offset), u32(a.location)));
+			}
+		}
+		out.push(GPUVertexBufferLayout(u64(layout.stride), attrs, stepMode = webgpuVertexStepMode(layout.stepMode)));
+	}
+	return out;
+}
+
+GPUDepthStencilState? buildDepthStencilState(DepthStencilState? ds) {
+	if (ds == null) {
+		return null;
+	}
+	GPUStencilFaceState? front = null;
+	GPUStencilFaceState? back = null;
+	if (ds.testsStencil) {
+		StencilFaceState f = ds.frontFace;
+		StencilFaceState b = ds.backFace;
+		front = GPUStencilFaceState(webgpuCompareOp(f.compareOp), webgpuStencilOp(f.failOp), webgpuStencilOp(f.depthFailOp), webgpuStencilOp(f.passOp));
+		back = GPUStencilFaceState(webgpuCompareOp(b.compareOp), webgpuStencilOp(b.failOp), webgpuStencilOp(b.depthFailOp), webgpuStencilOp(b.passOp));
+	}
+	return GPUDepthStencilState(
+		webgpuFormatName(ds.format),
+		depthWriteEnabled = ds.depthWrite,
+		depthCompare = webgpuCompareOp(ds.depthCompare),
+		stencilFront = front,
+		stencilBack = back,
+		stencilReadMask = u32(ds.stencilReadMask),
+		stencilWriteMask = u32(ds.stencilWriteMask),
+		depthBias = i32(ds.depthBias.amount),
+		depthBiasSlopeScale = ds.depthBias.slopeScale,
+		depthBiasClamp = ds.depthBias.clamp,
+	);
+}

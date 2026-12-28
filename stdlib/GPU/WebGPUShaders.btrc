@@ -1,0 +1,358 @@
+//! WebGPUShaders: WGSL reflection, pixel bind-group rewriting, specialization constants, and mipmap shader.
+
+import Library.Core.Bytes.ASCII;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.PipelineDesc;
+import Library.GPU.RawWebGPU;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.ResourceTable;
+import Library.GPU.Settings;
+import Library.GPU.ShaderModule;
+import Library.GPU.WebGPUFormats;
+
+/// Fullscreen triangle blit WGSL used by `generateMipmaps` to downsample one mip level into the next.
+const string MIPMAP_BLIT_WGSL = "@group(0) @binding(0) var srcTex: texture_2d<f32>;\n@group(0) @binding(1) var srcSamp: sampler;\nstruct MipOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, };\n@vertex fn mip_vs(@builtin(vertex_index) vid: u32) -> MipOut {\n\tvar o: MipOut;\n\tlet x = f32((vid & 1u) << 2u) - 1.0;\n\tlet y = f32((vid & 2u) << 1u) - 1.0;\n\to.pos = vec4<f32>(x, -y, 0.0, 1.0);\n\to.uv = vec2<f32>((x + 1.0) * 0.5, (y + 1.0) * 0.5);\n\treturn o;\n}\n@fragment fn mip_fs(in: MipOut) -> @location(0) vec4<f32> {\n\treturn textureSample(srcTex, srcSamp, in.uv);\n}\n";
+
+/// One reflected `@group(g) @binding(b)` variable in a WGSL shader.
+struct WGSLBinding {
+	i32 group;
+	i32 binding;
+	ShaderBindingKind kind;
+	bool readOnly;
+	string varName;
+	string sampleType;
+	string viewDim;
+	bool multisampled;
+	string storageFormat;
+	string storageAccess;
+	string samplerType;
+}
+
+/// Extracts the WGSL source string from a `ShaderModule`.
+string wgslSourceOf(ShaderModule shader) {
+	if (shader.format != ShaderFormat.WGSL) {
+		throw InvalidArgumentError(f"WebGPU requires ShaderFormat.WGSL for '{shader.name}'");
+	}
+	string? src = shader.sourceText;
+	if (src != null && !src.isEmpty) {
+		return src;
+	}
+	const MemoryRange<u8>? bin = shader.binaryBytes;
+	if (bin != null && !bin.isEmpty) {
+		return string.fromBytes(bin);
+	}
+	throw InvalidArgumentError(f"WGSL shader '{shader.name}' has no source text");
+}
+
+/// Moves `@group(0)` bindings to `@group(1)` on pixel shaders so vertex and pixel stages never collide.
+string rewritePixelGroup(string wgsl) {
+	if (wgsl.contains("@group(1)")) {
+		return wgsl;
+	}
+	return wgsl.replace("@group(0)", "@group(1)");
+}
+
+/// Builds a WebGPU `GPUProgrammableStage.constants` override map filtered to `@id(N)` overrides present in `code`.
+Map<string, f64>? specConstantsMap(Vector<ShaderSpecConstant> constants, string code) {
+	if (constants.isEmpty) {
+		return null;
+	}
+	Map<string, f64> out = {};
+	for c in constants {
+		string key = f"{c.id}";
+		if (!code.contains(f"@id({key})")) {
+			continue;
+		}
+		switch (c.kind) {
+			case ShaderSpecKind.Bool:
+				out[key] = c.bits != 0 ? 1.0 : 0.0;
+			case ShaderSpecKind.Int32:
+				out[key] = f64(i32(c.bits));
+			case ShaderSpecKind.Uint32:
+				out[key] = f64(c.bits);
+			case ShaderSpecKind.Float32:
+				out[key] = f64(c.asF32);
+		}
+	}
+	return out.isEmpty ? null : out;
+}
+
+/// Parses a non-negative decimal integer starting at `at` after skipping whitespace.
+(i32, i64) parseDecAt(string text, i64 start) {
+	i64 at = skipSpace(text, start);
+	i32 val = 0;
+	i64 begin = at;
+	while (at < text.length && ASCII.isDigit(text.byteAt(at))) {
+		val = val * 10 + i32(text.byteAt(at) - '0');
+		at += 1;
+	}
+	return (at > begin ? val : -1, at);
+}
+
+i64 skipSpace(string text, i64 at) {
+	while (at < text.length && ASCII.isSpace(text.byteAt(at))) {
+		at += 1;
+	}
+	return at;
+}
+
+bool isIdentChar(u8 c) {
+	return ASCII.isAlphaNum(c) || c == '_';
+}
+
+(string, i64) readIdent(string text, i64 start) {
+	i64 at = skipSpace(text, start);
+	i64 begin = at;
+	while (at < text.length && isIdentChar(text.byteAt(at))) {
+		at += 1;
+	}
+	return (text.slice(begin, at), at);
+}
+
+/// Checks if `code` calls any `textureSample*` builtin with `texVar` as its first argument.
+bool isTextureSampled(string code, string texVar) {
+	Vector<string> fns = ["textureSample(", "textureSampleLevel(", "textureSampleBias(", "textureSampleGrad(", "textureSampleCompare(", "textureSampleCompareLevel("];
+	for fn in fns {
+		i64 at = 0;
+		while (true) {
+			i64 hit = code.indexOf(fn, at);
+			if (hit < 0) {
+				break;
+			}
+			var (arg, _) = readIdent(code, hit + fn.length);
+			if (arg == texVar) {
+				return true;
+			}
+			at = hit + fn.length;
+		}
+	}
+	return false;
+}
+
+/// Finds the sampler slots paired with `texVar` in `textureSample*` calls in `code`.
+u32 findSampledSamplers(string code, string texVar, Vector<WGSLBinding> all) {
+	u32 mask = 0;
+	Vector<string> fns = ["textureSample(", "textureSampleLevel(", "textureSampleBias(", "textureSampleGrad(", "textureSampleCompare(", "textureSampleCompareLevel("];
+	for fn in fns {
+		i64 at = 0;
+		while (true) {
+			i64 hit = code.indexOf(fn, at);
+			if (hit < 0) {
+				break;
+			}
+			var (arg0, next) = readIdent(code, hit + fn.length);
+			if (arg0 == texVar) {
+				i64 comma = code.indexOf(",", next);
+				if (comma >= 0) {
+					var (arg1, _) = readIdent(code, comma + 1);
+					for b in all {
+						if (b.kind == ShaderBindingKind.Sampler && b.varName == arg1 && b.binding >= 0 && b.binding < 32) {
+							mask |= u32(1) << u32(b.binding);
+						}
+					}
+				}
+			}
+			at = hit + fn.length;
+		}
+	}
+	return mask;
+}
+
+/// Parses `@group(G) @binding(B) var...` declarations from WGSL source.
+/// For btrc-emitted multi-entry WGSL modules, filters bindings to those belonging to `entryPoint`.
+Vector<WGSLBinding> reflectWGSL(string code, string entryPoint = "") {
+	Vector<WGSLBinding> all = [];
+	i64 at = 0;
+	while (at < code.length) {
+		i64 gAt = code.indexOf("@group(", at);
+		if (gAt < 0) {
+			break;
+		}
+		var (groupNum, afterG) = parseDecAt(code, gAt + 7);
+		i64 bAt = code.indexOf("@binding(", afterG);
+		i64 semi = code.indexOf(";", gAt);
+		if (groupNum < 0 || bAt < 0 || (semi >= 0 && bAt > semi)) {
+			at = gAt + 7;
+			continue;
+		}
+		var (bindNum, afterB) = parseDecAt(code, bAt + 9);
+		if (bindNum < 0 || semi < 0) {
+			at = bAt + 9;
+			continue;
+		}
+		string decl = code.slice(afterB, semi).trim();
+		WGSLBinding? parsed = parseBindingDecl(groupNum, bindNum, decl, code);
+		if (parsed != null) {
+			all.push(parsed);
+		}
+		at = semi + 1;
+	}
+	if (!entryPoint.isEmpty && code.contains("written by btrc for WebGPU")) {
+		string bufPref = f"{entryPoint}_qb";
+		string texPref = f"{entryPoint}_qt_";
+		Vector<WGSLBinding> own = [];
+		for b in all {
+			if (b.varName.startsWith(bufPref) || b.varName.startsWith(texPref)) {
+				own.push(b);
+			}
+		}
+		return own;
+	}
+	return all;
+}
+
+WGSLBinding? parseBindingDecl(i32 groupNum, i32 bindNum, string decl, string fullCode) {
+	i64 varAt = decl.indexOf("var");
+	if (varAt < 0) {
+		return null;
+	}
+	i64 cur = skipSpace(decl, varAt + 3);
+	string addrSpace = "";
+	if (cur < decl.length && decl.byteAt(cur) == '<') {
+		i64 close = decl.indexOf(">", cur + 1);
+		if (close < 0) {
+			return null;
+		}
+		addrSpace = decl.slice(cur + 1, close).trim();
+		cur = close + 1;
+	}
+	var (varName, afterName) = readIdent(decl, cur);
+	i64 colon = decl.indexOf(":", afterName);
+	if (varName.isEmpty || colon < 0) {
+		return null;
+	}
+	string wgslType = decl.sliceFrom(colon + 1).trim();
+	if (addrSpace.startsWith("uniform")) {
+		return WGSLBinding(groupNum, bindNum, ShaderBindingKind.UniformBuffer, true, varName, "", "", false, "", "", "");
+	}
+	if (addrSpace.startsWith("storage")) {
+		bool isRO = !addrSpace.contains("read_write");
+		return WGSLBinding(groupNum, bindNum, ShaderBindingKind.StorageBuffer, isRO, varName, "", "", false, "", "", "");
+	}
+	if (wgslType == "sampler") {
+		return WGSLBinding(groupNum, bindNum, ShaderBindingKind.Sampler, true, varName, "", "", false, "", "", "filtering");
+	}
+	if (wgslType == "sampler_comparison") {
+		return WGSLBinding(groupNum, bindNum, ShaderBindingKind.Sampler, true, varName, "", "", false, "", "", "comparison");
+	}
+	if (wgslType.startsWith("texture_storage_")) {
+		return parseStorageTex(groupNum, bindNum, varName, wgslType);
+	}
+	if (wgslType.startsWith("texture_")) {
+		return parseSampledTex(groupNum, bindNum, varName, wgslType, fullCode);
+	}
+	return null;
+}
+
+WGSLBinding? parseStorageTex(i32 groupNum, i32 bindNum, string varName, string wgslType) {
+	i64 lt = wgslType.indexOf("<");
+	i64 gt = wgslType.indexOf(">");
+	if (lt < 0 || gt < 0) {
+		return null;
+	}
+	string head = wgslType.slice(0, lt).trim();
+	string viewDim = head == "texture_storage_1d" ? "1d" : head == "texture_storage_2d_array" ? "2d-array" : head == "texture_storage_3d" ? "3d" : "2d";
+	Vector<string> parts = wgslType.slice(lt + 1, gt).split(",");
+	string fmt = parts[0].trim();
+	string acc = parts.length > 1 ? parts[1].trim() : "write";
+	string access = acc == "read" ? "read-only" : acc == "read_write" ? "read-write" : "write-only";
+	return WGSLBinding(groupNum, bindNum, ShaderBindingKind.StorageTexture, acc == "read", varName, "", viewDim, false, fmt, access, "");
+}
+
+WGSLBinding parseSampledTex(i32 groupNum, i32 bindNum, string varName, string wgslType, string fullCode) {
+	bool isDepthTex = wgslType.startsWith("texture_depth_");
+	bool isMs = wgslType.contains("multisampled");
+	string viewDim = "2d";
+	if (wgslType.contains("_1d")) {
+		viewDim = "1d";
+	} else if (wgslType.contains("_2d_array")) {
+		viewDim = "2d-array";
+	} else if (wgslType.contains("_3d")) {
+		viewDim = "3d";
+	} else if (wgslType.contains("_cube_array")) {
+		viewDim = "cube-array";
+	} else if (wgslType.contains("_cube")) {
+		viewDim = "cube";
+	}
+	string sampleType = "float";
+	if (isDepthTex) {
+		sampleType = "depth";
+	} else if (wgslType.contains("<i32>")) {
+		sampleType = "sint";
+	} else if (wgslType.contains("<u32>")) {
+		sampleType = "uint";
+	} else if (isMs || !isTextureSampled(fullCode, varName)) {
+		sampleType = "unfilterable-float";
+	}
+	return WGSLBinding(groupNum, bindNum, ShaderBindingKind.SampledTexture, true, varName, sampleType, viewDim, isMs, "", "", "");
+}
+
+/// Builds a WebGPU `GPUBindGroupLayout` for the bindings belonging to `group` with `visibility`.
+GPUBindGroupLayout buildBindGroupLayout(WGPUDevice device, Vector<WGSLBinding> bindings, i32 group, u32 visibility) {
+	Vector<GPUBindGroupLayoutEntry> entries = [];
+	for b in bindings {
+		if (b.group != group) {
+			continue;
+		}
+		switch (b.kind) {
+			case ShaderBindingKind.UniformBuffer:
+				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, buffer = GPUBufferBindingLayout(type = "uniform")));
+			case ShaderBindingKind.StorageBuffer, ShaderBindingKind.Buffer:
+				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, buffer = GPUBufferBindingLayout(type = b.readOnly ? "read-only-storage" : "storage")));
+			case ShaderBindingKind.SampledTexture, ShaderBindingKind.Texture:
+				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, texture = GPUTextureBindingLayout(sampleType = b.sampleType, viewDimension = b.viewDim, multisampled = b.multisampled)));
+			case ShaderBindingKind.StorageTexture:
+				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, storageTexture = GPUStorageTextureBindingLayout(b.storageFormat, access = b.storageAccess, viewDimension = b.viewDim)));
+			case ShaderBindingKind.Sampler:
+				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, sampler = GPUSamplerBindingLayout(type = b.samplerType)));
+		}
+	}
+	return GPUDevice_createBindGroupLayout(device, GPUBindGroupLayoutDescriptor(entries));
+}
+
+GPUTextureDimension dimensionFromView(string viewDim) {
+	switch (viewDim) {
+		case "1d":
+			return GPUTextureDimension.D1;
+		case "2d-array":
+			return GPUTextureDimension.D2Array;
+		case "3d":
+			return GPUTextureDimension.D3;
+		case "cube":
+			return GPUTextureDimension.Cube;
+		default:
+			return GPUTextureDimension.D2;
+	}
+}
+
+ShaderNumberKind numbersFromSampleType(string sampleType) {
+	switch (sampleType) {
+		case "sint":
+			return ShaderNumberKind.Int;
+		case "uint":
+			return ShaderNumberKind.Uint;
+		case "depth":
+			return ShaderNumberKind.Depth;
+		default:
+			return ShaderNumberKind.Float;
+	}
+}
+
+/// Converts reflected WGSL bindings into `GPUBindingNeed` entries for `GPUPipelineFacts`.
+void appendWGSLNeeds(Vector<GPUBindingNeed> out, Vector<WGSLBinding> bindings, string code, BindingStage stage) {
+	for b in bindings {
+		ShaderTextureShape? shape = null;
+		u32 samplers = 0;
+		bool? compares = null;
+		if (b.kind == ShaderBindingKind.SampledTexture) {
+			shape = ShaderTextureShape(dimensionFromView(b.viewDim), numbersFromSampleType(b.sampleType), b.multisampled);
+			samplers = findSampledSamplers(code, b.varName, bindings);
+		} else if (b.kind == ShaderBindingKind.StorageTexture) {
+			shape = ShaderTextureShape(dimensionFromView(b.viewDim), format = webgpuFormatFromName(b.storageFormat));
+		} else if (b.kind == ShaderBindingKind.Sampler) {
+			compares = b.samplerType == "comparison";
+		}
+		out.push(GPUBindingNeed(stage, b.binding, b.kind, b.readOnly, texture = shape, samplers = samplers, compares = compares));
+	}
+}

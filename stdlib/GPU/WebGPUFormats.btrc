@@ -1,0 +1,385 @@
+//! WebGPUFormats: WebGPU enum strings, usage bitmasks, and format capability tables.
+
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FormatSupport;
+import Library.GPU.Settings;
+
+/// Standard WebGPU `GPUBufferUsage`, `GPUTextureUsage`, `GPUShaderStage`, and `GPUMapMode` bitmasks.
+const u32 WGPU_BUF_MAP_READ = 0x0001;
+const u32 WGPU_BUF_MAP_WRITE = 0x0002;
+const u32 WGPU_BUF_COPY_SRC = 0x0004;
+const u32 WGPU_BUF_COPY_DST = 0x0008;
+const u32 WGPU_BUF_INDEX = 0x0010;
+const u32 WGPU_BUF_VERTEX = 0x0020;
+const u32 WGPU_BUF_UNIFORM = 0x0040;
+const u32 WGPU_BUF_STORAGE = 0x0080;
+const u32 WGPU_BUF_INDIRECT = 0x0100;
+
+const u32 WGPU_TEX_COPY_SRC = 0x01;
+const u32 WGPU_TEX_COPY_DST = 0x02;
+const u32 WGPU_TEX_BINDING = 0x04;
+const u32 WGPU_TEX_STORAGE = 0x08;
+const u32 WGPU_TEX_RENDER = 0x10;
+
+const u32 WGPU_STAGE_VERTEX = 0x1;
+const u32 WGPU_STAGE_FRAGMENT = 0x2;
+const u32 WGPU_STAGE_COMPUTE = 0x4;
+
+const u32 WGPU_MAP_READ = 0x0001;
+const u32 WGPU_MAP_WRITE = 0x0002;
+
+/// `GPUBlendFactor` string for WebGPU.
+string webgpuBlendFactor(GPUBlendFactor value) {
+	switch (value) {
+		case GPUBlendFactor.Zero:
+			return "zero";
+		case GPUBlendFactor.One:
+			return "one";
+		case GPUBlendFactor.SrcColor:
+			return "src";
+		case GPUBlendFactor.OneMinusSrcColor:
+			return "one-minus-src";
+		case GPUBlendFactor.SrcAlpha:
+			return "src-alpha";
+		case GPUBlendFactor.OneMinusSrcAlpha:
+			return "one-minus-src-alpha";
+		case GPUBlendFactor.DstColor:
+			return "dst";
+		case GPUBlendFactor.OneMinusDstColor:
+			return "one-minus-dst";
+		case GPUBlendFactor.DstAlpha:
+			return "dst-alpha";
+		case GPUBlendFactor.OneMinusDstAlpha:
+			return "one-minus-dst-alpha";
+		case GPUBlendFactor.SrcAlphaSaturated:
+			return "src-alpha-saturated";
+		case GPUBlendFactor.ConstantColor:
+			return "constant";
+		case GPUBlendFactor.OneMinusConstantColor:
+			return "one-minus-constant";
+	}
+}
+
+/// `GPUBlendOperation` string for WebGPU.
+string webgpuBlendOp(GPUBlendOp value) {
+	switch (value) {
+		case GPUBlendOp.Add:
+			return "add";
+		case GPUBlendOp.Subtract:
+			return "subtract";
+		case GPUBlendOp.ReverseSubtract:
+			return "reverse-subtract";
+		case GPUBlendOp.Min:
+			return "min";
+		case GPUBlendOp.Max:
+			return "max";
+	}
+}
+
+/// `GPUCompareFunction` string for WebGPU.
+string webgpuCompareOp(GPUCompareOp value) {
+	switch (value) {
+		case GPUCompareOp.Never:
+			return "never";
+		case GPUCompareOp.Less:
+			return "less";
+		case GPUCompareOp.Equal:
+			return "equal";
+		case GPUCompareOp.LessEqual:
+			return "less-equal";
+		case GPUCompareOp.Greater:
+			return "greater";
+		case GPUCompareOp.NotEqual:
+			return "not-equal";
+		case GPUCompareOp.GreaterEqual:
+			return "greater-equal";
+		case GPUCompareOp.Always:
+			return "always";
+	}
+}
+
+/// `GPUCullMode` string for WebGPU.
+string webgpuCullMode(GPUCullMode value) {
+	switch (value) {
+		case GPUCullMode.None:
+			return "none";
+		case GPUCullMode.Front:
+			return "front";
+		case GPUCullMode.Back:
+			return "back";
+	}
+}
+
+/// `GPUPrimitiveTopology` string for WebGPU.
+string webgpuTopology(GPUTopology value) {
+	switch (value) {
+		case GPUTopology.PointList:
+			return "point-list";
+		case GPUTopology.LineList:
+			return "line-list";
+		case GPUTopology.LineStrip:
+			return "line-strip";
+		case GPUTopology.TriangleList:
+			return "triangle-list";
+		case GPUTopology.TriangleStrip:
+			return "triangle-strip";
+	}
+}
+
+/// `GPULoadOp` string for WebGPU (`DontCare` maps to `"clear"`).
+string webgpuLoadOp(GPULoadOp value) {
+	switch (value) {
+		case GPULoadOp.Load:
+			return "load";
+		case GPULoadOp.Clear, GPULoadOp.DontCare:
+			return "clear";
+	}
+}
+
+/// `GPUStoreOp` string for WebGPU.
+string webgpuStoreOp(GPUStoreOp value) {
+	switch (value) {
+		case GPUStoreOp.Store:
+			return "store";
+		case GPUStoreOp.DontCare:
+			return "discard";
+	}
+}
+
+/// `GPUFilterMode` / `GPUMipmapFilterMode` string for WebGPU.
+string webgpuFilterMode(GPUFilterMode value) {
+	switch (value) {
+		case GPUFilterMode.Nearest:
+			return "nearest";
+		case GPUFilterMode.Linear:
+			return "linear";
+	}
+}
+
+/// `GPUAddressMode` string for WebGPU.
+string webgpuAddressMode(GPUAddressMode value) {
+	switch (value) {
+		case GPUAddressMode.ClampToEdge, GPUAddressMode.ClampToBorder:
+			return "clamp-to-edge";
+		case GPUAddressMode.Repeat:
+			return "repeat";
+		case GPUAddressMode.MirrorRepeat:
+			return "mirror-repeat";
+	}
+}
+
+/// `GPUVertexFormat` string for WebGPU.
+string webgpuVertexFormat(VertexFormat format) {
+	switch (format) {
+		case VertexFormat.Float:
+			return "float32";
+		case VertexFormat.Float2:
+			return "float32x2";
+		case VertexFormat.Float3:
+			return "float32x3";
+		case VertexFormat.Float4:
+			return "float32x4";
+		case VertexFormat.Int:
+			return "sint32";
+		case VertexFormat.Int2:
+			return "sint32x2";
+		case VertexFormat.Int3:
+			return "sint32x3";
+		case VertexFormat.Int4:
+			return "sint32x4";
+		case VertexFormat.Uint:
+			return "uint32";
+		case VertexFormat.Uint2:
+			return "uint32x2";
+		case VertexFormat.Uint3:
+			return "uint32x3";
+		case VertexFormat.Uint4:
+			return "uint32x4";
+		case VertexFormat.Uchar4Unorm:
+			return "unorm8x4";
+		case VertexFormat.Half2:
+			return "float16x2";
+		case VertexFormat.Half4:
+			return "float16x4";
+		case VertexFormat.Ushort2Unorm:
+			return "unorm16x2";
+		case VertexFormat.Ushort4Unorm:
+			return "unorm16x4";
+		case VertexFormat.Snorm8x4:
+			return "snorm8x4";
+		case VertexFormat.Unorm10_10_10_2:
+			return "unorm10-10-10-2";
+	}
+}
+
+/// `GPUVertexStepMode` string for WebGPU.
+string webgpuVertexStepMode(VertexStepMode value) {
+	switch (value) {
+		case VertexStepMode.PerVertex:
+			return "vertex";
+		case VertexStepMode.PerInstance:
+			return "instance";
+	}
+}
+
+/// `GPUFrontFace` string for WebGPU.
+string webgpuFrontFace(FrontFaceWinding value) {
+	switch (value) {
+		case FrontFaceWinding.CounterClockwise:
+			return "ccw";
+		case FrontFaceWinding.Clockwise:
+			return "cw";
+	}
+}
+
+/// `GPUStencilOperation` string for WebGPU.
+string webgpuStencilOp(GPUStencilOp value) {
+	switch (value) {
+		case GPUStencilOp.Keep:
+			return "keep";
+		case GPUStencilOp.Zero:
+			return "zero";
+		case GPUStencilOp.Replace:
+			return "replace";
+		case GPUStencilOp.IncrementClamp:
+			return "increment-clamp";
+		case GPUStencilOp.DecrementClamp:
+			return "decrement-clamp";
+		case GPUStencilOp.Invert:
+			return "invert";
+		case GPUStencilOp.IncrementWrap:
+			return "increment-wrap";
+		case GPUStencilOp.DecrementWrap:
+			return "decrement-wrap";
+	}
+}
+
+/// `GPUTextureDimension` string for WebGPU texture creation.
+string webgpuTextureDimension(GPUTextureDimension value) {
+	switch (value) {
+		case GPUTextureDimension.D1:
+			return "1d";
+		case GPUTextureDimension.D2, GPUTextureDimension.D2Array, GPUTextureDimension.Cube:
+			return "2d";
+		case GPUTextureDimension.D3:
+			return "3d";
+	}
+}
+
+/// `GPUTextureViewDimension` string for WebGPU texture views.
+string webgpuViewDimension(GPUTextureDimension value) {
+	switch (value) {
+		case GPUTextureDimension.D1:
+			return "1d";
+		case GPUTextureDimension.D2:
+			return "2d";
+		case GPUTextureDimension.D2Array:
+			return "2d-array";
+		case GPUTextureDimension.D3:
+			return "3d";
+		case GPUTextureDimension.Cube:
+			return "cube";
+	}
+}
+
+/// `PredefinedColorSpace` string for WebGPU canvas configuration.
+string webgpuColorSpace(GPUColorSpace value) {
+	switch (value) {
+		case GPUColorSpace.DisplayP3:
+			return "display-p3";
+		default:
+			return "srgb";
+	}
+}
+
+/// Maps `BUFFER_USAGE_*` flags to WebGPU `GPUBufferUsage` flags.
+/// Main buffers always include `COPY_SRC | COPY_DST` and never `MAP_*`, since WebGPU forbids mixing `MAP_*` with shader usages.
+u32 webgpuBufferUsage(u32 usage) {
+	u32 out = WGPU_BUF_COPY_SRC | WGPU_BUF_COPY_DST;
+	if ((usage & BUFFER_USAGE_VERTEX) != 0) {
+		out |= WGPU_BUF_VERTEX;
+	}
+	if ((usage & BUFFER_USAGE_INDEX) != 0) {
+		out |= WGPU_BUF_INDEX;
+	}
+	if ((usage & BUFFER_USAGE_UNIFORM) != 0) {
+		out |= WGPU_BUF_UNIFORM;
+	}
+	if ((usage & BUFFER_USAGE_STORAGE) != 0) {
+		out |= WGPU_BUF_STORAGE;
+	}
+	return out;
+}
+
+/// Maps `TEXTURE_USAGE_*` flags to WebGPU `GPUTextureUsage` flags.
+u32 webgpuTextureUsage(u32 usage, bool needsMipRender) {
+	u32 out = 0;
+	if ((usage & TEXTURE_USAGE_COPY_SRC) != 0) {
+		out |= WGPU_TEX_COPY_SRC;
+	}
+	if ((usage & TEXTURE_USAGE_COPY_DST) != 0) {
+		out |= WGPU_TEX_COPY_DST;
+	}
+	if ((usage & TEXTURE_USAGE_SAMPLED) != 0) {
+		out |= WGPU_TEX_BINDING;
+	}
+	if ((usage & TEXTURE_USAGE_STORAGE) != 0) {
+		out |= WGPU_TEX_STORAGE;
+	}
+	if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
+		out |= WGPU_TEX_RENDER;
+	}
+	if (needsMipRender) {
+		out |= WGPU_TEX_RENDER | WGPU_TEX_BINDING;
+	}
+	return out;
+}
+
+/// Format support table for a WebGPU device with optional features.
+GPUFormatSupport webgpuFormatSupport(GPUFormat format, bool float32Filterable, bool depth32Stencil8) {
+	GPUFormatSupport base = promisedFormatSupport(format);
+	if (float32Filterable && (format == GPUFormat.R32Float || format == GPUFormat.RG32Float || format == GPUFormat.RGBA32Float)) {
+		return GPUFormatSupport(base.usages, base.sampleCounts, canFilter = true, canBlend = base.canBlend, canResolve = base.canResolve);
+	}
+	if (depth32Stencil8 && format == GPUFormat.D32FloatStencil8) {
+		return GPUFormatSupport(COPY_USAGES | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, 5, canFilter = false, canBlend = false, canResolve = false);
+	}
+	return base;
+}
+
+/// Maps a WGSL storage texture format name back to `GPUFormat`, or null if unknown.
+GPUFormat? webgpuFormatFromName(string name) {
+	switch (name) {
+		case "r8unorm":
+			return GPUFormat.R8Unorm;
+		case "rg8unorm":
+			return GPUFormat.RG8Unorm;
+		case "rgba8unorm":
+			return GPUFormat.RGBA8Unorm;
+		case "bgra8unorm":
+			return GPUFormat.BGRA8Unorm;
+		case "r16float":
+			return GPUFormat.R16Float;
+		case "rg16float":
+			return GPUFormat.RG16Float;
+		case "rgba16float":
+			return GPUFormat.RGBA16Float;
+		case "r32float":
+			return GPUFormat.R32Float;
+		case "rg32float":
+			return GPUFormat.RG32Float;
+		case "rgba32float":
+			return GPUFormat.RGBA32Float;
+		case "r32uint":
+			return GPUFormat.R32Uint;
+		case "rg32uint":
+			return GPUFormat.RG32Uint;
+		case "rgba32uint":
+			return GPUFormat.RGBA32Uint;
+		case "r32sint":
+			return GPUFormat.R32Sint;
+		default:
+			return null;
+	}
+}

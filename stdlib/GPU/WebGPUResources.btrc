@@ -1,0 +1,290 @@
+//! WebGPUResources: tracked native WebGPU handles, push-constant staging buffer, and mipmap blit cache.
+
+import Library.Core.Collections.Handle;
+import Library.Core.Collections.HandleMap;
+import Library.GPU.Command;
+import Library.GPU.Device;
+import Library.GPU.Format;
+import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
+import Library.GPU.FrameClock;
+import Library.GPU.RawWebGPU;
+import Library.GPU.RenderPassDesc;
+import Library.GPU.Settings;
+import Library.GPU.WebGPUFormats;
+import Library.GPU.WebGPUShaders;
+
+const i64 WEBGPU_PUSH_ALIGN = 256;
+
+/// Native WebGPU buffer and size bookkeeping.
+class WebGPUBufferData {
+	const WGPUBuffer raw;
+	const i64 byteLength;
+	const i64 allocLength;
+	const u32 usage;
+
+	WebGPUBufferData(WGPUBuffer raw, i64 byteLength, i64 allocLength, u32 usage) {
+		self.raw = raw;
+		self.byteLength = byteLength;
+		self.allocLength = allocLength;
+		self.usage = usage;
+	}
+}
+
+/// Native WebGPU texture, default view, and mip layout.
+class WebGPUTextureData {
+	const WGPUTexture raw;
+	const GPUTextureView defaultView;
+	const GPUTextureDesc desc;
+	const Vector<MipLevelLayout> mips;
+	const i64 layerBytes;
+	const i64 totalBytes;
+
+	WebGPUTextureData(WGPUTexture raw, GPUTextureView defaultView, GPUTextureDesc desc, Vector<MipLevelLayout> mips, i64 layerBytes, i64 totalBytes) {
+		self.raw = raw;
+		self.defaultView = defaultView;
+		self.desc = desc;
+		self.mips = mips;
+		self.layerBytes = layerBytes;
+		self.totalBytes = totalBytes;
+	}
+}
+
+/// Shared WebGPU device state referenced by both `WebGPUBackend` and `WebGPUSwapchain`.
+class WebGPUState {
+	const WGPUDevice rawDevice;
+	const WGPUQueue rawQueue;
+	const bool hasFloat32Filterable;
+	const bool hasDepth32Stencil8;
+	const i32 maxTextureDimension2D;
+	const i64 maxBufferBytes;
+	const HandleMap<GPUTexture, WebGPUTextureData> textures = HandleMap<GPUTexture, WebGPUTextureData>();
+	const FinishTimes finishTimes = FinishTimes();
+	i64 submittedTicket = 0;
+	i64 completedTicket = 0;
+	bool isClosed = false;
+
+	WebGPUState(WGPUDevice rawDevice, WGPUQueue rawQueue, bool float32Filterable, bool depth32Stencil8, i32 maxTex2D, i64 maxBufBytes) {
+		self.rawDevice = rawDevice;
+		self.rawQueue = rawQueue;
+		self.hasFloat32Filterable = float32Filterable;
+		self.hasDepth32Stencil8 = depth32Stencil8;
+		self.maxTextureDimension2D = maxTex2D;
+		self.maxBufferBytes = maxBufBytes;
+	}
+
+	GPUFormatSupport formatSupport(GPUFormat format) {
+		return webgpuFormatSupport(format, self.hasFloat32Filterable, self.hasDepth32Stencil8);
+	}
+
+	WebGPUTextureData allocateTexture(GPUTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {
+		bool is3d = desc.dimension == GPUTextureDimension.D3;
+		var (mips, layerBytes) = buildMipChain(desc.width, desc.height, is3d ? desc.depthOrArrayLayers : 1, desc.mipLevels, desc.format, rowPitchAlignment, desc.dimension);
+		i64 sampleBytes = is3d ? layerBytes : checkedMulPositive(layerBytes, i64(desc.depthOrArrayLayers), "texture array bytes");
+		i64 total = checkedTextureBytes(sampleBytes, desc.sampleCount, maxMemoryBytes);
+		GPUFormatSupport supp = self.formatSupport(desc.format);
+		bool needsMip = desc.mipLevels > 1 && desc.sampleCount == 1 && supp.canFilter && (supp.usages & TEXTURE_USAGE_RENDER_TARGET) != 0;
+		GPUExtent3DDict extent = GPUExtent3DDict(u32(desc.width), u32(desc.height), u32(desc.depthOrArrayLayers));
+		WGPUTexture raw = GPUDevice_createTexture(self.rawDevice, GPUTextureDescriptor(
+			extent, webgpuFormatName(desc.format), webgpuTextureUsage(desc.usage, needsMip),
+			label = desc.label, mipLevelCount = u32(desc.mipLevels), sampleCount = u32(desc.sampleCount), dimension = webgpuTextureDimension(desc.dimension),
+		));
+		GPUTextureView view = GPUTexture_createView(raw, GPUTextureViewDescriptor(dimension = webgpuViewDimension(desc.dimension)));
+		return WebGPUTextureData(raw, view, desc, mips, is3d ? 0 : layerBytes, total);
+	}
+
+	void replaceTexture(Handle<GPUTexture> id, WebGPUTextureData replacement) {
+		WebGPUTextureData? old = self.textures[id];
+		if (old != null) {
+			try {
+				GPUTexture_destroy(old.raw);
+			} catch (IError ignored) {}
+		}
+		self.textures[id] = replacement;
+	}
+
+	@noThrow void forgetTexture(Handle<GPUTexture> id) {
+		WebGPUTextureData? old = self.textures[id];
+		if (old != null) {
+			try {
+				GPUTexture_destroy(old.raw);
+			} catch (IError ignored) {}
+			self.textures.remove(id);
+		}
+	}
+}
+
+/// Compiled WebGPU compute pipeline and its reflected bind group 0 layout.
+class WebGPUComputePipelineData {
+	const WGPUComputePipeline raw;
+	const GPUBindGroupLayout group0;
+	const Vector<WGSLBinding> bindings;
+
+	WebGPUComputePipelineData(WGPUComputePipeline raw, GPUBindGroupLayout group0, Vector<WGSLBinding> bindings) {
+		self.raw = raw;
+		self.group0 = group0;
+		self.bindings = bindings;
+	}
+}
+
+/// Compiled WebGPU render pipeline and its reflected vertex (group 0) and pixel (group 1) layouts.
+class WebGPURenderPipelineData {
+	const WGPURenderPipeline raw;
+	const GPUBindGroupLayout group0;
+	const GPUBindGroupLayout? group1;
+	const Vector<WGSLBinding> vertexBindings;
+	const Vector<WGSLBinding> pixelBindings;
+
+	WebGPURenderPipelineData(WGPUDevice _dev, WGPURenderPipeline raw, GPUBindGroupLayout group0, GPUBindGroupLayout? group1, Vector<WGSLBinding> vertexBindings, Vector<WGSLBinding> pixelBindings) {
+		self.raw = raw;
+		self.group0 = group0;
+		self.group1 = group1;
+		self.vertexBindings = vertexBindings;
+		self.pixelBindings = pixelBindings;
+	}
+}
+
+/// Staging buffer holding all aligned push-constant slices for a submission.
+class WebGPUPushPool {
+	private WGPUDevice device;
+	private WGPUQueue queue;
+	WGPUBuffer? buffer = null;
+	i64 capacity = 0;
+	const Vector<i64> offsets = [];
+	const Vector<i64> sizes = [];
+
+	WebGPUPushPool(WGPUDevice device, WGPUQueue queue) {
+		self.device = device;
+		self.queue = queue;
+	}
+
+	/// Packs all push-constant slices in `list` into `self.buffer` with 256-byte aligned offsets.
+	void upload(CommandList list) {
+		self.offsets.clear();
+		self.sizes.clear();
+		if (list.pushes.isEmpty) {
+			return;
+		}
+		i64 total = 0;
+		for place in list.pushes {
+			i64 padded = Math.max(16, Math.alignUp(place.length, 16));
+			self.offsets.push(total);
+			self.sizes.push(padded);
+			total += Math.alignUp(padded, WEBGPU_PUSH_ALIGN);
+		}
+		WGPUBuffer? buf = self.buffer;
+		if (buf == null || total > self.capacity) {
+			if (buf != null) {
+				GPUBuffer_destroy(buf);
+			}
+			i64 alloc = Math.max(total, 4096);
+			u32 usage = WGPU_BUF_UNIFORM | WGPU_BUF_STORAGE | WGPU_BUF_COPY_DST;
+			buf = GPUDevice_createBuffer(self.device, GPUBufferDescriptor(u64(alloc), usage, label = "btrc_push_constants"));
+			self.buffer = buf;
+			self.capacity = alloc;
+		}
+		MemoryRange<u8> staged = MemoryRange.allocate<u8>(total);
+		for (i64 i = 0; i < list.pushes.length; i += 1) {
+			PushPlace place = list.pushes[i];
+			staged.copyRange(self.offsets[i], list.pushBytes, place.offset, place.length);
+		}
+		GPUQueue_writeBuffer(self.queue, buf, 0, staged, 0, u64(total));
+	}
+
+	@noThrow void close() {
+		WGPUBuffer? buf = self.buffer;
+		if (buf != null) {
+			try {
+				GPUBuffer_destroy(buf);
+			} catch (IError ignored) {}
+			self.buffer = null;
+			self.capacity = 0;
+		}
+	}
+}
+
+/// Lazily creates and caches per-format fullscreen blit pipelines for `generateMipmaps`.
+class WebGPUMipmapCache {
+	private WGPUDevice device;
+	private GPUShaderModule? shader = null;
+	private WGPUSampler? sampler = null;
+	private GPUBindGroupLayout? layout = null;
+	private GPUPipelineLayout? pipeLayout = null;
+	private const Map<u8, WGPURenderPipeline> pipelines = {};
+
+	WebGPUMipmapCache(WGPUDevice device) {
+		self.device = device;
+	}
+
+	private void ensureBase() {
+		if (self.shader != null) {
+			return;
+		}
+		self.shader = GPUDevice_createShaderModule(self.device, GPUShaderModuleDescriptor(MIPMAP_BLIT_WGSL, label = "btrc_mipmap_blit"));
+		self.sampler = GPUDevice_createSampler(self.device, GPUSamplerDescriptor(magFilter = "linear", minFilter = "linear"));
+		Vector<GPUBindGroupLayoutEntry> entries = [
+			GPUBindGroupLayoutEntry(0, WGPU_STAGE_FRAGMENT, texture = GPUTextureBindingLayout(sampleType = "float", viewDimension = "2d")),
+			GPUBindGroupLayoutEntry(1, WGPU_STAGE_FRAGMENT, sampler = GPUSamplerBindingLayout(type = "filtering")),
+		];
+		GPUBindGroupLayout bgl = GPUDevice_createBindGroupLayout(self.device, GPUBindGroupLayoutDescriptor(entries));
+		self.layout = bgl;
+		self.pipeLayout = GPUDevice_createPipelineLayout(self.device, GPUPipelineLayoutDescriptor([bgl]));
+	}
+
+	private WGPURenderPipeline pipelineFor(GPUFormat format) {
+		self.ensureBase();
+		u8 key = u8(format);
+		WGPURenderPipeline? found = self.pipelines[key];
+		if (found != null) {
+			return found;
+		}
+		GPUShaderModule? mod = self.shader;
+		GPUPipelineLayout? pl = self.pipeLayout;
+		if (mod == null || pl == null) {
+			throw StateError("mipmap shader initialization failed");
+		}
+		GPUVertexState vs = GPUVertexState(mod, entryPoint = "mip_vs");
+		GPUFragmentState fs = GPUFragmentState(mod, [GPUColorTargetState(webgpuFormatName(format))], entryPoint = "mip_fs");
+		WGPURenderPipeline made = GPUDevice_createRenderPipeline(self.device, GPURenderPipelineDescriptor(pl, vs, fragment = fs, label = "btrc_mipmap_blit"));
+		self.pipelines[key] = made;
+		return made;
+	}
+
+	/// Generates mip levels `1..mipLevels-1` for every layer of `tex` on `enc`.
+	void generate(WGPUCommandEncoder enc, WebGPUTextureData tex) {
+		if (tex.desc.mipLevels <= 1) {
+			return;
+		}
+		WGPURenderPipeline pipe = self.pipelineFor(tex.desc.format);
+		GPUBindGroupLayout? bgl = self.layout;
+		WGPUSampler? samp = self.sampler;
+		if (bgl == null || samp == null) {
+			return;
+		}
+		for (i32 layer = 0; layer < tex.desc.depthOrArrayLayers; layer += 1) {
+			for (i32 mip = 1; mip < tex.desc.mipLevels; mip += 1) {
+				GPUTextureView srcView = GPUTexture_createView(tex.raw, GPUTextureViewDescriptor(dimension = "2d", baseMipLevel = u32(mip - 1), mipLevelCount = 1, baseArrayLayer = u32(layer), arrayLayerCount = 1));
+				GPUTextureView dstView = GPUTexture_createView(tex.raw, GPUTextureViewDescriptor(dimension = "2d", baseMipLevel = u32(mip), mipLevelCount = 1, baseArrayLayer = u32(layer), arrayLayerCount = 1));
+				Vector<GPUBindGroupEntry> entries = [
+					GPUBindGroupEntry(0, GPUBindingResource.GPUTextureView(srcView)),
+					GPUBindGroupEntry(1, GPUBindingResource.WGPUSampler(samp)),
+				];
+				GPUBindGroup group = GPUDevice_createBindGroup(self.device, GPUBindGroupDescriptor(bgl, entries));
+				GPURenderPassColorAttachment att = GPURenderPassColorAttachment(dstView, "clear", "store", clearValue = GPUColorDict(0.0, 0.0, 0.0, 0.0));
+				GPURenderPassEncoder pass = GPUCommandEncoder_beginRenderPass(enc, GPURenderPassDescriptor([att]));
+				GPURenderPassEncoder_setPipeline(pass, pipe);
+				GPURenderPassEncoder_setBindGroup(pass, 0, group);
+				GPURenderPassEncoder_draw(pass, 3);
+				GPURenderPassEncoder_end(pass);
+			}
+		}
+	}
+
+	@noThrow void close() {
+		self.pipelines.clear();
+		self.shader = null;
+		self.sampler = null;
+		self.layout = null;
+		self.pipeLayout = null;
+	}
+}
