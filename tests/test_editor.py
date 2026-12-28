@@ -620,10 +620,21 @@ class EditorServer(unittest.TestCase):
                 "[Content_Types].xml", "extension.vsixmanifest", *(f"extension/{name}" for name in (
                     *files, "package.json", "grammar.json", "language.json"))])
             self.assertEqual(archive.read("extension/icon.png"), files["icon.png"])
-            identity = ElementTree.fromstring(archive.read("extension.vsixmanifest")).find("*/{*}Identity")
+            manifest_xml = ElementTree.fromstring(archive.read("extension.vsixmanifest"))
+            identity = manifest_xml.find("*/{*}Identity")
+            categories = manifest_xml.findtext("*/{*}Categories")
             ElementTree.fromstring(archive.read("[Content_Types].xml"))
         self.assertEqual([identity.get(name) for name in ("Id", "Version", "Publisher")],
                          [about[name] for name in ("name", "version", "publisher")])
+        self.assertEqual(categories, ",".join(about["categories"]))
+        self.assertIn({"command": "btrc.restart", "title": "Restart the Language Server", "category": "btrc"},
+                      about["contributes"]["commands"])
+        untrusted = about["capabilities"]["untrustedWorkspaces"]
+        self.assertEqual((untrusted["supported"], untrusted["restrictedConfigurations"]), ("limited", ["btrc.path"]))
+        self.assertEqual(about["contributes"]["configuration"]["properties"]["btrc.path"]["scope"], "machine-overridable")
+        launch_props = about["contributes"]["debuggers"][0]["configurationAttributes"]["launch"]["properties"]
+        self.assertEqual((launch_props["env"]["type"], launch_props["env"]["additionalProperties"], launch_props["env"]["default"]),
+                         ("object", {"type": "string"}, {}))
         for name in ("main", "icon"):
             self.assertIn(Path(about[name]).name, files)
 

@@ -21,6 +21,7 @@ JSONValue debugger() {
 		"package": setting("string", JSONValue.Text("${workspaceFolder}"), "The folder of the package to run"),
 		"args": JSONValue.Object({"type": JSONValue.Text("array"), "items": JSONValue.Object({"type": JSONValue.Text("string")}), "default": JSONValue.Array([]), "description": JSONValue.Text("The program's arguments")}),
 		"cwd": setting("string", JSONValue.Text("${workspaceFolder}"), "The folder that the program starts in"),
+		"env": JSONValue.Object({"type": JSONValue.Text("object"), "additionalProperties": JSONValue.Object({"type": JSONValue.Text("string")}), "default": JSONValue.Object({}), "description": JSONValue.Text("Environment variables for the program")}),
 		"stopOnEntry": setting("boolean", JSONValue.Bool(false), "Stops before the first line of the program"),
 	});
 	return JSONValue.Object({
@@ -48,8 +49,12 @@ JSONValue aboutExtension() {
 		"main": JSONValue.Text(f"./{CLIENT}"),
 		"activationEvents": listOf(["onLanguage:btrc", "onDebugResolve:btrc"]),
 		"capabilities": JSONValue.Object({
-			// The server builds the package and runs its tests.
-			"untrustedWorkspaces": JSONValue.Object({"supported": JSONValue.Bool(false), "description": JSONValue.Text("The server runs programs of the folder.")}),
+			// The server checks code in untrusted folders, and runs no path that the folder itself names.
+			"untrustedWorkspaces": JSONValue.Object({
+				"supported": JSONValue.Text("limited"),
+				"restrictedConfigurations": listOf(["btrc.path"]),
+				"description": JSONValue.Text("The server runs programs of the folder."),
+			}),
 			"virtualWorkspaces": JSONValue.Bool(false),
 		}),
 		"contributes": JSONValue.Object({
@@ -60,7 +65,10 @@ JSONValue aboutExtension() {
 			"grammars": JSONValue.Array([JSONValue.Object({
 				"language": JSONValue.Text("btrc"), "scopeName": JSONValue.Text("source.btrc"), "path": JSONValue.Text("./grammar.json"),
 			})]),
-			"commands": JSONValue.Array([commandOf("btrc.live", "Run and Reload on Save"), commandOf("btrc.stopLive", "Stop the Running Program")]),
+			"commands": JSONValue.Array([
+				commandOf("btrc.live", "Run and Reload on Save"), commandOf("btrc.stopLive", "Stop the Running Program"),
+				commandOf("btrc.restart", "Restart the Language Server"),
+			]),
 			"breakpoints": JSONValue.Array([JSONValue.Object({"language": JSONValue.Text("btrc")})]),
 			"debuggers": JSONValue.Array([debugger()]),
 			"configurationDefaults": JSONValue.Object({"[btrc]": JSONValue.Object({
@@ -68,7 +76,10 @@ JSONValue aboutExtension() {
 				"editor.formatOnSave": JSONValue.Bool(true), "editor.insertSpaces": JSONValue.Bool(false), "editor.tabSize": JSONValue.Int(4),
 			})}),
 			"configuration": JSONValue.Object({"title": JSONValue.Text("btrc"), "properties": JSONValue.Object({
-				"btrc.path": setting("string", JSONValue.Text("btrc-build"), "The path of btrc-build, which has the server and the debugger"),
+				"btrc.path": JSONValue.Object({
+					"type": JSONValue.Text("string"), "default": JSONValue.Text("btrc-build"), "scope": JSONValue.Text("machine-overridable"),
+					"description": JSONValue.Text("The path of btrc-build, which has the server and the debugger"),
+				}),
 				"btrc.trace.server": JSONValue.Object({
 					"type": JSONValue.Text("string"), "enum": listOf(["off", "messages", "verbose"]), "default": JSONValue.Text("off"),
 					"description": JSONValue.Text("Shows the messages of the server and how long each answer took"),

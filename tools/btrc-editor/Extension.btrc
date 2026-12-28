@@ -51,9 +51,14 @@ string packExtension(string folder) {
 	string version = package["version"].text;
 	checkFileToken("name", name);
 	checkFileToken("version", version);
+	Vector<string> categoryList = [];
+	for each in package["categories"].items {
+		categoryList.push(each.text);
+	}
+	string categories = categoryList.isEmpty ? "Programming Languages" : string.join(categoryList, ",");
 	ZipWriter archive = ZipWriter();
 	archive.addText("[Content_Types].xml", CONTENT_TYPES);
-	archive.addText("extension.vsixmanifest", f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PackageManifest Version=\"2.0.0\" xmlns=\"http://schemas.microsoft.com/developer/vsx-schema/2011\">\n<Metadata><Identity Language=\"en-US\" Id=\"{xmlEscape(name)}\" Version=\"{xmlEscape(version)}\" Publisher=\"{xmlEscape(package["publisher"].text)}\"/><DisplayName>{xmlEscape(package["displayName"].text)}</DisplayName><Description xml:space=\"preserve\">{xmlEscape(package["description"].text)}</Description><Categories>Programming Languages</Categories><Icon>extension/{xmlEscape(package["icon"].text)}</Icon><Properties><Property Id=\"Microsoft.VisualStudio.Code.Engine\" Value=\"{xmlEscape(package["engines"]["vscode"].text)}\"/></Properties></Metadata>\n<Installation><InstallationTarget Id=\"Microsoft.VisualStudio.Code\"/></Installation>\n<Dependencies/>\n<Assets><Asset Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\" Addressable=\"true\"/><Asset Type=\"Microsoft.VisualStudio.Services.Content.Details\" Path=\"extension/README.md\" Addressable=\"true\"/></Assets>\n</PackageManifest>\n");
+	archive.addText("extension.vsixmanifest", f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<PackageManifest Version=\"2.0.0\" xmlns=\"http://schemas.microsoft.com/developer/vsx-schema/2011\">\n<Metadata><Identity Language=\"en-US\" Id=\"{xmlEscape(name)}\" Version=\"{xmlEscape(version)}\" Publisher=\"{xmlEscape(package["publisher"].text)}\"/><DisplayName>{xmlEscape(package["displayName"].text)}</DisplayName><Description xml:space=\"preserve\">{xmlEscape(package["description"].text)}</Description><Categories>{xmlEscape(categories)}</Categories><Icon>extension/{xmlEscape(package["icon"].text)}</Icon><Properties><Property Id=\"Microsoft.VisualStudio.Code.Engine\" Value=\"{xmlEscape(package["engines"]["vscode"].text)}\"/></Properties></Metadata>\n<Installation><InstallationTarget Id=\"Microsoft.VisualStudio.Code\"/></Installation>\n<Dependencies/>\n<Assets><Asset Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\" Addressable=\"true\"/><Asset Type=\"Microsoft.VisualStudio.Services.Content.Details\" Path=\"extension/README.md\" Addressable=\"true\"/></Assets>\n</PackageManifest>\n");
 	for entry in Directory.list(folder) {
 		if (entry.isFile && !entry.name.startsWith(".") && !entry.name.endsWith(".vsix")) {
 			archive.addEntry(f"extension/{entry.name}", File.readBytes(entry.path));
