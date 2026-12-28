@@ -73,13 +73,13 @@ class Win32Placed {
 
 	@noThrow private i32 giveOptions(ForeignWriteView result) {
 		return self.with((reader, shown, host) => {
-			writeWord(result, IS_FOR_WINDOW);
+			reader.writeWord(result, IS_FOR_WINDOW);
 		});
 	}
 
 	@noThrow private i32 giveNone(ForeignWriteView result) {
 		return self.with((reader, shown, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 		});
 	}
 
@@ -96,7 +96,7 @@ class Win32Placed {
 
 	@noThrow private i32 giveHost(ForeignWriteView result) {
 		return self.with((reader, shown, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			var window = shown.readWindowOf(self.node);
 			if (window != null) {
 				hostOfWindow(window, result.rawAddress());
@@ -127,7 +127,7 @@ class Win32Placed {
 	/// What is in the window comes from the window itself.
 	@noThrow private i32 giveNext(i32 way, ForeignWriteView result) {
 		return self.with((reader, shown, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			if (way != UIA_FIRST_CHILD && way != UIA_LAST_CHILD) {
 				reader.giveBeside(host, self.node, way, result);
 			}
@@ -136,7 +136,7 @@ class Win32Placed {
 
 	@noThrow private i32 givePlace(ForeignWriteView result) {
 		return self.with((reader, shown, host) => {
-			writePlace(result, shown.readPlaceOf(self.node));
+			reader.writePlace(result, shown.readPlaceOf(self.node));
 		});
 	}
 

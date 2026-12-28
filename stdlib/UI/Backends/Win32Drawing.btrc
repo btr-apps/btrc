@@ -2,11 +2,11 @@
 
 import Library.Geometry.{Point, Rect};
 import Library.Image.{Color, Image, PixelFormat};
-import Library.UI.Backends.{Win32Constants, Win32Palette, Win32Text};
+import Library.UI.Backends.{Win32Constants, Win32Palette, Win32Text, Win32TextLayout};
 import Library.UI.Layout.ViewLook;
 import Library.UI.Win32.RawDirect2D;
 import Library.UI.ThemeCatalog;
-import Library.UI.View.{Canvas, ImageFit};
+import Library.UI.View.{Canvas, ImageFit, Paint};
 
 const GUID IID_ID2D1Factory = GUID(0x06152247, 0x6f50, 0x465a, [0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07]);
 const u32 D2D1_FACTORY_TYPE_SINGLE_THREADED = 0;
@@ -39,10 +39,8 @@ ID2D1Factory openDirect2D() {
 	return D2D_RECT_F(f32(area.x), f32(area.y), f32(area.right), f32(area.bottom));
 }
 
-/// The pixels of a picture as Direct2D takes them: blue first, and multiplied with their alpha.
-MemoryRange<u8> premultiplied(Image picture) {
-	i64 length = picture.width * picture.height * 4;
-	MemoryRange<u8> pixels = MemoryRange.allocate<u8>(length);
+/// Writes premultiplied BGRA pixels of `picture` into `pixels`, which must have at least `width * height * 4` bytes.
+void writePremultiplied(Image picture, MemoryRange<u8> pixels) {
 	i64 at = 0;
 	bool isPlain = picture.format == PixelFormat.RGBA8;
 	for (i64 y = 0; y < picture.height; y += 1) {
@@ -58,27 +56,62 @@ MemoryRange<u8> premultiplied(Image picture) {
 			at += 4;
 		}
 	}
-	return pixels;
 }
 
-/// A picture as one drawing has it. Another one makes it anew.
+/// A picture as one drawing has it, updated in place when a recycled slot binds another image.
 class DrawnPicture {
-	const Image picture;
+	Image? picture { get; private set; } = null;
 	private ID2D1Bitmap? made = null;
+	private i64 bitmapWidth = 0;
+	private i64 bitmapHeight = 0;
 	private i64 drawing = -1;
+	private bool isDirty = true;
 
-	DrawnPicture(Image picture) {
+	DrawnPicture(Image? picture = null) {
 		self.picture = picture;
 	}
 
-	ID2D1Bitmap on(Win32Painter painter) {
+	/// Rebinds this slot to `image` without allocating. Live video/stage images always re-upload pixels.
+	void bind(Image image, bool isLive = false) {
+		if (!isLive && self.picture === image) {
+			return;
+		}
+		self.picture = image;
+		self.isDirty = true;
+	}
+
+	/// Clears cached image and GPU bitmap references so the slot can be returned to a pool.
+	@noThrow void reset() {
+		self.picture = null;
+		self.made = null;
+		self.bitmapWidth = 0;
+		self.bitmapHeight = 0;
+		self.drawing = -1;
+		self.isDirty = true;
+	}
+
+	ID2D1Bitmap? on(Win32Painter painter) {
+		Image? image = self.picture;
+		if (image == null) {
+			return null;
+		}
 		ID2D1Bitmap? known = self.made;
 		if (known != null && self.drawing == painter.number) {
-			return known;
+			if (!self.isDirty) {
+				return known;
+			}
+			if (self.bitmapWidth == image.width && self.bitmapHeight == image.height) {
+				painter.updateBitmap(known, image);
+				self.isDirty = false;
+				return known;
+			}
 		}
-		ID2D1Bitmap made = painter.take(self.picture);
+		ID2D1Bitmap made = painter.take(image);
 		self.made = made;
+		self.bitmapWidth = image.width;
+		self.bitmapHeight = image.height;
 		self.drawing = painter.number;
+		self.isDirty = false;
 		return made;
 	}
 }
@@ -105,12 +138,13 @@ const i64 MOST_SKIPPED = 8;
 
 /// The texts and pictures of a canvas in the order of its shapes, so that the next drawing makes only what is new.
 class CanvasContent {
-	private Vector<SetText> lastTexts = [];
-	private Vector<SetText> texts = [];
+	private Vector<SetText> lastTexts = Vector<SetText>(8);
+	private Vector<SetText> texts = Vector<SetText>(8);
 	/// Those of earlier drawings that show nothing now, for the next ones that are new.
-	private const Vector<SetText> spareTexts = [];
-	private Vector<DrawnPicture> lastPictures = [];
-	private Vector<DrawnPicture> pictures = [];
+	private const Vector<SetText> spareTexts = Vector<SetText>(8);
+	private Vector<DrawnPicture> lastPictures = Vector<DrawnPicture>(4);
+	private Vector<DrawnPicture> pictures = Vector<DrawnPicture>(4);
+	private const Vector<DrawnPicture> sparePictures = Vector<DrawnPicture>(4);
 	private i64 nextText = 0;
 	private i64 nextPicture = 0;
 	private const SystemFonts fonts;
@@ -147,14 +181,29 @@ class CanvasContent {
 		}
 	}
 
+	private void skipPicturesTo(i64 end) {
+		for (i64 i = self.nextPicture; i < end; i += 1) {
+			if (self.sparePictures.length <= self.lastPictures.length) {
+				self.sparePictures.push(self.lastPictures[i]);
+			}
+		}
+	}
+
 	DrawnPicture pictureOf(Image picture) {
 		for (i64 i = self.nextPicture; i < Math.min(self.lastPictures.length, self.nextPicture + MOST_SKIPPED); i += 1) {
 			DrawnPicture known = self.lastPictures[i];
 			if (known.picture === picture) {
+				self.skipPicturesTo(i);
 				self.nextPicture = i + 1;
 				self.pictures.push(known);
 				return known;
 			}
+		}
+		DrawnPicture? spare = self.sparePictures.isEmpty ? null : self.sparePictures.removeAt(self.sparePictures.length - 1);
+		if (spare != null) {
+			spare.bind(picture);
+			self.pictures.push(spare);
+			return spare;
 		}
 		DrawnPicture made = DrawnPicture(picture);
 		self.pictures.push(made);
@@ -164,6 +213,7 @@ class CanvasContent {
 	/// Ends a drawing, and lets go of what it didn't use.
 	void finish() {
 		self.skipTo(self.lastTexts.length);
+		self.skipPicturesTo(self.lastPictures.length);
 		Vector<SetText> texts = self.lastTexts;
 		self.lastTexts = self.texts;
 		self.texts = texts;
@@ -174,6 +224,27 @@ class CanvasContent {
 		self.pictures.clear();
 		self.nextText = 0;
 		self.nextPicture = 0;
+	}
+
+	/// Releases cached items so the canvas container can be returned to a pool.
+	@noThrow void reset() {
+		try {
+			self.finish();
+			for text in self.lastTexts {
+				text.releaseLayout();
+				if (self.spareTexts.length < 32) {
+					self.spareTexts.push(text);
+				}
+			}
+			self.lastTexts.clear();
+			for pic in self.lastPictures {
+				pic.reset();
+				if (self.sparePictures.length < 16) {
+					self.sparePictures.push(pic);
+				}
+			}
+			self.lastPictures.clear();
+		} catch (IError ignored) {}
 	}
 }
 
@@ -192,10 +263,13 @@ class Win32Painter {
 	private bool isForSigns = false;
 	/// The part of the pixels that is drawn.
 	private MemoryRange<D2D_RECT_F> part = MemoryRange.allocate<D2D_RECT_F>(1);
-	private const Vector<Point> offsets = [];
-	private const Vector<Point> flatPoints = [];
-	private const Vector<f64> crossX = [];
-	private const Vector<i64> crossW = [];
+	/// Reusable premultiplied BGRA staging buffer for image uploads.
+	private MemoryRange<u8> uploadPixels = MemoryRange.allocate<u8>(0);
+	private const Vector<Point> offsets = Vector<Point>(8);
+	private const Vector<Point> flatPoints = Vector<Point>(64);
+	private const Vector<f64> crossX = Vector<f64>(32);
+	private const Vector<i64> crossW = Vector<i64>(32);
+	private const Vector<Rect> pathSpans = Vector<Rect>(64);
 
 	Win32Painter(D2DTarget target) {
 		self.target = target;
@@ -294,12 +368,26 @@ class Win32Painter {
 
 	/// Draws `text` from its top left corner `at` on.
 	void text(SetText text, Point at, Color color, f64 opacity = 1.0) {
+		TextLayout? layout = text.layout;
+		if (layout == null) {
+			return;
+		}
 		if (text.font.isForSigns != self.isForSigns) {
 			// The thin lines of a sign would get colored edges on a display for which the person has chosen those.
 			self.isForSigns = text.font.isForSigns;
 			ID2D1RenderTarget_SetTextAntialiasMode(self.target, self.isForSigns ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
 		}
-		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), text.layout.own, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+		ID2D1RenderTarget_DrawTextLayout(self.target, D2D_POINT_2F(f32(at.x), f32(at.y)), layout.own, self.of(color, opacity), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+	}
+
+	private MemoryRange<u8> premultiplyInto(Image picture) {
+		i64 length = picture.width * picture.height * 4;
+		if (self.uploadPixels.length < length) {
+			self.uploadPixels = MemoryRange.allocate<u8>(length);
+		}
+		MemoryRange<u8> slice = self.uploadPixels.sliceTo(length);
+		writePremultiplied(picture, slice);
+		return slice;
 	}
 
 	/// The pixels of `picture` for this target.
@@ -308,7 +396,12 @@ class Win32Painter {
 		how.pixelFormat = D2D1_PIXEL_FORMAT(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
 		how.dpiX = f32(PIXELS_AN_INCH);
 		how.dpiY = f32(PIXELS_AN_INCH);
-		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(picture.width), u32(picture.height)), premultiplied(picture), u32(picture.width * 4), how);
+		return ID2D1RenderTarget_CreateBitmap(self.target, D2D_SIZE_U(u32(picture.width), u32(picture.height)), self.premultiplyInto(picture), u32(picture.width * 4), how);
+	}
+
+	/// Updates an existing same-size bitmap in place with the pixels of `picture`.
+	void updateBitmap(ID2D1Bitmap bitmap, Image picture) {
+		copyBitmapPixels(bitmap, self.premultiplyInto(picture), u32(picture.width * 4));
 	}
 
 	/// Room for `width` by `height` pixels as GDI has them, which leaves the fourth byte empty.
@@ -327,8 +420,9 @@ class Win32Painter {
 	}
 
 	void picture(DrawnPicture picture, Rect area, bool hasSquares = false, f64 opacity = 1.0) {
-		if (!area.isEmpty) {
-			ID2D1RenderTarget_DrawBitmap(self.target, picture.on(self), edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, null);
+		ID2D1Bitmap? bitmap = area.isEmpty ? null : picture.on(self);
+		if (bitmap != null) {
+			ID2D1RenderTarget_DrawBitmap(self.target, bitmap, edgesOf(area), f32(opacity), hasSquares ? D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR : D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, null);
 		}
 	}
 
@@ -368,7 +462,7 @@ class Win32Painter {
 				if (!Math.isFinite(place.x + place.y + place.width + place.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				Color ink = shape.colorWith((i) => colors.of(i));
+				Color ink = shape.paint.kind == PaintKind.Ink ? colors.of(shape.ink) : shape.paint.from;
 				switch (shape.kind) {
 					case ShapeKind.Box:
 						self.fill(place, shape.radius, ink, opacity);
@@ -408,9 +502,10 @@ class Win32Painter {
 		if (span.filled) {
 			f64 step = 1.0 / Math.max(1.0, self.pixelsPerPoint);
 			D2DBrush brush = self.of(ink, opacity);
-			fillPathSpans(self.flatPoints, step, self.crossX, self.crossW, (x, y, w) => {
-				ID2D1RenderTarget_FillRectangle(self.target, edgesOf(Rect(shift.x + x, shift.y + y, w, step)), brush);
-			});
+			collectPathSpans(self.flatPoints, step, self.crossX, self.crossW, self.pathSpans);
+			for rect in self.pathSpans {
+				ID2D1RenderTarget_FillRectangle(self.target, edgesOf(Rect(shift.x + rect.x, shift.y + rect.y, rect.width, rect.height)), brush);
+			}
 			return;
 		}
 		if (!(width > 0.0)) {

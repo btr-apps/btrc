@@ -357,9 +357,12 @@ class Win32Answers {
 		} else if (peer.kind == ControlKind.Switch && what == BN_CLICKED) {
 			bool isOn = SendMessageW(control, BM_GETCHECK, 0, 0) != 0;
 			if (host.tree.isChecked(node) == isOn) {
-				host.withQuiet(() => {
+				host.beginQuiet();
+				try {
 					host.tree.setChecked(node, !isOn);
-				});
+				} finally {
+					host.endQuiet();
+				}
 			}
 			host.dispatchToggle(node);
 		} else if (peer.kind == ControlKind.Picker && what == CBN_SELCHANGE) {

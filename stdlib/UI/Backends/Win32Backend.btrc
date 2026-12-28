@@ -12,6 +12,7 @@ import Library.Image.Color;
 import Library.UI.Backends.{UIBackend, Win32Answers, Win32Areas, Win32Capture, Win32Constants, Win32Controls, Win32Drawing, Win32FieldPrint, Win32Frames, Win32Input, Win32Look, Win32Menus, Win32Palette, Win32Peers, Win32Picture, Win32Program, Win32Question, Win32Reading, Win32Scroll, Win32Text, Win32TextAreas, Win32Views, Win32Window, Win32WindowMenus};
 import Library.UI.ControlCatalog;
 import Library.UI.FrameBuffer;
+import Library.UI.IconCatalog;
 import Library.UI.Input.Cursor;
 import Library.UI.Inspection;
 import Library.UI.Layout.{FormLook, LayoutAlign, TextMeasurer, ViewLook};
@@ -46,6 +47,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	private const Win32WindowProps props = Win32WindowProps();
 	private const Win32CursorHost cursors = Win32CursorHost();
 	private const Win32Tooltip tooltip = Win32Tooltip();
+	private MemoryRange<u32> scaleRect = MemoryRange.allocate<u32>(2);
 	/// Whether the title bar and the menu bar still have the colors of the theme before. They change right after the picture of the content,
 	/// so that a person sees both at once.
 	private bool isFrameOld = false;
@@ -332,7 +334,7 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 	/// The window is on a display with another scale. Its content stays as large as it was in points.
 	private void takeScale(UISession session, i64 second) {
 		// The left and the top edge, as the first two words of a `RECT`.
-		MemoryRange<u32> wanted = MemoryRange.allocate<u32>(2);
+		MemoryRange<u32> wanted = self.scaleRect;
 		if (readQuestion(second, wanted)) {
 			// Where Windows wants it, so that it stays under the pointer of a person who drags it to another display.
 			SetWindowPos(self.window.handle(), 0, signed(wanted[0]), signed(wanted[1]), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -545,6 +547,9 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 			self.labelTexts.areas[handle] = self.areaLines;
 		}
 		self.views.create(handle, kind);
+		self.picture.prepare(handle.slot);
+		self.labelTexts.prepare(handle, kind);
+		self.look.prepare(handle, kind);
 	}
 
 	public void destroyNativeNode(Handle<View> handle) {
@@ -601,6 +606,21 @@ public class Win32Backend implements IUIBackend, IUIQuestions, IUIMenuButtons, I
 				peer.place = PixelPlace(0, 0, -1, -1);
 				self.views.isMoved = true;
 			}
+		}
+		if ((dirtyMask & PROP_BIT_FONT) != 0) {
+			self.program.fonts.of(tree.fontOf(handle));
+		}
+		if ((dirtyMask & (PROP_BIT_ICON | PROP_BIT_FONT)) != 0) {
+			IconKind icon = tree.iconOf(handle);
+			if (icon != IconKind.None) {
+				self.program.fonts.iconSign(icon);
+				if (peer.kind == ControlKind.Button) {
+					self.program.fonts.symbolsOf(self.program.fonts.of(tree.fontOf(handle)).size + 2.0);
+				}
+			}
+		}
+		if (peer.kind == ControlKind.SegmentedControl && (dirtyMask & PROP_BIT_OPTIONS) != 0) {
+			self.labelTexts.prepareParts(handle, choicesIn(tree, handle).length || 0);
 		}
 		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 			// What was in it can have reached beyond it.

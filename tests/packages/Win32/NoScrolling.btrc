@@ -1,0 +1,5 @@
+//! Scrolling where there is no Win32. No test comes to it.
+
+void useScrolling() {
+	throw StateError("only Windows has Win32");
+}

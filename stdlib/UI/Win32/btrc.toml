@@ -535,7 +535,7 @@ symbols = [
 	"D2D1CreateFactory", "ID2D1Factory_CreateHwndRenderTarget", "ID2D1Factory_CreateDCRenderTarget", "ID2D1HwndRenderTarget_Resize",
 	"ID2D1DCRenderTarget_BindDC", "bindMemory", "ID2D1RenderTarget_BeginDraw", "ID2D1RenderTarget_EndDraw", "ID2D1RenderTarget_Clear", "ID2D1RenderTarget_SetDpi",
 	"ID2D1RenderTarget_SetTransform", "ID2D1RenderTarget_CreateSolidColorBrush", "ID2D1RenderTarget_CreateBitmap", "ID2D1RenderTarget_DrawBitmap",
-	"ID2D1Bitmap_CopyFromMemory", "ID2D1RenderTarget_SetTextAntialiasMode", "ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle",
+	"ID2D1Bitmap_CopyFromMemory", "copyBitmapPixels", "ID2D1RenderTarget_SetTextAntialiasMode", "ID2D1RenderTarget_SetAntialiasMode", "ID2D1RenderTarget_FillRectangle",
 	"ID2D1RenderTarget_DrawRectangle", "ID2D1RenderTarget_FillRoundedRectangle", "ID2D1RenderTarget_DrawRoundedRectangle",
 	"ID2D1RenderTarget_FillEllipse", "ID2D1RenderTarget_DrawEllipse", "ID2D1RenderTarget_DrawLine", "ID2D1RenderTarget_DrawTextLayout",
 	"ID2D1RenderTarget_PushAxisAlignedClip", "ID2D1RenderTarget_PopAxisAlignedClip", "ID2D1SolidColorBrush_SetColor",
@@ -559,6 +559,7 @@ ID2D1DCRenderTarget_BindDC = { parameters = { arg1 = "as:u64", arg2 = "raw_buffe
 bindMemory = { of = "ID2D1DCRenderTarget_BindDC", parameters = { arg2 = "raw_buffer" } }
 ID2D1RenderTarget_CreateSolidColorBrush = { parameters = { arg2 = "null", arg3 = "out_handle:D2DBrush" } }
 ID2D1Bitmap_CopyFromMemory = { parameters = { arg1 = "null", arg2 = "as:u64" } }
+copyBitmapPixels = { of = "ID2D1Bitmap_CopyFromMemory", parameters = { arg1 = "null", arg2 = "raw_buffer" } }
 ID2D1RenderTarget_DrawBitmap = { parameters = { arg5 = "nullable_raw_buffer" } }
 ID2D1RenderTarget_CreateBitmap = { parameters = { arg2 = "nullable_raw_buffer", arg5 = "out_handle:ID2D1Bitmap" } }
 ID2D1RenderTarget_DrawRectangle = { parameters = { arg4 = "null" } }

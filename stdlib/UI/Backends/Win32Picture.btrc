@@ -37,6 +37,13 @@ class Win32Picture {
 		self.frames = frames;
 	}
 
+	/// Pre-resizes per-slot opacity storage at node creation so scrolling spare rows allocates nothing.
+	void prepare(i64 slot) {
+		if (slot >= self.shares.length) {
+			self.shares.resize(slot + 1, 1.0);
+		}
+	}
+
 	/// Moves and draws what has changed.
 	void show(UISession session) {
 		if (self.views.window.isClosed || self.frames.isPaused) {

@@ -46,6 +46,7 @@ class Win32Controls {
 	private bool hasPurposes = false;
 	private const PAINTSTRUCT painting = PAINTSTRUCT();
 	private const TRACKMOUSEEVENT leaving = TRACKMOUSEEVENT();
+	private MemoryRange<u16> darkThemeWide = utf8ToWideNullTerminated("DarkMode_CFD");
 
 	Win32Controls(Win32Program program, Win32TextMeasurer texts, Win32Palette colors, AreaLines lines) {
 		self.program = program;
@@ -75,7 +76,7 @@ class Win32Controls {
 			if (list != null) {
 				self.lists[list.rawAddress()] = list;
 				self.program.watch(list, owner, slot, true);
-				setWindowNumber(list, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
+				self.program.setWindowAttr(list, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
 			}
 		}
 		if (isWin32Field(kind)) {
@@ -90,7 +91,7 @@ class Win32Controls {
 	/// Colors what Windows draws itself: the bars of an open list.
 	void dress(HWND control, ControlKind kind) {
 		if (kind == ControlKind.Picker) {
-			SetWindowTheme(control, !self.colors.isDark ? null : utf8ToWideNullTerminated("DarkMode_CFD"), null);
+			SetWindowTheme(control, !self.colors.isDark ? null : self.darkThemeWide, null);
 		}
 	}
 
@@ -124,7 +125,7 @@ class Win32Controls {
 			self.setFont(tree, node, kind, control, scale);
 		}
 		if ((changed & (PROP_BIT_TITLE | PROP_BIT_ARIA_LABEL | PROP_BIT_PLACEHOLDER)) != 0) {
-			MemoryRange<u16> name = utf8ToWideNullTerminated(readerNameOf(tree, node).replace("\0", ""));
+			MemoryRange<u16> name = self.program.wide.writeNullTerminated(readerNameOf(tree, node));
 			if (kind == ControlKind.Button || kind == ControlKind.Switch) {
 				// Nobody sees the text of a control that is drawn here, but a screen reader says it.
 				SetWindowTextW(control, name);
@@ -162,7 +163,7 @@ class Win32Controls {
 			if (kind == ControlKind.PasswordField) {
 				showSecretIn(tree, node, control);
 			} else {
-				showText(control, tree.textOf(node));
+				showText(control, tree.textOf(node), self.program.wide, self.program.wideAlt);
 			}
 		}
 		TextPurpose purpose = purposeOf(tree, node);
@@ -184,12 +185,14 @@ class Win32Controls {
 	private void tellOptions(ViewTree tree, Handle<View> node, HWND control, u64 changed, u32 clear, u32 choose) {
 		if ((changed & PROP_BIT_OPTIONS) != 0) {
 			SendMessageW(control, clear, 0, 0);
-			Vector<string> options = tree.optionsOf(node);
-			for (i64 i = 0; i < options.length; i += 1) {
-				if (clear == CB_RESETCONTENT) {
-					self.program.send(control, CB_ADDSTRING, 0, options[i]);
-				} else {
-					self.program.sendTab(control, i, options[i]);
+			Vector<string>? options = choicesIn(tree, node);
+			if (options != null) {
+				for (i64 i = 0; i < options.length; i += 1) {
+					if (clear == CB_RESETCONTENT) {
+						self.program.send(control, CB_ADDSTRING, 0, options[i]);
+					} else {
+						self.program.sendTab(control, i, options[i]);
+					}
 				}
 			}
 		}
@@ -268,30 +271,15 @@ class Win32Controls {
 	void paintEndless(Win32Look look, HWND control, PixelPlace place, Color ground, f64 scale) {
 		HDC context = GetDC(control);
 		try {
-			self.drawIn(context.rawAddress(), place.width, place.height, scale, (painter, area) => {
+			Win32Painter painter = self.canvas.begin(context.rawAddress(), place.width, place.height, scale);
+			try {
 				painter.clear(ground);
-				look.drawEndless(painter, area, false, 1.0);
-			});
+				look.drawEndless(painter, Rect(0.0, 0.0, f64(place.width) / scale, f64(place.height) / scale), false, 1.0);
+			} finally {
+				self.canvas.end();
+			}
 		} finally {
 			ReleaseDC(control, context);
-		}
-	}
-
-	private void paintWith(HWND window, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
-		HDC context = BeginPaint(window, self.painting);
-		try {
-			self.drawIn(context.rawAddress(), width, height, scale, draw);
-		} finally {
-			EndPaint(window, self.painting);
-		}
-	}
-
-	private void drawIn(u64 context, i32 width, i32 height, f64 scale, @ui Function<void(Win32Painter, Rect)> draw) {
-		Win32Painter painter = self.canvas.begin(context, width, height, scale);
-		try {
-			draw(painter, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale));
-		} finally {
-			self.canvas.end();
 		}
 	}
 
@@ -299,6 +287,24 @@ class Win32Controls {
 	HWND? listOf(HWND control) {
 		COMBOBOXINFO about = COMBOBOXINFO();
 		return GetComboBoxInfo(control, about) != 0 ? about.hwndList : null;
+	}
+
+	private void paintList(ViewTree tree, Handle<View> node, u64 context, i32 width, i32 height, f64 scale, i64 top, i64 chosen, f64 row) {
+		Win32Painter painter = self.canvas.begin(context, width, height, scale);
+		try {
+			self.look.list(painter, tree, node, Rect(0.0, 0.0, f64(width) / scale, f64(height) / scale), top, chosen, row);
+		} finally {
+			self.canvas.end();
+		}
+	}
+
+	private void paintListWindow(ViewTree tree, Handle<View> node, HWND control, i32 width, i32 height, f64 scale, i64 top, i64 chosen, f64 row) {
+		HDC context = BeginPaint(control, self.painting);
+		try {
+			self.paintList(tree, node, context.rawAddress(), width, height, scale, top, chosen, row);
+		} finally {
+			EndPaint(control, self.painting);
+		}
 	}
 
 	/// Handles a message for the open list of a picker, which is drawn here as the one of Windows 11.
@@ -316,14 +322,10 @@ class Win32Controls {
 				i64 chosen = passToControl(control, LB_GETCURSEL, 0, 0);
 				f64 row = f64(passToControl(control, LB_GETITEMHEIGHT, 0, 0)) / scale;
 				if (message == WM_PAINT) {
-					self.paintWith(control, size.right, size.bottom, scale, (painter, area) => {
-						self.look.list(painter, tree, node, area, top, chosen, row);
-					});
+					self.paintListWindow(tree, node, control, size.right, size.bottom, scale, top, chosen, row);
 				} else {
 					// Windows lets the list slide open with a picture of it, and doesn't ask for another one afterwards.
-					self.drawIn(first, size.right, size.bottom, scale, (painter, area) => {
-						self.look.list(painter, tree, node, area, top, chosen, row);
-					});
+					self.paintList(tree, node, first, size.right, size.bottom, scale, top, chosen, row);
 					InvalidateRect(control, 0);
 				}
 				return 0;

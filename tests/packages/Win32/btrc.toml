@@ -56,6 +56,16 @@ module = "Win32Tests.Writing"
 os = ["macos", "ios", "ipados", "linux", "android", "web"]
 file = "NoWriting.btrc"
 
+[[platform.modules]]
+module = "Win32Tests.Scrolling"
+os = ["windows"]
+file = "Scrolling.btrc"
+
+[[platform.modules]]
+module = "Win32Tests.Scrolling"
+os = ["macos", "ios", "ipados", "linux", "android", "web"]
+file = "NoScrolling.btrc"
+
 [[native.bindings]]
 module = "Win32Tests.Raw"
 os = ["windows"]

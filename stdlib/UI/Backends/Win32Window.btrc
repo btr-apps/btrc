@@ -183,7 +183,7 @@ public class Win32Window {
 	}
 
 	public void setTitle(string title) {
-		SetWindowTextW(self.handle(), utf8ToWideNullTerminated(title.replace("\0", "")));
+		SetWindowTextW(self.handle(), self.program.wide.writeNullTerminated(title));
 	}
 
 	/// Shows the app's icon in the title bar, in the taskbar and with Alt and Tab, as large as this display needs it.
@@ -196,14 +196,14 @@ public class Win32Window {
 
 	/// Colors the title bar for `theme`, and lets the desktop shine through it where Windows can.
 	public void setThemeMode(ThemeMode theme, bool lessTransparency = false) {
-		applyWindowBackdrop(self.handle(), theme, lessTransparency, false);
+		applyWindowBackdrop(self.handle(), theme, lessTransparency, false, self.program);
 	}
 
 	/// Gives the title bar the colors `ground` and `text`, as GDI has them, or Windows' own for `DWMWA_COLOR_DEFAULT`.
 	void paintTitle(u32 ground, u32 text) {
 		HWND window = self.handle();
-		setWindowNumber(window, DWMWA_CAPTION_COLOR, ground);
-		setWindowNumber(window, DWMWA_TEXT_COLOR, text);
+		self.program.setWindowAttr(window, DWMWA_CAPTION_COLOR, ground);
+		self.program.setWindowAttr(window, DWMWA_TEXT_COLOR, text);
 	}
 
 	/// Fills the row of pixels right above the content, which belongs to the frame, with `brush`.
@@ -238,7 +238,7 @@ public class Win32Window {
 		}
 		u32 inch = GetDpiForWindow(window);
 		f64 scale = f64(inch) / PIXELS_AN_INCH;
-		MemoryRange<RECT> frame = MemoryRange.allocate<RECT>(1);
+		MemoryRange<RECT> frame = self.line;
 		frame[0] = RECT(0, 0, i32(Math.round(width * scale)), i32(Math.round(height * scale)));
 		AdjustWindowRectExForDpi(frame, u32(GetWindowLongPtrW(window, GWL_STYLE)), self.hasBar ? 1 : 0, WS_EX_CONTROLPARENT, inch);
 		SetWindowPos(window, 0, 0, 0, frame[0].right - frame[0].left, frame[0].bottom - frame[0].top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -270,12 +270,21 @@ public class Win32Window {
 
 /// Applies Windows 11 Fluent DWM frame defaults: immersive dark mode, rounded corners, and Mica/Acrylic backdrop
 /// (falling back cleanly to solid `DWMSBT_NONE` when `lessTransparency` or `ThemeMode.HighContrast` is active).
-void applyWindowBackdrop(HWND window, ThemeMode theme, bool lessTransparency, bool isPopup = false) {
-	setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, theme == ThemeMode.Light ? 0 : 1);
+void applyWindowBackdrop(HWND window, ThemeMode theme, bool lessTransparency, bool isPopup = false, Win32Program? program = null) {
+	u32 dark = theme == ThemeMode.Light ? 0 : 1;
+	u32 backdrop = lessTransparency || theme == ThemeMode.HighContrast ? DWMSBT_NONE : (isPopup ? DWMSBT_TRANSIENTWINDOW : DWMSBT_MAINWINDOW);
+	if (program != null) {
+		program.setWindowAttr(window, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
+		if (theme != ThemeMode.HighContrast) {
+			program.setWindowAttr(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+		}
+		program.setWindowAttr(window, DWMWA_SYSTEMBACKDROP_TYPE, backdrop);
+		return;
+	}
+	setWindowNumber(window, DWMWA_USE_IMMERSIVE_DARK_MODE, dark);
 	if (theme != ThemeMode.HighContrast) {
 		setWindowNumber(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
 	}
-	u32 backdrop = lessTransparency || theme == ThemeMode.HighContrast ? DWMSBT_NONE : (isPopup ? DWMSBT_TRANSIENTWINDOW : DWMSBT_MAINWINDOW);
 	setWindowNumber(window, DWMWA_SYSTEMBACKDROP_TYPE, backdrop);
 }
 
@@ -292,6 +301,8 @@ class Win32WindowProps {
 	private i64 savedStyle = 0;
 	private RECT savedRect = RECT();
 	private bool hasSaved = false;
+	private MemoryRange<u32> minMaxWords = MemoryRange.allocate<u32>(10);
+	private MemoryRange<RECT> minMaxFrame = MemoryRange.allocate<RECT>(1);
 
 	Win32WindowProps() {}
 
@@ -304,13 +315,13 @@ class Win32WindowProps {
 		if (self.minSize.width <= 0.0 && self.minSize.height <= 0.0) {
 			return false;
 		}
-		MemoryRange<u32> words = MemoryRange.allocate<u32>(10);
+		MemoryRange<u32> words = self.minMaxWords;
 		if (!readQuestion(second, words)) {
 			return false;
 		}
 		u32 dpi = GetDpiForWindow(window);
 		f64 scale = dpi > 0 ? f64(dpi) / PIXELS_AN_INCH : 1.0;
-		MemoryRange<RECT> frame = MemoryRange.allocate<RECT>(1);
+		MemoryRange<RECT> frame = self.minMaxFrame;
 		frame[0] = RECT(0, 0, i32(Math.round(self.minSize.width * scale)), i32(Math.round(self.minSize.height * scale)));
 		AdjustWindowRectExForDpi(frame, u32(GetWindowLongPtrW(window, GWL_STYLE)), hasBar ? 1 : 0, WS_EX_CONTROLPARENT, dpi);
 		if (self.minSize.width > 0.0) {
@@ -467,14 +478,22 @@ class Win32Tooltip {
 	private bool isAdded = false;
 	private bool isVisible = false;
 	private string lastText = "";
+	private Rect lastAnchor = Rect();
+	private f64 lastScale = 0.0;
 	private bool isDark = false;
+	private const bool isInBackground = worksInBackground();
 	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
+	private MemoryRange<u32> dwmWord = MemoryRange.allocate<u32>(1);
+	private MemoryRange<u16> darkThemeWide = utf8ToWideNullTerminated("DarkMode_Explorer");
 
 	Win32Tooltip() {}
 
 	void sync(Win32Program program, HWND owner, string text, Rect anchor, f64 scale, bool isDark) {
-		if (text.isEmpty || worksInBackground()) {
+		if (text.isEmpty || self.isInBackground) {
 			self.hide(program, owner);
+			return;
+		}
+		if (self.isVisible && self.isAdded && text == self.lastText && anchor == self.lastAnchor && scale == self.lastScale && self.isDark == isDark) {
 			return;
 		}
 		HWND tip = self.ensure(owner, isDark, scale);
@@ -489,6 +508,8 @@ class Win32Tooltip {
 			SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, info);
 		}
 		self.lastText = text;
+		self.lastAnchor = anchor;
+		self.lastScale = scale;
 		self.corner[0] = POINT(i32(Math.round(anchor.x * scale)), i32(Math.round((anchor.bottom + 6.0) * scale)));
 		ClientToScreen(owner, self.corner);
 		i64 xy = i64(self.corner[0].x & 0xFFFF) | (i64(self.corner[0].y & 0xFFFF) << 16);
@@ -506,6 +527,7 @@ class Win32Tooltip {
 		}
 		self.isVisible = false;
 		self.lastText = "";
+		self.lastAnchor = Rect();
 		i64 info = program.room.holdToolInfo(owner.rawAddress(), TTF_TRACK | TTF_ABSOLUTE, "");
 		SendMessageW(tip, TTM_TRACKACTIVATE, 0, info);
 	}
@@ -517,6 +539,11 @@ class Win32Tooltip {
 		}
 	}
 
+	private void setTipAttr(HWND tip, u32 attribute, u32 value) {
+		self.dwmWord[0] = value;
+		DwmSetWindowAttribute(tip, attribute, self.dwmWord.asBytes(), 4);
+	}
+
 	private HWND ensure(HWND owner, bool isDark, f64 scale) {
 		HWND? existing = self.tip;
 		if (existing != null) {
@@ -524,7 +551,7 @@ class Win32Tooltip {
 		}
 		HWND made = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, utf8ToWideNullTerminated(TOOLTIPS_CLASS), utf8ToWideNullTerminated(""), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, owner);
 		SendMessageW(made, TTM_SETMAXTIPWIDTH, 0, i64(Math.round(320.0 * scale)));
-		setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
+		self.setTipAttr(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL);
 		self.applyTheme(made, isDark);
 		self.tip = made;
 		return made;
@@ -532,8 +559,8 @@ class Win32Tooltip {
 
 	private void applyTheme(HWND tip, bool isDark) {
 		self.isDark = isDark;
-		setWindowNumber(tip, DWMWA_USE_IMMERSIVE_DARK_MODE, isDark ? 1 : 0);
-		SetWindowTheme(tip, isDark ? utf8ToWideNullTerminated("DarkMode_Explorer") : null, null);
+		self.setTipAttr(tip, DWMWA_USE_IMMERSIVE_DARK_MODE, isDark ? 1 : 0);
+		SetWindowTheme(tip, isDark ? self.darkThemeWide : null, null);
 	}
 
 	@noThrow void close() {

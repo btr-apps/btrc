@@ -30,6 +30,8 @@ class Win32Look {
 	private const HandleMap<View, DrawnPicture> pictures = HandleMap<View, DrawnPicture>();
 	private const HandleMap<View, CanvasContent> canvases = HandleMap<View, CanvasContent>();
 	private const HandleMap<View, SetText> icons = HandleMap<View, SetText>();
+	private const Vector<DrawnPicture> sparePictures = Vector<DrawnPicture>(16);
+	private const Vector<CanvasContent> spareCanvases = Vector<CanvasContent>(8);
 	/// Whether the person wants less motion.
 	bool isStill = false;
 
@@ -39,10 +41,56 @@ class Win32Look {
 		self.texts = texts;
 	}
 
+	/// Pre-reserves map capacity and pre-binds reusable slots at node creation so scrolling spare rows allocates nothing.
+	void prepare(Handle<View> node, ControlKind kind) {
+		i64 needed = node.slot + 1;
+		self.pictures.reserve(needed);
+		self.canvases.reserve(needed);
+		self.icons.reserve(needed);
+		switch (kind) {
+			case ControlKind.Image, ControlKind.Stage, ControlKind.Video:
+				if (self.pictures[node] == null) {
+					self.pictures[node] = self.sparePictures.pop() || DrawnPicture();
+				}
+				if (self.icons[node] == null) {
+					self.icons[node] = self.texts.pool.acquireBlank();
+				}
+			case ControlKind.SearchField:
+				if (self.icons[node] == null) {
+					self.icons[node] = self.texts.pool.acquireBlank();
+				}
+			case ControlKind.Canvas:
+				if (self.canvases[node] == null) {
+					self.canvases[node] = self.spareCanvases.pop() || CanvasContent(self.fonts);
+				}
+			default:
+				return;
+		}
+	}
+
 	@noThrow void forget(Handle<View> node) {
-		self.pictures.remove(node);
-		self.canvases.remove(node);
-		self.icons.remove(node);
+		DrawnPicture? oldPicture = self.pictures.remove(node);
+		if (oldPicture != null) {
+			oldPicture.reset();
+			if (self.sparePictures.length < 64) {
+				try {
+					self.sparePictures.push(oldPicture);
+				} catch (IError ignored) {}
+			}
+		}
+		CanvasContent? oldCanvas = self.canvases.remove(node);
+		if (oldCanvas != null) {
+			oldCanvas.reset();
+			if (self.spareCanvases.length < 32) {
+				try {
+					self.spareCanvases.push(oldCanvas);
+				} catch (IError ignored) {}
+			}
+		}
+		SetText? oldIcon = self.icons.remove(node);
+		if (oldIcon != null) {
+			self.texts.pool.recycle(oldIcon);
+		}
 	}
 
 	/// Draws the view of `node`, and what is around the control of one. `share` is its opacity with that of all that it's in.
@@ -76,8 +124,11 @@ class Win32Look {
 		} else if (kind == ControlKind.Canvas) {
 			Canvas? drawing = tree.drawingOf(node);
 			if (drawing != null) {
-				CanvasContent content = self.canvases[node] || CanvasContent(self.fonts);
-				self.canvases[node] = content;
+				CanvasContent? known = self.canvases[node];
+				CanvasContent content = known || self.spareCanvases.pop() || CanvasContent(self.fonts);
+				if (known == null) {
+					self.canvases[node] = content;
+				}
 				painter.shapes(drawing, content, area, self.colors, opacity);
 			}
 		}
@@ -249,23 +300,24 @@ class Win32Look {
 
 	private void drawLabel(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, f64 opacity) {
 		string text = tree.textOf(node);
-		if (text.isEmpty) {
-			Vector<Span> spans = spansOf(tree, node);
-			if (!spans.isEmpty) {
-				StringBuilder joined = StringBuilder();
-				for span in spans {
-					joined.append(span.text);
-				}
-				text = joined.toString();
+		SetText? set = null;
+		if (!text.isEmpty) {
+			set = self.texts.setText(node, text, tree.fontOf(node));
+		} else {
+			Vector<Span>? spans = spansIn(tree, node);
+			if (spans != null && !spans.isEmpty) {
+				set = spans.length == 1 ? (spans[0].text.isEmpty ? null : self.texts.setText(node, spans[0].text, tree.fontOf(node))) : self.texts.setSpans(node, spans, tree.fontOf(node));
 			} else {
-				text = tree.titleOf(node);
+				string title = tree.titleOf(node);
+				if (!title.isEmpty) {
+					set = self.texts.setText(node, title, tree.fontOf(node));
+				}
 			}
 		}
-		if (text.isEmpty) {
+		if (set == null) {
 			return;
 		}
 		f64 inset = textInsetOf(ControlKind.Label);
-		SetText set = self.texts.setText(node, text, tree.fontOf(node));
 		set.setAlign(textAlignOf(tree, node) || TextAlign.Start);
 		set.fit(area.width - 2.0 * inset, area.height, tree.mostLinesOf(node));
 		painter.text(set, Point(area.x + inset, area.y), tree.foregroundOf(node) || self.colors.of(Ink.TextPrimary), opacity);
@@ -275,8 +327,11 @@ class Win32Look {
 		Image? image = tree.imageOf(node);
 		if (image != null) {
 			DrawnPicture? known = self.pictures[node];
-			DrawnPicture picture = !isLive && known != null && known.picture === image ? known : DrawnPicture(image);
-			self.pictures[node] = picture;
+			DrawnPicture picture = known || self.sparePictures.pop() || DrawnPicture();
+			if (known == null) {
+				self.pictures[node] = picture;
+			}
+			picture.bind(image, isLive);
 			Rect whole = placeImage(Size(f64(image.width), f64(image.height)), area.size, tree.imageFitOf(node), painter.pixelsPerPoint);
 			painter.clip(area);
 			painter.picture(picture, Rect(area.x + whole.x, area.y + whole.y, whole.width, whole.height), false, opacity);
@@ -294,9 +349,12 @@ class Win32Look {
 		SystemFont font = self.fonts.symbolsOf(Math.max(8.0, Math.min(area.width, area.height)));
 		string sign = self.fonts.iconSign(icon);
 		SetText? known = self.icons[node];
-		SetText set = known || SetText(self.fonts, sign, font);
-		set.set(sign, font);
-		self.icons[node] = set;
+		SetText set = known || self.texts.pool.acquire(sign, font);
+		if (known != null) {
+			set.set(sign, font);
+		} else {
+			self.icons[node] = set;
+		}
 		painter.text(set, Point(area.x + (area.width - set.naturalWidth) * 0.5, area.y + (area.height - font.lineHeight) * 0.5), color, opacity);
 	}
 }

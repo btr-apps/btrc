@@ -24,11 +24,31 @@ void takeText(ControlHost host, Handle<View> node, HWND field) {
 	}
 }
 
-/// Writes `text` into `field`. What a person has typed is there already, and setting it again would move the cursor.
-void showText(HWND field, string text) {
-	if (appLines(windowText(field)) != appLines(text)) {
-		SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(text)));
+/// Writes `text` into `field` using reusable UTF-16 buffers. What a person has typed is there already, and setting it again would move the cursor.
+void showText(HWND field, string text, WideScratch wanted, WideScratch current) {
+	MemoryRange<u16> next = wanted.writeWindowsLines(text);
+	i64 nextLen = next.length - 1;
+	i64 curLen = i64(Math.max(0, GetWindowTextLengthW(field)));
+	if (curLen == nextLen) {
+		if (curLen == 0) {
+			return;
+		}
+		MemoryRange<u16> buf = current.roomFor(curLen + 1).sliceTo(curLen + 1);
+		i64 got = i64(Math.max(0, GetWindowTextW(field, buf)));
+		if (got == nextLen) {
+			bool same = true;
+			for (i64 i = 0; i < nextLen; i += 1) {
+				if (buf[i] != next[i]) {
+					same = false;
+					break;
+				}
+			}
+			if (same) {
+				return;
+			}
+		}
 	}
+	SetWindowTextW(field, next);
 }
 
 /// Writes the password of `node` into `field`, if that has another one.

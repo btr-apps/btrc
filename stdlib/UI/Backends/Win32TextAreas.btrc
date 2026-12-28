@@ -51,6 +51,7 @@ class AreaLines {
 	private i64 high = 1;
 	private i32 width = 0;
 	private string text = "";
+	private const WideScratch wide = WideScratch();
 
 	AreaLines(HWND window, f64 scale) {
 		self.window = window;
@@ -59,7 +60,13 @@ class AreaLines {
 
 	/// How `text` is before a width breaks it. No width has room for all of it, so that Windows is asked for each.
 	TextExtent measure(string text, SystemFont font) {
-		return TextExtent(f64(ENDLESS), text.split("\n").length, f64(self.heightOf(font)) / self.scale);
+		i64 lines = 1;
+		for (i64 i = 0; i < text.length; i += 1) {
+			if (text.byteAt(i) == '\n') {
+				lines += 1;
+			}
+		}
+		return TextExtent(f64(ENDLESS), lines, f64(self.heightOf(font)) / self.scale);
 	}
 
 	/// How many pixels a line of `font` is high.
@@ -78,7 +85,7 @@ class AreaLines {
 		}
 		if (text != self.text) {
 			self.text = text;
-			SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(text)));
+			SetWindowTextW(field, self.wide.writeWindowsLines(text));
 		}
 		return SendMessageW(field, EM_GETLINECOUNT, 0, 0);
 	}
@@ -96,7 +103,7 @@ class AreaLines {
 		SendMessageW(field, EM_SETMARGINS, EC_BOTHMARGINS, 0);
 		// The letter in the second line begins where the first line ends.
 		self.text = "\nx";
-		SetWindowTextW(field, utf8ToWideNullTerminated(windowsLines(self.text)));
+		SetWindowTextW(field, self.wide.writeWindowsLines(self.text));
 		self.high = Math.max(1, i64(highHalf(SendMessageW(field, EM_POSFROMCHAR, 2, 0))));
 		return field;
 	}

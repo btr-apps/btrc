@@ -14,6 +14,7 @@ class Win32Reading implements IRead {
 	@weak UISession? session = null;
 	/// What screen readers get, once one has asked.
 	private Win32Reader? reader = null;
+	private MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
 
 	Win32Reading(Win32Views views) {
 		self.views = views;
@@ -72,9 +73,9 @@ class Win32Reading implements IRead {
 
 	public Rect readPlaceOf(Handle<View> node) {
 		Rect rect = node.isNone ? self.views.areas[0].rect : (self.views.peers[node].rect || Rect());
-		MemoryRange<POINT> corner = MemoryRange.allocate<POINT>(1);
-		ClientToScreen(self.views.window.handle(), corner);
-		return Rect(f64(corner[0].x) + rect.x * self.views.scale, f64(corner[0].y) + rect.y * self.views.scale, rect.width * self.views.scale, rect.height * self.views.scale);
+		self.corner[0] = POINT(0, 0);
+		ClientToScreen(self.views.window.handle(), self.corner);
+		return Rect(f64(self.corner[0].x) + rect.x * self.views.scale, f64(self.corner[0].y) + rect.y * self.views.scale, rect.width * self.views.scale, rect.height * self.views.scale);
 	}
 
 	public Handle<View> readNodeAt(f64 x, f64 y) {

@@ -140,6 +140,13 @@ class Win32Reader {
 	const ReaderNumbers numbers = ReaderNumbers();
 	/// One value for Windows: what it is, and then the value itself.
 	private MemoryRange<u64> value = MemoryRange.allocate<u64>(3);
+	private MemoryRange<u32> wordBuf = MemoryRange.allocate<u32>(1);
+	private MemoryRange<u64> longBuf = MemoryRange.allocate<u64>(1);
+	private MemoryRange<f64> placeBuf = MemoryRange.allocate<f64>(4);
+	private MemoryRange<f64> numberBuf = MemoryRange.allocate<f64>(1);
+	private MemoryRange<i32> arrayIndexBuf = MemoryRange.allocate<i32>(1);
+	private MemoryRange<u32> arrayValueBuf = MemoryRange.allocate<u32>(1);
+	private const WideScratch wide = WideScratch();
 	@weak IRead? shown = null;
 
 	/// What Windows calls the button that opens something, and the one that closes it. Another thread reads them from the disk when the first
@@ -332,7 +339,40 @@ class Win32Reader {
 	}
 
 	void writeText(ForeignWriteView result, string text) {
-		self.write(result, IS_TEXT, makeReaderText(utf8ToWideNullTerminated(text.replace("\0", ""))).rawAddress());
+		self.write(result, IS_TEXT, makeReaderText(self.wide.writeNullTerminated(text)).rawAddress());
+	}
+
+	void writeWord(ForeignWriteView result, u32 value) {
+		self.wordBuf[0] = value;
+		result.writeBytesAt(0, self.wordBuf.asBytes());
+	}
+
+	void writeLong(ForeignWriteView result, u64 value) {
+		self.longBuf[0] = value;
+		result.writeBytesAt(0, self.longBuf.asBytes());
+	}
+
+	void writePlace(ForeignWriteView result, Rect place) {
+		self.placeBuf[0] = place.x;
+		self.placeBuf[1] = place.y;
+		self.placeBuf[2] = place.width;
+		self.placeBuf[3] = place.height;
+		result.writeBytesAt(0, self.placeBuf.asBytes());
+	}
+
+	void writeNumber(ForeignWriteView result, f64 value) {
+		self.numberBuf[0] = value;
+		result.writeBytesAt(0, self.numberBuf.asBytes());
+	}
+
+	void putArrayElement(ReaderList list, i32 index, u32 value) {
+		self.arrayIndexBuf[0] = index;
+		self.arrayValueBuf[0] = value;
+		SafeArrayPutElement(list, self.arrayIndexBuf, self.arrayValueBuf.asBytes());
+	}
+
+	MemoryRange<u16> wideText(string text) {
+		return self.wide.writeNullTerminated(text);
 	}
 
 	/// What has the keys for a reader while `node` has the focus. In a list with a selection that's the selected row, which the arrow keys

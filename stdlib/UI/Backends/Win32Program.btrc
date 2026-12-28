@@ -37,6 +37,8 @@ alias WindowHandler = @ui Function<i64?(u64, u32, u64, i64, i64)>;
 class MessageRoom {
 	private ForeignWriteView room;
 	private i64 length;
+	private const WideScratch wide = WideScratch();
+	private MemoryRange<u64> words = MemoryRange.allocate<u64>(17);
 
 	MessageRoom() {
 		self.length = FIRST_ROOM;
@@ -51,10 +53,13 @@ class MessageRoom {
 	/// Writes the description of a tab there, whose name is `text`, and returns its address.
 	i64 holdTab(string text) {
 		i64 start = self.holdAt(TAB_ITEM_LENGTH, text) - TAB_ITEM_LENGTH;
-		MemoryRange<u64> item = MemoryRange.allocate<u64>(TAB_ITEM_LENGTH / 8);
-		item[0] = u64(TCIF_TEXT);
-		item[TAB_ITEM_TEXT / 8] = u64(start + TAB_ITEM_LENGTH);
-		self.room.writeBytesAt(0, item.asBytes());
+		i64 count = TAB_ITEM_LENGTH / 8;
+		for (i64 i = 0; i < count; i += 1) {
+			self.words[i] = 0;
+		}
+		self.words[0] = u64(TCIF_TEXT);
+		self.words[TAB_ITEM_TEXT / 8] = u64(start + TAB_ITEM_LENGTH);
+		self.room.writeBytesAt(0, self.words.sliceTo(count).asBytes());
 		return start;
 	}
 
@@ -66,31 +71,36 @@ class MessageRoom {
 
 	/// Writes a 64-bit `TTTOOLINFOW` with `text` for a tracked native Win32 tooltip, returning its address.
 	i64 holdToolInfo(u64 owner, u32 flags, string text) {
-		i64 start = self.holdAt(TOOL_INFO_LENGTH, text.replace("\0", "")) - TOOL_INFO_LENGTH;
-		MemoryRange<u64> info = MemoryRange.allocate<u64>(TOOL_INFO_LENGTH / 8);
-		info[0] = u64(TOOL_INFO_LENGTH) | (u64(flags) << 32);
-		info[1] = owner;
-		info[2] = 1;
-		info[6] = u64(start + TOOL_INFO_LENGTH);
-		self.room.writeBytesAt(0, info.asBytes());
+		i64 start = self.holdAt(TOOL_INFO_LENGTH, text) - TOOL_INFO_LENGTH;
+		i64 count = TOOL_INFO_LENGTH / 8;
+		for (i64 i = 0; i < count; i += 1) {
+			self.words[i] = 0;
+		}
+		self.words[0] = u64(TOOL_INFO_LENGTH) | (u64(flags) << 32);
+		self.words[1] = owner;
+		self.words[2] = 1;
+		self.words[6] = u64(start + TOOL_INFO_LENGTH);
+		self.room.writeBytesAt(0, self.words.sliceTo(count).asBytes());
 		return start;
 	}
 
 	/// Writes a 64-bit `CHOOSECOLORW` (72 bytes) followed by 16 custom color slots (64 bytes), returning its address.
 	u64 holdColorDialog(u64 owner, u32 initialRgb, u32 flags) {
 		u64 base = self.room.rawAddress();
-		MemoryRange<u64> words = MemoryRange.allocate<u64>(17);
-		words[0] = 72;
-		words[1] = owner;
-		words[3] = u64(initialRgb);
-		words[4] = base + 72;
-		words[5] = u64(flags);
-		self.room.writeBytesAt(0, words.asBytes());
+		for (i64 i = 0; i < self.words.length; i += 1) {
+			self.words[i] = 0;
+		}
+		self.words[0] = 72;
+		self.words[1] = owner;
+		self.words[3] = u64(initialRgb);
+		self.words[4] = base + 72;
+		self.words[5] = u64(flags);
+		self.room.writeBytesAt(0, self.words.asBytes());
 		return base;
 	}
 
 	private i64 holdAt(i64 place, string text) {
-		const MemoryRange<u8> bytes = utf8ToWideNullTerminated(text).asBytes();
+		const MemoryRange<u8> bytes = self.wide.writeNullTerminated(text).asBytes();
 		if (place + bytes.length > self.length) {
 			self.length = Math.max(place + bytes.length, self.length * 2);
 			self.room = VirtualAlloc(self.length, MEM_COMMIT_RESERVE, PAGE_READWRITE);
@@ -108,6 +118,10 @@ class Win32Program {
 	/// The windows with a handler, by the numbers that messages have for them.
 	private const Map<u64, HWND> windows = {};
 	const MessageRoom room = MessageRoom();
+	/// Reusable UTF-16 scratch buffers for Win32 control and window text updates.
+	const WideScratch wide = WideScratch();
+	const WideScratch wideAlt = WideScratch();
+	private MemoryRange<u32> dwmWord = MemoryRange.allocate<u32>(1);
 	const SystemFonts fonts;
 	const ID2D1Factory drawing;
 	const Win32Menus menus;
@@ -264,6 +278,12 @@ class Win32Program {
 	/// Adds a tab with a name to a tab control.
 	i64 sendTab(HWND window, i64 index, string text) {
 		return SendMessageW(window, TCM_INSERTITEMW, u64(index), self.room.holdTab(text));
+	}
+
+	/// Sets a DWM window attribute using the program's preallocated scratch word.
+	void setWindowAttr(HWND window, u32 attribute, u32 value) {
+		self.dwmWord[0] = value;
+		DwmSetWindowAttribute(window, attribute, self.dwmWord.asBytes(), 4);
 	}
 
 	/// Keeps an error that no code of Windows can take, for `rethrow`. The first one counts.

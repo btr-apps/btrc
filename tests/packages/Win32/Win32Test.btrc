@@ -1,7 +1,7 @@
 //! Windows of Win32 that use themselves, on a display of Windows.
 
 import Library.Testing.{Expect, Test};
-import Win32Tests.{Asking, Look, Pointing, Settings, Writing};
+import Win32Tests.{Asking, Look, Pointing, Scrolling, Settings, Writing};
 
 @test(timeoutMs = 300000) void aSettingsWindowIsUsed() {
 	Test.needs(TestNeed.Windows);
@@ -110,4 +110,11 @@ import Win32Tests.{Asking, Look, Pointing, Settings, Writing};
 	Test.needs(TestNeed.Windows);
 	Test.needs(TestNeed.Window);
 	Expect.isTrue(isLookRight());
+}
+
+@test(timeoutMs = 300000) void scrollingOneHundredThousandRowsAllocatesNothing() {
+	Test.needs(TestNeed.Windows);
+	Test.needs(TestNeed.Window);
+	Test.prints(["wheel: 0 allocations, drag: 0 allocations, resize: 0 allocations"]);
+	useScrolling();
 }

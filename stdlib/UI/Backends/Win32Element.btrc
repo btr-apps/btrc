@@ -159,7 +159,7 @@ class Win32Element {
 
 	@noThrow private i32 giveOptions(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeWord(result, ON_OWN_THREAD);
+			reader.writeWord(result, ON_OWN_THREAD);
 		});
 	}
 
@@ -190,7 +190,7 @@ class Win32Element {
 	/// The window of a control says what Windows knows of it, such as its process.
 	@noThrow private i32 giveHost(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			var window = ownWindowOf(reader.shown, self.node);
 			if (window != null) {
 				hostOfWindow(window, result.rawAddress());
@@ -201,7 +201,7 @@ class Win32Element {
 	/// Where the window of a control or a scroll view in this one is among the elements. Windows asks for each window in it.
 	@noThrow private i32 givePlaced(u64 window, ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			Handle<View> node = reader.shown?.readNodeOf(window) || Handle();
 			if (!node.isNone) {
 				reader.placedOf(node).giveAsWindow(reader, result);
@@ -287,7 +287,7 @@ class Win32Element {
 
 	@noThrow private i32 giveNext(i32 way, ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			if (way == UIA_FIRST_CHILD || way == UIA_LAST_CHILD) {
 				Vector<Handle<View>> children = reader.childrenOf(host, self.node);
 				if (!children.isEmpty) {
@@ -303,14 +303,14 @@ class Win32Element {
 	/// There is no window of another program in it.
 	@noThrow private i32 giveNone(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 		});
 	}
 
 	/// The number by which a reader knows the element again: that of the view, or in a list that of the item, whatever cell shows it.
 	@noThrow private i32 giveNumber(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			if (ownWindowOf(reader.shown, self.node) != null) {
 				// It has the number of its window.
 				return;
@@ -325,20 +325,16 @@ class Win32Element {
 				parts.push(u32(placeInside(host.tree, item.cell, self.node)));
 			}
 			ReaderList list = makeReaderList(3, 0, u32(parts.length));
-			MemoryRange<i32> place = MemoryRange.allocate<i32>(1);
-			MemoryRange<u32> part = MemoryRange.allocate<u32>(1);
 			for (i64 i = 0; i < parts.length; i += 1) {
-				place[0] = i32(i);
-				part[0] = parts[i];
-				SafeArrayPutElement(list, place, part.asBytes());
+				reader.putArrayElement(list, i32(i), parts[i]);
 			}
-			writeLong(result, list.rawAddress());
+			reader.writeLong(result, list.rawAddress());
 		});
 	}
 
 	@noThrow private i32 givePlace(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writePlace(result, reader.shown?.readPlaceOf(self.node) || Rect());
+			reader.writePlace(result, reader.shown?.readPlaceOf(self.node) || Rect());
 		});
 	}
 
@@ -361,7 +357,7 @@ class Win32Element {
 	/// The innermost element at a place of the screen.
 	@noThrow private i32 giveAt(f64 x, f64 y, ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			Handle<View> found = reader.shown?.readNodeAt(x, y) || Handle();
 			if (!found.isNone && !reader.isRead(host, found)) {
 				found = reader.parentOf(host, found);
@@ -376,7 +372,7 @@ class Win32Element {
 
 	@noThrow private i32 giveFocused(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			Handle<View> focused = reader.keysIn(host, host.focusedHandle);
 			if (!focused.isNone && focused != self.node) {
 				reader.give(focused, result);
@@ -388,7 +384,7 @@ class Win32Element {
 
 	@noThrow private i32 givePattern(i32 id, ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, 0);
+			reader.writeLong(result, 0);
 			if (self.node.isNone) {
 				return;
 			}
@@ -473,7 +469,7 @@ class Win32Element {
 
 	@noThrow private i32 giveChosen(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeWord(result, shownItemOf(host, self.node).isSelected == true ? 1 : 0);
+			reader.writeWord(result, shownItemOf(host, self.node).isSelected == true ? 1 : 0);
 		});
 	}
 
@@ -502,7 +498,7 @@ class Win32Element {
 	@noThrow private i32 giveOpen(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			bool isOpen = host.tree.kindOf(self.node) == ControlKind.Disclosure ? host.tree.isChecked(self.node) : shownItemOf(host, self.node).isOpen == true;
-			writeWord(result, isOpen ? 1 : 0);
+			reader.writeWord(result, isOpen ? 1 : 0);
 		});
 	}
 
@@ -517,13 +513,13 @@ class Win32Element {
 	@noThrow private i32 giveState(ForeignWriteView result) {
 		return self.with((reader, host) => {
 			u32 state = isMixed(host.tree, self.node) ? 2 : (host.tree.isChecked(self.node) ? 1 : 0);
-			writeWord(result, state);
+			reader.writeWord(result, state);
 		});
 	}
 
 	@noThrow private i32 giveText(ForeignWriteView result) {
 		return self.with((reader, host) => {
-			writeLong(result, makeReaderText(utf8ToWideNullTerminated(readerValueOf(host, self.node).replace("\0", ""))).rawAddress());
+			reader.writeLong(result, makeReaderText(reader.wideText(readerValueOf(host, self.node))).rawAddress());
 		});
 	}
 
@@ -544,7 +540,7 @@ class Win32Element {
 		return self.with((reader, host) => {
 			ControlKind kind = host.tree.kindOf(self.node);
 			bool shows = kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator;
-			writeWord(result, shows || isText && kind == ControlKind.Slider || !host.tree.isEnabled(self.node) ? 1 : 0);
+			reader.writeWord(result, shows || isText && kind == ControlKind.Slider || !host.tree.isEnabled(self.node) ? 1 : 0);
 		});
 	}
 
@@ -564,8 +560,20 @@ class Win32Element {
 			f64 least = isSlider ? tree.minValueOf(self.node) : 0.0;
 			f64 most = isSlider ? tree.maxValueOf(self.node) : 1.0;
 			f64 now = isSlider ? tree.valueOf(self.node) : tree.progressOf(self.node);
-			Vector<f64> all = [now, most, least, (most - least) * 0.1, (most - least) * 0.01];
-			writeNumber(result, all[which]);
+			f64 out = now;
+			switch (which) {
+				case 1:
+					out = most;
+				case 2:
+					out = least;
+				case 3:
+					out = (most - least) * 0.1;
+				case 4:
+					out = (most - least) * 0.01;
+				default:
+					out = now;
+			}
+			reader.writeNumber(result, out);
 		});
 	}
 
@@ -574,14 +582,14 @@ class Win32Element {
 		return self.with((reader, host) => {
 			var (from, whole, room) = scrollOf(host, self.node, isAcross);
 			f64 part = isShown ? (whole <= room ? 100.0 : 100.0 * room / whole) : (whole <= room ? NO_SCROLL : 100.0 * from / (whole - room));
-			writeNumber(result, part);
+			reader.writeNumber(result, part);
 		});
 	}
 
 	@noThrow private i32 giveScrolls(bool isAcross, ForeignWriteView result) {
 		return self.with((reader, host) => {
 			var (from, whole, room) = scrollOf(host, self.node, isAcross);
-			writeWord(result, whole > room ? 1 : 0);
+			reader.writeWord(result, whole > room ? 1 : 0);
 		});
 	}
 
@@ -699,31 +707,4 @@ f64 stepOf(i32 amount, f64 room) {
 		default:
 			return 0.0;
 	}
-}
-
-void writeWord(ForeignWriteView result, u32 value) {
-	MemoryRange<u32> one = MemoryRange.allocate<u32>(1);
-	one[0] = value;
-	result.writeBytesAt(0, one.asBytes());
-}
-
-void writeLong(ForeignWriteView result, u64 value) {
-	MemoryRange<u64> one = MemoryRange.allocate<u64>(1);
-	one[0] = value;
-	result.writeBytesAt(0, one.asBytes());
-}
-
-void writePlace(ForeignWriteView result, Rect place) {
-	MemoryRange<f64> four = MemoryRange.allocate<f64>(4);
-	four[0] = place.x;
-	four[1] = place.y;
-	four[2] = place.width;
-	four[3] = place.height;
-	result.writeBytesAt(0, four.asBytes());
-}
-
-void writeNumber(ForeignWriteView result, f64 value) {
-	MemoryRange<f64> one = MemoryRange.allocate<f64>(1);
-	one[0] = value;
-	result.writeBytesAt(0, one.asBytes());
 }

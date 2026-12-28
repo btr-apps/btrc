@@ -59,6 +59,14 @@ class Win32ControlLook {
 		self.fonts = fonts;
 		self.listed = TextRing(fonts);
 		self.arrow = SetText(fonts, fonts.signOf(DOWN_ARROW), fonts.symbolsOf(CHEVRON));
+		// Pre-warm common control signs and symbol fonts so first paint of recycled rows allocates nothing.
+		fonts.signOf(OPENS_ARROW);
+		fonts.signOf(CHECK_GLYPH);
+		fonts.signOf(DATE_GLYPH);
+		fonts.symbolsOf(OPENER_SIGN);
+		fonts.symbolsOf(12.0);
+		fonts.symbolsOf(SEARCH_SIGN);
+		fonts.of(TextFont.of(Font.Body));
 	}
 
 	/// Draws the control of `node` in `area`. `ground` is the color behind it, and `share` its opacity with that of all that it's in.
@@ -189,11 +197,14 @@ class Win32ControlLook {
 		painter.fill(Rect(area.x, middle - TRACK * 0.5, area.width, TRACK), TRACK * 0.5, track.contrast(ground) < TRACK_CONTRAST ? quiet : track, opacity);
 		painter.fill(Rect(xA, middle - TRACK * 0.5, Math.max(0.0, xB - xA), TRACK), TRACK * 0.5, accent, opacity);
 		f64 dot = state.isPressed ? KNOB - 1.0 : (state.isHovered ? KNOB + 1.0 : KNOB);
-		for cx in [xA, xB] {
-			painter.circle(Point(cx, middle), THUMB, self.colors.of(Ink.Border), share);
-			painter.circle(Point(cx, middle), THUMB - 1.0, self.colors.of(Ink.Elevated), share);
-			painter.circle(Point(cx, middle), dot, accent, opacity);
-		}
+		self.drawSliderThumb(painter, xA, middle, dot, accent, opacity, share);
+		self.drawSliderThumb(painter, xB, middle, dot, accent, opacity, share);
+	}
+
+	private void drawSliderThumb(Win32Painter painter, f64 cx, f64 middle, f64 dot, Color accent, f64 opacity, f64 share) {
+		painter.circle(Point(cx, middle), THUMB, self.colors.of(Ink.Border), share);
+		painter.circle(Point(cx, middle), THUMB - 1.0, self.colors.of(Ink.Elevated), share);
+		painter.circle(Point(cx, middle), dot, accent, opacity);
 	}
 
 	private void slider(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, Color ground, ControlState state, f64 opacity, f64 share) {

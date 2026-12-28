@@ -3,6 +3,7 @@
 //! DirectWrite sets a text once, when it changes. The label draws the same text, so it breaks where it was measured to break.
 
 import Library.Core.Bytes.ASCII;
+import Library.Core.Bytes.Hash;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.Interop.Windows.WideString;
 import Library.UI.Backends.{Win32Constants, Win32Fonts, Win32TextAreas, Win32TextLayout};
@@ -14,7 +15,7 @@ import Library.UI.Layout.TextMeasurer;
 import Library.UI.Win32.{RawDirectWrite, RawWin32};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{FormParts, NodeMenu, ValueText, ViewTree};
-import Library.UI.View.View;
+import Library.UI.View.{Span, View};
 
 const GUID IID_IDWriteFactory = GUID(0xb859ee5a, 0xd838, 0x4b5b, [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48]);
 const i32 DWRITE_FACTORY_TYPE_SHARED = 0;
@@ -42,7 +43,9 @@ const f64 ICON_GAP = 8.0;
 /// How large the arrow of a picker is.
 const f64 CHEVRON = 12.0;
 /// How many units of UTF-16 there is room for at first, enough for nearly every label.
-const i64 FIRST_UNITS = 256;
+const i64 FIRST_UNITS = 512;
+/// Maximum number of spare `SetText` objects kept in a pool for recycled nodes.
+const i64 MAX_POOLED_TEXTS = 256;
 /// The changes after which a label has another text to break.
 const u64 TEXT_BITS = PROP_BIT_TEXT | PROP_BIT_TITLE | PROP_BIT_FONT;
 
@@ -185,7 +188,9 @@ class SystemFonts {
 	/// The signs that something has shown, by their numbers. A picture that draws one again makes no new text for it.
 	private const Map<i32, string> characters = {};
 	/// Where a text is written in UTF-16 before DirectWrite reads it. It grows to the longest one.
-	private MemoryRange<u16> units = MemoryRange.allocate<u16>(FIRST_UNITS);
+	private const WideScratch units = WideScratch(FIRST_UNITS);
+	/// Default body font cached for blank pooled `SetText` slots.
+	private SystemFont? bodyFont = null;
 	/// How much larger the person wants the texts than usual.
 	f64 textScale { get; private set; } = 1.0;
 
@@ -198,16 +203,39 @@ class SystemFonts {
 		self.symbols = hasFamily(known, SYMBOL_FONT) ? SYMBOL_FONT : OLDER_SYMBOL_FONT;
 	}
 
+	/// Default body font, cached for zero-allocation blank `SetText` initialization.
+	SystemFont defaultFont {
+		get {
+			SystemFont? cached = self.bodyFont;
+			if (cached != null) {
+				return cached;
+			}
+			SystemFont made = self.of(TextFont.of(Font.Body));
+			self.bodyFont = made;
+			return made;
+		}
+	}
+
 	/// `text` as DirectWrite sets it in `font`. Who keeps it calls `release`.
 	TextLayout layoutOf(string text, SystemFont font) {
-		if (self.units.length < text.length) {
-			self.units = MemoryRange.allocate<u16>(text.length * 2);
+		return self.layoutOfWide(self.units.write(text), font);
+	}
+
+	/// Encodes concatenated `spans` into the reusable UTF-16 scratch buffer without allocating a joined string.
+	MemoryRange<u16> encodeSpans(Vector<Span> spans) {
+		i64 unitCount = 0;
+		for span in spans {
+			unitCount = self.units.append(unitCount, span.text);
 		}
-		i64 length = writeWideText(text, self.units);
-		TextLayout made = TextLayout.of(self.factory, self.units.sliceTo(length), font.format);
+		return self.units.view(unitCount);
+	}
+
+	/// `wide` as DirectWrite sets it in `font`. Who keeps it calls `release`.
+	TextLayout layoutOfWide(MemoryRange<u16> wide, SystemFont font) {
+		TextLayout made = TextLayout.of(self.factory, wide, font.format);
 		IDWriteTypography? features = font.features;
 		if (features != null) {
-			made.shapeWith(features, length);
+			made.shapeWith(features, wide.length);
 		}
 		return made;
 	}
@@ -233,6 +261,7 @@ class SystemFonts {
 		if (scale != self.textScale) {
 			self.textScale = scale;
 			self.fonts.clear();
+			self.bodyFont = null;
 		}
 	}
 
@@ -319,7 +348,7 @@ class SetText {
 	private const SystemFonts fonts;
 	string text { get; private set; }
 	SystemFont font { get; private set; }
-	TextLayout layout { get; private set; }
+	TextLayout? layout { get; private set; } = null;
 	private f64 width = f64(ENDLESS);
 	private f64 height = f64(ENDLESS);
 	private i64 lines = 1;
@@ -327,23 +356,52 @@ class SetText {
 	f64 naturalWidth { get; private set; } = 0.0;
 	private bool isTrimmed = false;
 	private TextAlign align = TextAlign.Start;
+	private i64 spanUnits = -1;
+	private u64 spanHashLo = 0;
+	private u64 spanHashHi = 0;
 
-	SetText(SystemFonts fonts, string text, SystemFont font) {
+	SetText(SystemFonts fonts, string text, SystemFont font, bool isReady = true) {
 		self.fonts = fonts;
-		self.text = text;
+		self.text = isReady ? text : "";
 		self.font = font;
-		self.layout = fonts.layoutOf(text, font);
-		self.measure();
+		if (isReady) {
+			self.layout = fonts.layoutOf(text, font);
+			self.measure();
+		}
+	}
+
+	/// Creates an empty preallocated slot with no DirectWrite layout yet, ready to be bound in place with `set`.
+	static SetText blank(SystemFonts fonts) {
+		return SetText(fonts, "", fonts.defaultFont, false);
+	}
+
+	/// Releases any active DirectWrite layout and resets cached measurements so the slot can be recycled.
+	@noThrow void releaseLayout() {
+		TextLayout? own = self.layout;
+		if (own != null) {
+			self.layout = null;
+			try {
+				own.release();
+			} catch (IError ignored) {}
+		}
+		self.text = "";
+		self.width = f64(ENDLESS);
+		self.height = f64(ENDLESS);
+		self.lines = 1;
+		self.naturalWidth = 0.0;
+		self.isTrimmed = false;
+		self.align = TextAlign.Start;
+		self.spanUnits = -1;
+		self.spanHashLo = 0;
+		self.spanHashHi = 0;
 	}
 
 	~SetText() {
-		try {
-			self.layout.release();
-		} catch (IError ignored) {}
+		self.releaseLayout();
 	}
 
 	bool shows(string text, SystemFont font) {
-		return self.font === font && self.text == text;
+		return self.layout != null && self.spanUnits < 0 && self.font === font && self.text == text;
 	}
 
 	/// Sets `text` in `font` from now on. Nothing happens if it does so already.
@@ -352,10 +410,16 @@ class SetText {
 			return;
 		}
 		TextLayout next = self.fonts.layoutOf(text, font);
-		self.layout.release();
+		TextLayout? old = self.layout;
+		if (old != null) {
+			old.release();
+		}
 		self.layout = next;
 		self.text = text;
 		self.font = font;
+		self.spanUnits = -1;
+		self.spanHashLo = 0;
+		self.spanHashHi = 0;
 		self.width = f64(ENDLESS);
 		self.height = f64(ENDLESS);
 		self.isTrimmed = false;
@@ -363,27 +427,67 @@ class SetText {
 		self.measure();
 	}
 
+	/// Sets concatenated UTF-16 text of `spans` in `font` without allocating a joined string. Returns false if all spans are empty.
+	bool setSpans(Vector<Span> spans, SystemFont font) {
+		MemoryRange<u16> wide = self.fonts.encodeSpans(spans);
+		if (wide.length == 0) {
+			return false;
+		}
+		var (lo, hi) = spanHashOf(wide);
+		if (self.layout != null && self.font === font && self.spanUnits == wide.length && self.spanHashLo == lo && self.spanHashHi == hi) {
+			return true;
+		}
+		TextLayout next = self.fonts.layoutOfWide(wide, font);
+		TextLayout? old = self.layout;
+		if (old != null) {
+			old.release();
+		}
+		self.layout = next;
+		self.text = "";
+		self.font = font;
+		self.spanUnits = wide.length;
+		self.spanHashLo = lo;
+		self.spanHashHi = hi;
+		self.width = f64(ENDLESS);
+		self.height = f64(ENDLESS);
+		self.isTrimmed = false;
+		self.align = TextAlign.Start;
+		self.measure();
+		return true;
+	}
+
 	private void measure() {
-		DWRITE_TEXT_METRICS size = self.layout.size;
+		TextLayout? layout = self.layout;
+		if (layout == null) {
+			self.naturalWidth = 0.0;
+			self.lines = 1;
+			return;
+		}
+		DWRITE_TEXT_METRICS size = layout.size;
 		self.naturalWidth = Math.ceil(f64(size.width));
 		self.lines = i64(size.lineCount);
 	}
 
 	i64 linesIn(f64 width) {
+		TextLayout? layout = self.layout;
+		if (layout == null) {
+			return self.lines;
+		}
 		// Nothing breaks in a width that has room for the widest line. But lines that end somewhere need to know where.
 		f64 wanted = width >= self.naturalWidth && self.align == TextAlign.Start ? f64(ENDLESS) : Math.max(1.0, width);
 		if (wanted != self.width) {
-			self.layout.setWidth(wanted);
+			layout.setWidth(wanted);
 			self.width = wanted;
-			self.lines = i64(self.layout.size.lineCount);
+			self.lines = i64(layout.size.lineCount);
 		}
 		return self.lines;
 	}
 
 	/// Says where in their place the lines lie. The next `fit` puts them there.
 	void setAlign(TextAlign align) {
-		if (align != self.align) {
-			self.layout.setAlign(align);
+		TextLayout? layout = self.layout;
+		if (align != self.align && layout != null) {
+			layout.setAlign(align);
 			self.align = align;
 		}
 	}
@@ -391,18 +495,54 @@ class SetText {
 	/// Breaks the text for a place of `width` by `height` with room for `most` lines, or 0 for as many as fit. What is too much is cut
 	/// off, with an ellipsis at its end.
 	void fit(f64 width, f64 height, i64 most) {
+		TextLayout? layout = self.layout;
+		if (layout == null) {
+			return;
+		}
 		i64 lines = self.linesIn(width);
 		i64 room = Math.max(1, i64(Math.floor((height + 0.5) / self.font.lineHeight)));
 		i64 shown = most > 0 ? Math.min(most, room) : room;
 		bool isCut = lines > shown;
 		f64 high = isCut ? f64(shown) * self.font.lineHeight + 0.5 : f64(ENDLESS);
 		if (isCut && !self.isTrimmed) {
-			self.layout.cutWith(self.font.ellipsis);
+			layout.cutWith(self.font.ellipsis);
 			self.isTrimmed = true;
 		}
 		if (high != self.height) {
-			self.layout.setHeight(high);
+			layout.setHeight(high);
 			self.height = high;
+		}
+	}
+}
+
+/// Reusable pool of `SetText` slots so node creation and recycling allocate nothing in steady state.
+class SetTextPool {
+	private const SystemFonts fonts;
+	private const Vector<SetText> spares = Vector<SetText>(64);
+
+	SetTextPool(SystemFonts fonts) {
+		self.fonts = fonts;
+	}
+
+	SetText acquireBlank() {
+		return self.spares.pop() || SetText.blank(self.fonts);
+	}
+
+	SetText acquire(string text, SystemFont font) {
+		SetText? spare = self.spares.pop();
+		if (spare != null) {
+			spare.set(text, font);
+			return spare;
+		}
+		return SetText(self.fonts, text, font);
+	}
+
+	@noThrow void recycle(SetText item) {
+		item.releaseLayout();
+		if (self.spares.length < MAX_POOLED_TEXTS) {
+			try {
+				self.spares.push(item);
+			} catch (IError ignored) {}
 		}
 	}
 }
@@ -413,10 +553,63 @@ class Win32TextMeasurer implements ITextMeasurer {
 	private const HandleMap<View, Vector<SetText>> parts = HandleMap<View, Vector<SetText>>();
 	/// What counts the lines of each field of several lines, whose text Windows breaks itself.
 	const HandleMap<View, AreaLines> areas = HandleMap<View, AreaLines>();
+	const SetTextPool pool;
+	private const Vector<Vector<SetText>> sparePartLists = Vector<Vector<SetText>>(32);
+	private const SetText optionScratch;
 	private const SystemFonts fonts;
 
 	Win32TextMeasurer(SystemFonts fonts) {
 		self.fonts = fonts;
+		self.pool = SetTextPool(fonts);
+		self.optionScratch = SetText.blank(fonts);
+	}
+
+	/// Pre-reserves map capacity and pre-binds blank `SetText` slots for `handle` at creation time so scrolling spare rows allocates nothing.
+	void prepare(Handle<View> handle, ControlKind kind) {
+		i64 needed = handle.slot + 1;
+		self.texts.reserve(needed);
+		self.parts.reserve(needed);
+		self.areas.reserve(needed);
+		switch (kind) {
+			case ControlKind.Label, ControlKind.Picker, ControlKind.SegmentedControl:
+				if (self.texts[handle] == null) {
+					self.texts[handle] = self.pool.acquireBlank();
+				}
+			case ControlKind.Button:
+				if (self.texts[handle] == null) {
+					self.texts[handle] = self.pool.acquireBlank();
+				}
+				self.prepareParts(handle, 1);
+			case ControlKind.Switch, ControlKind.Disclosure, ControlKind.DateField, ControlKind.TextArea:
+				self.prepareParts(handle, 1);
+			case ControlKind.NumberField:
+				self.prepareParts(handle, 2);
+			default:
+				return;
+		}
+	}
+
+	/// Ensures `control` has at least `count` preallocated `SetText` part slots.
+	void prepareParts(Handle<View> control, i64 count) {
+		if (count <= 0) {
+			return;
+		}
+		Vector<SetText>? known = self.parts[control];
+		Vector<SetText> list = known || self.sparePartLists.pop() || Vector<SetText>(count);
+		if (known == null) {
+			self.parts[control] = list;
+		}
+		if (list.length < count) {
+			list.reserve(count);
+			while (list.length < count) {
+				list.push(self.pool.acquireBlank());
+			}
+		}
+	}
+
+	/// The existing `SetText` bound to `label`, if any.
+	SetText? knownText(Handle<View> label) {
+		return self.texts[label];
 	}
 
 	@ui public f64 textScale { get => self.fonts.textScale; }
@@ -469,7 +662,8 @@ class Win32TextMeasurer implements ITextMeasurer {
 		Vector<string>? options = choicesIn(tree, control);
 		if (options != null) {
 			for option in options {
-				widest = Math.max(widest, SetText(self.fonts, option, font).naturalWidth);
+				self.optionScratch.set(option, font);
+				widest = Math.max(widest, self.optionScratch.naturalWidth);
 			}
 		}
 		return widest;
@@ -515,9 +709,20 @@ class Win32TextMeasurer implements ITextMeasurer {
 			known.set(text, font);
 			return known;
 		}
-		SetText made = SetText(self.fonts, text, font);
+		SetText made = self.pool.acquire(text, font);
 		self.texts[label] = made;
 		return made;
+	}
+
+	/// Sets `label` from `spans` in `wanted` without building an intermediate joined string. Returns null if all spans are empty.
+	SetText? setSpans(Handle<View> label, Vector<Span> spans, TextFont wanted) {
+		SystemFont font = self.fonts.of(wanted);
+		SetText? known = self.texts[label];
+		SetText target = known || self.pool.acquireBlank();
+		if (known == null) {
+			self.texts[label] = target;
+		}
+		return target.setSpans(spans, font) ? target : null;
 	}
 
 	/// The text of the part `index` of a control that has several, such as its segments. Each stays set until it is another one.
@@ -527,19 +732,48 @@ class Win32TextMeasurer implements ITextMeasurer {
 			known[index].set(text, font);
 			return known[index];
 		}
-		SetText made = SetText(self.fonts, text, font);
-		Vector<SetText> parts = known || [];
-		parts.push(made);
-		self.parts[control] = parts;
+		self.prepareParts(control, index + 1);
+		Vector<SetText>? ready = self.parts[control];
+		if (ready != null && index < ready.length) {
+			ready[index].set(text, font);
+			return ready[index];
+		}
+		SetText made = self.pool.acquire(text, font);
 		return made;
 	}
 
-	/// Forgets `label`, which is gone.
+	/// Forgets `label`, which is gone, and returns its `SetText` slots to the pool.
 	@noThrow void forget(Handle<View> label) {
-		self.texts.remove(label);
-		self.parts.remove(label);
+		SetText? oldText = self.texts.remove(label);
+		if (oldText != null) {
+			self.pool.recycle(oldText);
+		}
+		Vector<SetText>? oldParts = self.parts.remove(label);
+		if (oldParts != null) {
+			for part in oldParts {
+				self.pool.recycle(part);
+			}
+			try {
+				oldParts.clear();
+				if (self.sparePartLists.length < 64) {
+					self.sparePartLists.push(oldParts);
+				}
+			} catch (IError ignored) {}
+		}
 		self.areas.remove(label);
 	}
+}
+
+/// 128-bit digest of UTF-16 code units so unchanged multi-span labels skip rebuilding DirectWrite layouts without allocating a joined string.
+(u64, u64) spanHashOf(const MemoryRange<u16> wide) {
+	Hash first = Hash();
+	u64 second = 0;
+	for (i64 i = 0; i < wide.length; i += 1) {
+		u64 unit = u64(wide[i]);
+		first.add(unit);
+		second = Hash.combine(second, unit ^ u64(i));
+	}
+	return (first.value, second);
 }
 
 struct SizedFont {

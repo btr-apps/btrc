@@ -160,18 +160,21 @@ class Win32Views {
 
 	/// Has Windows draw the line, backdrop and shadow around a popover or a dialog in the theme.
 	private void showFrame(HWND window) {
-		applyWindowBackdrop(window, self.colors.theme, self.colors.lessTransparency, true);
-		setWindowNumber(window, DWMWA_BORDER_COLOR, self.colors.theme == ThemeMode.HighContrast ? gdiColor(self.colors.of(Ink.Border)) : DWMWA_COLOR_DEFAULT);
+		applyWindowBackdrop(window, self.colors.theme, self.colors.lessTransparency, true, self.program);
+		self.program.setWindowAttr(window, DWMWA_BORDER_COLOR, self.colors.theme == ThemeMode.HighContrast ? gdiColor(self.colors.of(Ink.Border)) : DWMWA_COLOR_DEFAULT);
 	}
 
 	/// Makes what Windows has for `node`.
 	void create(Handle<View> node, ControlKind kind) {
+		if (node.slot >= self.seen.length) {
+			self.seen.resize(node.slot + 1, SeenNode());
+		}
 		HWND whole = self.window.handle();
 		if (isDrawnArea(kind)) {
 			bool isPopup = kind != ControlKind.Viewport;
 			HWND made = self.program.open("", (isPopup ? WS_POPUP : WS_CHILD) | WS_CLIPSIBLINGS, isPopup ? WS_EX_TOOLWINDOW | WS_EX_LAYERED : WS_EX_TRANSPARENT, whole, self.owner, node.slot);
 			if (isPopup) {
-				setWindowNumber(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+				self.program.setWindowAttr(made, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
 				self.showFrame(made);
 			}
 			Win32Area area = Win32Area(node, made, isPopup, isPopup ? self.program.drawing : null);
@@ -183,8 +186,13 @@ class Win32Views {
 		HWND? control = self.controls.open(kind, whole, self.owner, node.slot);
 		if (control != null) {
 			self.windows.push(node);
+			self.resized.reserve(self.windows.length);
 		}
-		self.peers[node] = Win32Peer(kind, control, null);
+		Win32Peer peer = Win32Peer(kind, control, null);
+		if (control != null && isWin32Field(kind)) {
+			peer.fieldPrint = FieldPrint();
+		}
+		self.peers[node] = peer;
 	}
 
 	/// Ends what Windows has for `node`.

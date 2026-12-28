@@ -101,7 +101,7 @@ class Win32Area {
 	/// Draws in it, while a picture is made.
 	Win32Painter? painter = null;
 	/// The scroll views in it that are drawn now, each in the one before it.
-	const Vector<Win32Area> open = [];
+	const Vector<Win32Area> open = Vector<Win32Area>(8);
 	/// How much of a popover or a dialog is seen as a whole, and the same from 0 to 255 as Windows knows it.
 	f64 opacity = 1.0;
 	private i32 alpha = -1;
