@@ -1,0 +1,25 @@
+//! Internal backend interfaces for `Library.System.DynamicLibrary`.
+
+interface IDynamicSymbolBacking {
+	@noThrow u64 rawAddress();
+	u8 readByteAt(i64 offset);
+	u16 readU16At(i64 offset);
+	i32 readI32At(i64 offset);
+	u32 readU32At(i64 offset);
+	i64 readI64At(i64 offset);
+	u64 readU64At(i64 offset);
+	f32 readF32At(i64 offset);
+	f64 readF64At(i64 offset);
+	string readCStringAt(i64 offset, i64 maxBytes);
+	bool copyBytesAt(i64 offset, MemoryRange<u8> dst);
+	u64 call0(i64 entryOffset);
+	u64 call1(i64 entryOffset, u64 a0);
+	u64 call2(i64 entryOffset, u64 a0, u64 a1);
+	u64 call3(i64 entryOffset, u64 a0, u64 a1, u64 a2);
+	u64 call4(i64 entryOffset, u64 a0, u64 a1, u64 a2, u64 a3);
+}
+
+interface IDynamicLibraryBacking {
+	IDynamicSymbolBacking? lookupSymbol(string name);
+	@closes @noThrow void close();
+}

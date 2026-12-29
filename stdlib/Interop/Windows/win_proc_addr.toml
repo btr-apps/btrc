@@ -1,0 +1,4 @@
+# Win32 `GetProcAddress` returns `FARPROC` (a function pointer signature in `<windows.h>`).
+# Declaring it with `void *` return in its own binding lets the binder wrap it as a safe `memory = "executable"` handle.
+HMODULE = "typedef struct HINSTANCE__ *HMODULE;"
+GetProcAddress = "__attribute__ ((dllimport)) void *__attribute__ ((__stdcall__)) GetProcAddress(HMODULE hModule, const char *lpProcName);"

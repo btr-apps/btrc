@@ -1,0 +1,137 @@
+//! POSIX `dlopen`/`dlsym`/`dlclose` backend for `Library.System.DynamicLibrary` (macOS, iOS, iPadOS, Linux, Android).
+
+import Library.Interop.Posix.RawDynamicLibrary;
+import Library.System.DynamicLibrary;
+import Library.System.DynamicLibraryTypes;
+
+class PosixDynamicSymbolBacking implements IDynamicSymbolBacking {
+	private PosixSymbolHandle raw;
+
+	PosixDynamicSymbolBacking(PosixSymbolHandle raw) {
+		self.raw = raw;
+	}
+
+	@inline @realtime @noThrow public u64 rawAddress() {
+		return self.raw.rawAddress();
+	}
+
+	public u8 readByteAt(i64 offset) {
+		return self.raw.readByteAt(offset);
+	}
+
+	public u16 readU16At(i64 offset) {
+		return self.raw.readU16At(offset);
+	}
+
+	public i32 readI32At(i64 offset) {
+		return self.raw.readI32At(offset);
+	}
+
+	public u32 readU32At(i64 offset) {
+		return self.raw.readU32At(offset);
+	}
+
+	public i64 readI64At(i64 offset) {
+		return self.raw.readI64At(offset);
+	}
+
+	public u64 readU64At(i64 offset) {
+		return self.raw.readU64At(offset);
+	}
+
+	public f32 readF32At(i64 offset) {
+		return self.raw.readF32At(offset);
+	}
+
+	public f64 readF64At(i64 offset) {
+		return self.raw.readF64At(offset);
+	}
+
+	public string readCStringAt(i64 offset, i64 maxBytes) {
+		return self.raw.readCStringAt(offset, maxBytes);
+	}
+
+	public bool copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		return self.raw.copyBytesAt(offset, dst);
+	}
+
+	public u64 call0(i64 entryOffset) {
+		return self.raw.call0(entryOffset);
+	}
+
+	public u64 call1(i64 entryOffset, u64 a0) {
+		return self.raw.call1(entryOffset, a0);
+	}
+
+	public u64 call2(i64 entryOffset, u64 a0, u64 a1) {
+		return self.raw.call2(entryOffset, a0, a1);
+	}
+
+	public u64 call3(i64 entryOffset, u64 a0, u64 a1, u64 a2) {
+		return self.raw.call3(entryOffset, a0, a1, a2);
+	}
+
+	public u64 call4(i64 entryOffset, u64 a0, u64 a1, u64 a2, u64 a3) {
+		return self.raw.call4(entryOffset, a0, a1, a2, a3);
+	}
+}
+
+class PosixDynamicLibraryBacking implements IDynamicLibraryBacking {
+	private PosixLibraryHandle? handle;
+
+	PosixDynamicLibraryBacking(PosixLibraryHandle handle) {
+		self.handle = handle;
+	}
+
+	public IDynamicSymbolBacking? lookupSymbol(string name) {
+		PosixLibraryHandle? h = self.handle;
+		if (h == null) {
+			return null;
+		}
+		PosixSymbolHandle? found = dlsym(h, name);
+		return found == null ? null : PosixDynamicSymbolBacking(found);
+	}
+
+	@closes @noThrow public void close() {
+		PosixLibraryHandle? h = self.handle;
+		self.handle = null;
+		if (h != null) {
+			dlclose(h);
+		}
+	}
+}
+
+i32 posixModeFlags(DynamicLibraryMode mode) {
+	switch (mode) {
+		case DynamicLibraryMode.NowLocal:
+			return i32(RTLD_NOW() | RTLD_LOCAL());
+		case DynamicLibraryMode.LazyLocal:
+			return i32(RTLD_LAZY() | RTLD_LOCAL());
+		case DynamicLibraryMode.NowGlobal:
+			return i32(RTLD_NOW() | RTLD_GLOBAL());
+		case DynamicLibraryMode.LazyGlobal:
+			return i32(RTLD_LAZY() | RTLD_GLOBAL());
+	}
+}
+
+bool platformDynamicLibrarySupported() {
+	return true;
+}
+
+IDynamicLibraryBacking platformOpenDynamicLibrary(string path, DynamicLibraryMode mode) {
+	PosixLibraryHandle? handle = dlopen(path, posixModeFlags(mode));
+	if (handle == null) {
+		string reason = dlerror() || "dlopen returned null";
+		throw PlatformError("DynamicLibrary.open", path = path, kind = ErrorKind.NotFound, detail = reason);
+	}
+	return PosixDynamicLibraryBacking(handle);
+}
+
+IDynamicLibraryBacking platformOpenCurrentProcess() {
+	PosixLibraryHandle? handle = dlopen(null, i32(RTLD_LAZY() | RTLD_LOCAL()));
+	if (handle == null) {
+		string reason = dlerror() || "dlopen(NULL) returned null";
+		throw PlatformError("DynamicLibrary.openCurrentProcess", kind = ErrorKind.Other, detail = reason);
+	}
+	return PosixDynamicLibraryBacking(handle);
+}

@@ -1,0 +1,203 @@
+//! DynamicLibrary: safe 7-platform shared-library loader (`dlopen`/`dlsym`/`dlclose` on POSIX,
+//! `LoadLibraryW`/`GetProcAddress`/`FreeLibrary` on Windows, unsupported stub on Web) for audio plugins
+//! (CLAP, AudioUnit) and dynamic native extensions.
+
+import Library.System.DynamicLibraryBackend;
+import Library.System.DynamicLibraryTypes;
+
+/// Binding and visibility flags for opening a shared library.
+public enum DynamicLibraryMode : u8 {
+	/// Resolve all symbols immediately and keep them local to this handle (`RTLD_NOW | RTLD_LOCAL`).
+	NowLocal = 0,
+	/// Resolve symbols lazily on first call and keep them local (`RTLD_LAZY | RTLD_LOCAL`).
+	LazyLocal = 1,
+	/// Resolve all symbols immediately and export them globally (`RTLD_NOW | RTLD_GLOBAL`).
+	NowGlobal = 2,
+	/// Resolve symbols lazily and export them globally (`RTLD_LAZY | RTLD_GLOBAL`).
+	LazyGlobal = 3,
+}
+
+/// A resolved data or function symbol inside an open `DynamicLibrary`.
+/// Validates that its owning library is still open before any memory read or native call.
+public class DynamicSymbol {
+	private const DynamicLibrary owner;
+	private const IDynamicSymbolBacking backing;
+	public const string name;
+
+	DynamicSymbol(DynamicLibrary owner, IDynamicSymbolBacking backing, string name) {
+		self.owner = owner;
+		self.backing = backing;
+		self.name = name;
+	}
+
+	/// Whether the owning library is still open and this symbol address is non-zero.
+	@inline @realtime public bool isValid { get => self.owner.isOpen && self.backing.rawAddress() != 0; }
+
+	/// Raw address of the symbol in process memory, or `0` after the owning library closes.
+	@inline @realtime public u64 address { get => self.owner.isOpen ? self.backing.rawAddress() : 0; }
+
+	private void requireOpen(string op) {
+		if (!self.owner.isOpen) {
+			throw StateError(f"DynamicSymbol.{op}: owning DynamicLibrary '{self.owner.path}' is closed");
+		}
+	}
+
+	/// Reads a byte at `offset` bytes from this data symbol (for inspecting exported C structs such as `clap_entry`).
+	public u8 readByteAt(i64 offset = 0) {
+		self.requireOpen("readByteAt");
+		return self.backing.readByteAt(offset);
+	}
+
+	/// Reads a little-endian `u16` at `offset` bytes from this data symbol.
+	public u16 readU16At(i64 offset = 0) {
+		self.requireOpen("readU16At");
+		return self.backing.readU16At(offset);
+	}
+
+	/// Reads a little-endian `i32` at `offset` bytes from this data symbol.
+	public i32 readI32At(i64 offset = 0) {
+		self.requireOpen("readI32At");
+		return self.backing.readI32At(offset);
+	}
+
+	/// Reads a little-endian `u32` at `offset` bytes from this data symbol.
+	public u32 readU32At(i64 offset = 0) {
+		self.requireOpen("readU32At");
+		return self.backing.readU32At(offset);
+	}
+
+	/// Reads a little-endian `i64` at `offset` bytes from this data symbol.
+	public i64 readI64At(i64 offset = 0) {
+		self.requireOpen("readI64At");
+		return self.backing.readI64At(offset);
+	}
+
+	/// Reads a little-endian `u64` at `offset` bytes from this data symbol.
+	public u64 readU64At(i64 offset = 0) {
+		self.requireOpen("readU64At");
+		return self.backing.readU64At(offset);
+	}
+
+	/// Reads an `f32` at `offset` bytes from this data symbol.
+	public f32 readF32At(i64 offset = 0) {
+		self.requireOpen("readF32At");
+		return self.backing.readF32At(offset);
+	}
+
+	/// Reads an `f64` at `offset` bytes from this data symbol.
+	public f64 readF64At(i64 offset = 0) {
+		self.requireOpen("readF64At");
+		return self.backing.readF64At(offset);
+	}
+
+	/// Reads a NUL-terminated C string at `offset` bytes from this data symbol, bounded by `maxBytes`.
+	public string readCStringAt(i64 offset = 0, i64 maxBytes = 4096) {
+		self.requireOpen("readCStringAt");
+		return self.backing.readCStringAt(offset, maxBytes);
+	}
+
+	/// Copies `dst.length` bytes starting at `offset` bytes from this data symbol into `dst`.
+	public bool copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		self.requireOpen("copyBytesAt");
+		return self.backing.copyBytesAt(offset, dst);
+	}
+
+	/// Calls this function symbol using the host C ABI with 0 integer/pointer arguments.
+	public u64 call0(i64 entryOffset = 0) {
+		self.requireOpen("call0");
+		return self.backing.call0(entryOffset);
+	}
+
+	/// Calls this function symbol using the host C ABI with 1 integer/pointer argument.
+	public u64 call1(u64 a0, i64 entryOffset = 0) {
+		self.requireOpen("call1");
+		return self.backing.call1(entryOffset, a0);
+	}
+
+	/// Calls this function symbol using the host C ABI with 2 integer/pointer arguments.
+	public u64 call2(u64 a0, u64 a1, i64 entryOffset = 0) {
+		self.requireOpen("call2");
+		return self.backing.call2(entryOffset, a0, a1);
+	}
+
+	/// Calls this function symbol using the host C ABI with 3 integer/pointer arguments.
+	public u64 call3(u64 a0, u64 a1, u64 a2, i64 entryOffset = 0) {
+		self.requireOpen("call3");
+		return self.backing.call3(entryOffset, a0, a1, a2);
+	}
+
+	/// Calls this function symbol using the host C ABI with 4 integer/pointer arguments.
+	public u64 call4(u64 a0, u64 a1, u64 a2, u64 a3, i64 entryOffset = 0) {
+		self.requireOpen("call4");
+		return self.backing.call4(entryOffset, a0, a1, a2, a3);
+	}
+}
+
+/// An owned dynamic shared library (`.dylib`, `.so`, `.clap`, `.dll`) with RAII unloading.
+public class DynamicLibrary {
+	@closes private IDynamicLibraryBacking? backing;
+	public const string path;
+
+	DynamicLibrary(@closes IDynamicLibraryBacking backing, string path) {
+		self.backing = backing;
+		self.path = path;
+	}
+
+	~DynamicLibrary() {
+		self.close();
+	}
+
+	/// Whether runtime dynamic library loading is supported on this platform (`false` on Web).
+	public static bool isSupported() {
+		return platformDynamicLibrarySupported();
+	}
+
+	/// Loads a shared library at `path` (e.g. a `.clap`, `.dylib`, `.so`, or `.dll` file).
+	public static DynamicLibrary open(string path, DynamicLibraryMode mode = DynamicLibraryMode.NowLocal) {
+		if (path.isEmpty) {
+			throw InvalidArgumentError("DynamicLibrary.open requires a non-empty library path");
+		}
+		return DynamicLibrary(platformOpenDynamicLibrary(path, mode), path);
+	}
+
+	/// Opens a handle representing the current process image for looking up already-loaded symbols.
+	public static DynamicLibrary openCurrentProcess() {
+		return DynamicLibrary(platformOpenCurrentProcess(), "<process>");
+	}
+
+	/// Whether the library handle is currently loaded and open.
+	@inline @realtime public bool isOpen { get => self.backing != null; }
+
+	/// Looks up an exported symbol by `name`, returning `null` if the symbol is not present.
+	public DynamicSymbol? findSymbol(string name) {
+		if (name.isEmpty) {
+			throw InvalidArgumentError("DynamicLibrary.findSymbol requires a non-empty symbol name");
+		}
+		IDynamicLibraryBacking? inner = self.backing;
+		if (inner == null) {
+			throw StateError(f"DynamicLibrary.findSymbol: library '{self.path}' is closed");
+		}
+		IDynamicSymbolBacking? found = inner.lookupSymbol(name);
+		return found == null ? null : DynamicSymbol(self, found, name);
+	}
+
+	/// Looks up an exported symbol by `name`, throwing `PlatformError` (`ErrorKind.NotFound`) if missing.
+	public DynamicSymbol symbol(string name) {
+		DynamicSymbol? found = self.findSymbol(name);
+		if (found == null) {
+			throw PlatformError("DynamicLibrary.symbol", path = self.path, kind = ErrorKind.NotFound, detail = f"symbol '{name}' not found");
+		}
+		return found;
+	}
+
+	/// Whether the library exports a symbol named `name`.
+	public bool hasSymbol(string name) {
+		return self.findSymbol(name) != null;
+	}
+
+	/// Unloads the shared library immediately. Idempotent.
+	@closes @noThrow public void close() {
+		self.backing?.close();
+		self.backing = null;
+	}
+}

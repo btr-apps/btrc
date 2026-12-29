@@ -1,0 +1,674 @@
+//! Hypervisor: 7-platform declarative hardware virtualization primitive backing macOS Apple Silicon
+//! `Hypervisor.framework` (`HVF`), Linux `/dev/kvm` (`x86_64` and `aarch64`), and safe unsupported stubs
+//! on iOS, iPadOS, Android, Windows, and Web.
+
+import Library.Hardware.HypervisorBackend;
+import Library.Hardware.HypervisorTypes;
+
+/// Host hardware virtualization backend kind.
+public enum HypervisorKind : u8 {
+	None = 0,
+	Hvf = 1,
+	Kvm = 2,
+}
+
+/// Error raised when hardware virtualization is unavailable, denied, or an operation fails.
+public class HypervisorError extends StateError {
+	public const i32 code;
+
+	public HypervisorError(string text, i32 code = 0) {
+		super(text);
+		self.code = code;
+	}
+}
+
+/// Normalized vCPU VM-exit reason across HVF and KVM.
+public enum HypervisorExitReason : u8 {
+	Unknown = 0,
+	Canceled = 1,
+	Exception = 2,
+	VtimerActivated = 3,
+	IoIn = 4,
+	IoOut = 5,
+	MmioRead = 6,
+	MmioWrite = 7,
+	Hlt = 8,
+	Shutdown = 9,
+	Reset = 10,
+	Crash = 11,
+	FailEntry = 12,
+	InternalError = 13,
+	Hypercall = 14,
+	Debug = 15,
+	IrqWindowOpen = 16,
+	IoapicEoi = 17,
+	HyperV = 18,
+}
+
+/// Value snapshot describing one VM exit returned by `HypervisorVcpu.run()`.
+public struct HypervisorExit {
+	public const HypervisorExitReason reason;
+	public const u32 rawReason;
+	public const u64 syndrome;
+	public const u64 virtualAddress;
+	public const u64 physicalAddress;
+	public const u16 ioPort;
+	public const u8 ioSize;
+	public const u32 ioCount;
+	public const u64 ioDataOffset;
+	public const u64 data;
+	public const bool isWrite;
+	public const u64 hardwareReason;
+
+	public HypervisorExit(
+		HypervisorExitReason reason = HypervisorExitReason.Unknown,
+		u32 rawReason = 0,
+		u64 syndrome = 0,
+		u64 virtualAddress = 0,
+		u64 physicalAddress = 0,
+		u16 ioPort = 0,
+		u8 ioSize = 0,
+		u32 ioCount = 0,
+		u64 ioDataOffset = 0,
+		u64 data = 0,
+		bool isWrite = false,
+		u64 hardwareReason = 0,
+	) {
+		self.reason = reason;
+		self.rawReason = rawReason;
+		self.syndrome = syndrome;
+		self.virtualAddress = virtualAddress;
+		self.physicalAddress = physicalAddress;
+		self.ioPort = ioPort;
+		self.ioSize = ioSize;
+		self.ioCount = ioCount;
+		self.ioDataOffset = ioDataOffset;
+		self.data = data;
+		self.isWrite = isWrite;
+		self.hardwareReason = hardwareReason;
+	}
+}
+
+/// Architectural general-purpose registers for ARM64 (`X0..X30, PC, FPCR, FPSR, CPSR`) and x86-64 (`RAX..R15, RIP, RFLAGS`).
+public enum HypervisorReg : u32 {
+	X0 = 0,
+	X1 = 1,
+	X2 = 2,
+	X3 = 3,
+	X4 = 4,
+	X5 = 5,
+	X6 = 6,
+	X7 = 7,
+	X8 = 8,
+	X9 = 9,
+	X10 = 10,
+	X11 = 11,
+	X12 = 12,
+	X13 = 13,
+	X14 = 14,
+	X15 = 15,
+	X16 = 16,
+	X17 = 17,
+	X18 = 18,
+	X19 = 19,
+	X20 = 20,
+	X21 = 21,
+	X22 = 22,
+	X23 = 23,
+	X24 = 24,
+	X25 = 25,
+	X26 = 26,
+	X27 = 27,
+	X28 = 28,
+	X29 = 29,
+	X30 = 30,
+	PC = 31,
+	FPCR = 32,
+	FPSR = 33,
+	CPSR = 34,
+	RAX = 64,
+	RBX = 65,
+	RCX = 66,
+	RDX = 67,
+	RSI = 68,
+	RDI = 69,
+	RSP = 70,
+	RBP = 71,
+	R8 = 72,
+	R9 = 73,
+	R10 = 74,
+	R11 = 75,
+	R12 = 76,
+	R13 = 77,
+	R14 = 78,
+	R15 = 79,
+	RIP = 80,
+	RFLAGS = 81,
+}
+
+/// ARM64 system register encodings (matching Apple `hv_sys_reg_t` and ARMv8 op0/op1/CRn/CRm/op2 encoding).
+public enum HypervisorSysReg : u32 {
+	MIDR_EL1 = 0xC000,
+	MPIDR_EL1 = 0xC005,
+	ID_AA64PFR0_EL1 = 0xC020,
+	ID_AA64PFR1_EL1 = 0xC021,
+	ID_AA64DFR0_EL1 = 0xC028,
+	ID_AA64DFR1_EL1 = 0xC029,
+	ID_AA64ISAR0_EL1 = 0xC030,
+	ID_AA64ISAR1_EL1 = 0xC031,
+	ID_AA64MMFR0_EL1 = 0xC038,
+	ID_AA64MMFR1_EL1 = 0xC039,
+	ID_AA64MMFR2_EL1 = 0xC03A,
+	SCTLR_EL1 = 0xC080,
+	CPACR_EL1 = 0xC082,
+	TTBR0_EL1 = 0xC100,
+	TTBR1_EL1 = 0xC101,
+	TCR_EL1 = 0xC102,
+	SPSR_EL1 = 0xC200,
+	ELR_EL1 = 0xC201,
+	SP_EL0 = 0xC208,
+	ESR_EL1 = 0xC290,
+	FAR_EL1 = 0xC300,
+	MAIR_EL1 = 0xC510,
+	VBAR_EL1 = 0xC600,
+	CONTEXTIDR_EL1 = 0xC681,
+	TPIDR_EL1 = 0xC684,
+	CNTKCTL_EL1 = 0xC708,
+	CSSELR_EL1 = 0xD000,
+	TPIDR_EL0 = 0xDE82,
+	TPIDRRO_EL0 = 0xDE83,
+	CNTV_CTL_EL0 = 0xDF19,
+	CNTV_CVAL_EL0 = 0xDF1A,
+	SP_EL1 = 0xE208,
+}
+
+/// x86-64 segment descriptor state (matching Linux `struct kvm_segment`).
+public struct HypervisorX86Segment {
+	public u64 base;
+	public u32 limit;
+	public u16 selector;
+	public u8 segType;
+	public u8 present;
+	public u8 dpl;
+	public u8 db;
+	public u8 s;
+	public u8 l;
+	public u8 g;
+	public u8 avl;
+	public u8 unusable;
+
+	public HypervisorX86Segment(
+		u64 base = 0,
+		u32 limit = 0,
+		u16 selector = 0,
+		u8 segType = 0,
+		u8 present = 0,
+		u8 dpl = 0,
+		u8 db = 0,
+		u8 s = 0,
+		u8 l = 0,
+		u8 g = 0,
+		u8 avl = 0,
+		u8 unusable = 0,
+	) {
+		self.base = base;
+		self.limit = limit;
+		self.selector = selector;
+		self.segType = segType;
+		self.present = present;
+		self.dpl = dpl;
+		self.db = db;
+		self.s = s;
+		self.l = l;
+		self.g = g;
+		self.avl = avl;
+		self.unusable = unusable;
+	}
+}
+
+/// x86-64 descriptor table pointer (GDTR / IDTR, matching Linux `struct kvm_dtable`).
+public struct HypervisorX86Dtable {
+	public u64 base;
+	public u16 limit;
+
+	public HypervisorX86Dtable(u64 base = 0, u16 limit = 0) {
+		self.base = base;
+		self.limit = limit;
+	}
+}
+
+/// Full x86-64 general-purpose register bank (matching Linux `struct kvm_regs`).
+public struct HypervisorX86Regs {
+	public u64 rax;
+	public u64 rbx;
+	public u64 rcx;
+	public u64 rdx;
+	public u64 rsi;
+	public u64 rdi;
+	public u64 rsp;
+	public u64 rbp;
+	public u64 r8;
+	public u64 r9;
+	public u64 r10;
+	public u64 r11;
+	public u64 r12;
+	public u64 r13;
+	public u64 r14;
+	public u64 r15;
+	public u64 rip;
+	public u64 rflags;
+
+	public HypervisorX86Regs(
+		u64 rax = 0,
+		u64 rbx = 0,
+		u64 rcx = 0,
+		u64 rdx = 0,
+		u64 rsi = 0,
+		u64 rdi = 0,
+		u64 rsp = 0,
+		u64 rbp = 0,
+		u64 r8 = 0,
+		u64 r9 = 0,
+		u64 r10 = 0,
+		u64 r11 = 0,
+		u64 r12 = 0,
+		u64 r13 = 0,
+		u64 r14 = 0,
+		u64 r15 = 0,
+		u64 rip = 0,
+		u64 rflags = 2,
+	) {
+		self.rax = rax;
+		self.rbx = rbx;
+		self.rcx = rcx;
+		self.rdx = rdx;
+		self.rsi = rsi;
+		self.rdi = rdi;
+		self.rsp = rsp;
+		self.rbp = rbp;
+		self.r8 = r8;
+		self.r9 = r9;
+		self.r10 = r10;
+		self.r11 = r11;
+		self.r12 = r12;
+		self.r13 = r13;
+		self.r14 = r14;
+		self.r15 = r15;
+		self.rip = rip;
+		self.rflags = rflags;
+	}
+}
+
+/// Full x86-64 special/segment/control register state (matching Linux `struct kvm_sregs`).
+public struct HypervisorX86Sregs {
+	public HypervisorX86Segment cs;
+	public HypervisorX86Segment ds;
+	public HypervisorX86Segment es;
+	public HypervisorX86Segment fs;
+	public HypervisorX86Segment gs;
+	public HypervisorX86Segment ss;
+	public HypervisorX86Segment tr;
+	public HypervisorX86Segment ldt;
+	public HypervisorX86Dtable gdt;
+	public HypervisorX86Dtable idt;
+	public u64 cr0;
+	public u64 cr2;
+	public u64 cr3;
+	public u64 cr4;
+	public u64 cr8;
+	public u64 efer;
+	public u64 apicBase;
+	public u64 interruptBitmap0;
+	public u64 interruptBitmap1;
+	public u64 interruptBitmap2;
+	public u64 interruptBitmap3;
+
+	public HypervisorX86Sregs(
+		HypervisorX86Segment cs = HypervisorX86Segment(),
+		HypervisorX86Segment ds = HypervisorX86Segment(),
+		HypervisorX86Segment es = HypervisorX86Segment(),
+		HypervisorX86Segment fs = HypervisorX86Segment(),
+		HypervisorX86Segment gs = HypervisorX86Segment(),
+		HypervisorX86Segment ss = HypervisorX86Segment(),
+		HypervisorX86Segment tr = HypervisorX86Segment(),
+		HypervisorX86Segment ldt = HypervisorX86Segment(),
+		HypervisorX86Dtable gdt = HypervisorX86Dtable(),
+		HypervisorX86Dtable idt = HypervisorX86Dtable(),
+		u64 cr0 = 0,
+		u64 cr2 = 0,
+		u64 cr3 = 0,
+		u64 cr4 = 0,
+		u64 cr8 = 0,
+		u64 efer = 0,
+		u64 apicBase = 0,
+		u64 interruptBitmap0 = 0,
+		u64 interruptBitmap1 = 0,
+		u64 interruptBitmap2 = 0,
+		u64 interruptBitmap3 = 0,
+	) {
+		self.cs = cs;
+		self.ds = ds;
+		self.es = es;
+		self.fs = fs;
+		self.gs = gs;
+		self.ss = ss;
+		self.tr = tr;
+		self.ldt = ldt;
+		self.gdt = gdt;
+		self.idt = idt;
+		self.cr0 = cr0;
+		self.cr2 = cr2;
+		self.cr3 = cr3;
+		self.cr4 = cr4;
+		self.cr8 = cr8;
+		self.efer = efer;
+		self.apicBase = apicBase;
+		self.interruptBitmap0 = interruptBitmap0;
+		self.interruptBitmap1 = interruptBitmap1;
+		self.interruptBitmap2 = interruptBitmap2;
+		self.interruptBitmap3 = interruptBitmap3;
+	}
+}
+
+/// Host hardware virtualization capability queries.
+public class Hypervisor {
+	/// Whether hardware virtualization is supported and accessible on the running host.
+	public static bool isAvailable() {
+		return platformHypervisorIsAvailable();
+	}
+
+	/// Native hypervisor engine compiled for this target (`Hvf`, `Kvm`, or `None`).
+	public static HypervisorKind kind() {
+		return platformHypervisorKind();
+	}
+}
+
+/// An owned virtual CPU bound to a `HypervisorVm`.
+public class HypervisorVcpu {
+	@closes private IHypervisorVcpuBacking? backing;
+	public const u32 id;
+
+	HypervisorVcpu(@closes IHypervisorVcpuBacking backing, u32 id) {
+		self.backing = backing;
+		self.id = id;
+	}
+
+	~HypervisorVcpu() {
+		self.close();
+	}
+
+	@inline @realtime public bool isOpen { get => self.backing != null; }
+
+	private void requireOpen(string op) {
+		if (self.backing == null) {
+			throw HypervisorError(f"HypervisorVcpu.{op}: vCPU {self.id} is closed");
+		}
+	}
+
+	/// Runs the guest vCPU until the next VM exit or asynchronous cancellation.
+	public HypervisorExit run() {
+		self.requireOpen("run");
+		return self.backing?.run() || HypervisorExit();
+	}
+
+	/// Reads one general-purpose register (`ARM64` or `x86-64`).
+	public u64 getReg(HypervisorReg reg) {
+		self.requireOpen("getReg");
+		return self.backing?.getReg(reg) || 0;
+	}
+
+	/// Writes one general-purpose register (`ARM64` or `x86-64`).
+	public void setReg(HypervisorReg reg, u64 value) {
+		self.requireOpen("setReg");
+		self.backing?.setReg(reg, value);
+	}
+
+	/// Reads one ARM64 system register.
+	public u64 getSysReg(HypervisorSysReg reg) {
+		self.requireOpen("getSysReg");
+		return self.backing?.getSysRegRaw(u32(reg)) || 0;
+	}
+
+	/// Writes one ARM64 system register.
+	public void setSysReg(HypervisorSysReg reg, u64 value) {
+		self.requireOpen("setSysReg");
+		self.backing?.setSysRegRaw(u32(reg), value);
+	}
+
+	/// Reads an ARM64 system register by raw 16-bit architectural encoding.
+	public u64 getSysRegRaw(u32 encoding) {
+		self.requireOpen("getSysRegRaw");
+		return self.backing?.getSysRegRaw(encoding) || 0;
+	}
+
+	/// Writes an ARM64 system register by raw 16-bit architectural encoding.
+	public void setSysRegRaw(u32 encoding, u64 value) {
+		self.requireOpen("setSysRegRaw");
+		self.backing?.setSysRegRaw(encoding, value);
+	}
+
+	/// Reads the full x86-64 general-purpose register bank (`KVM_GET_REGS`).
+	public HypervisorX86Regs getX86Regs() {
+		self.requireOpen("getX86Regs");
+		return self.backing?.getX86Regs() || HypervisorX86Regs();
+	}
+
+	/// Writes the full x86-64 general-purpose register bank (`KVM_SET_REGS`).
+	public void setX86Regs(HypervisorX86Regs regs) {
+		self.requireOpen("setX86Regs");
+		self.backing?.setX86Regs(regs);
+	}
+
+	/// Reads the full x86-64 special/segment/control register state (`KVM_GET_SREGS`).
+	public HypervisorX86Sregs getX86Sregs() {
+		self.requireOpen("getX86Sregs");
+		return self.backing?.getX86Sregs() || HypervisorX86Sregs();
+	}
+
+	/// Writes the full x86-64 special/segment/control register state (`KVM_SET_SREGS`).
+	public void setX86Sregs(HypervisorX86Sregs sregs) {
+		self.requireOpen("setX86Sregs");
+		self.backing?.setX86Sregs(sregs);
+	}
+
+	/// Reads an x86-64 model-specific register (`KVM_GET_MSRS`).
+	public u64 getMsr(u32 index) {
+		self.requireOpen("getMsr");
+		return self.backing?.getMsr(index) || 0;
+	}
+
+	/// Writes an x86-64 model-specific register (`KVM_SET_MSRS`).
+	public void setMsr(u32 index, u64 value) {
+		self.requireOpen("setMsr");
+		self.backing?.setMsr(index, value);
+	}
+
+	/// Sets pending IRQ / FIQ lines on this vCPU (ARM64 HVF when software-injecting interrupts).
+	public void setPendingInterrupt(bool irq, bool fiq) {
+		self.requireOpen("setPendingInterrupt");
+		self.backing?.setPendingInterrupt(irq, fiq);
+	}
+
+	/// Masks or unmasks the ARM64 virtual timer interrupt (`hv_vcpu_set_vtimer_mask`).
+	public void setVtimerMask(bool masked) {
+		self.requireOpen("setVtimerMask");
+		self.backing?.setVtimerMask(masked);
+	}
+
+	/// Supplies the read result for the most recent `MmioRead` exit (`KVM_EXIT_MMIO`).
+	public void completeMmioRead(u64 value, u8 size = 8) {
+		self.requireOpen("completeMmioRead");
+		self.backing?.completeMmioRead(value, size);
+	}
+
+	/// Reads the `index`-th word from the KVM PIO exit buffer after an `IoOut` exit.
+	public u64 readIoData(i64 index, u8 size) {
+		self.requireOpen("readIoData");
+		return self.backing?.readIoData(index, size) || 0;
+	}
+
+	/// Writes the `index`-th word into the KVM PIO exit buffer to complete an `IoIn` exit.
+	public void writeIoData(i64 index, u8 size, u64 value) {
+		self.requireOpen("writeIoData");
+		self.backing?.writeIoData(index, size, value);
+	}
+
+	/// Requests an immediate asynchronous VM exit of this vCPU.
+	public void requestExit() {
+		self.requireOpen("requestExit");
+		self.backing?.requestExit();
+	}
+
+	/// Destroys the vCPU immediately. Idempotent.
+	@closes @noThrow public void close() {
+		self.backing?.close();
+		self.backing = null;
+	}
+}
+
+/// An owned hardware virtual machine (`HVF` on macOS ARM64, `KVM` on Linux).
+public class HypervisorVm {
+	@closes private IHypervisorVmBacking? backing;
+	private const Map<u64, MemoryRange<u8>> pinnedRegions = {};
+
+	HypervisorVm(@closes IHypervisorVmBacking backing) {
+		self.backing = backing;
+	}
+
+	~HypervisorVm() {
+		self.close();
+	}
+
+	/// Creates a new hardware virtual machine using the host's native hypervisor backend.
+	public static HypervisorVm create() {
+		return HypervisorVm(platformHypervisorCreateVm());
+	}
+
+	@inline @realtime public bool isOpen { get => self.backing != null; }
+
+	/// Backend engine backing this VM.
+	public HypervisorKind kind { get => self.backing?.kind() || HypervisorKind.None; }
+
+	private void requireOpen(string op) {
+		if (self.backing == null) {
+			throw HypervisorError(f"HypervisorVm.{op}: VM is closed");
+		}
+	}
+
+	/// Maximum number of vCPUs supported by this host hypervisor.
+	public u32 maxVcpuCount() {
+		self.requireOpen("maxVcpuCount");
+		return self.backing?.maxVcpuCount() || 0;
+	}
+
+	/// Maps a host `MemoryRange<u8>` buffer into guest physical memory at `guestPhys` (retaining the buffer until unmapped/closed).
+	public void mapMemory(
+		u64 guestPhys,
+		MemoryRange<u8> hostMemory,
+		u64 size,
+		bool readable = true,
+		bool writable = true,
+		bool executable = true,
+	) {
+		if (size == 0 || size > u64(hostMemory.length)) {
+			throw HypervisorError(f"HypervisorVm.mapMemory: invalid size {size} for buffer length {hostMemory.length}");
+		}
+		self.requireOpen("mapMemory");
+		self.backing?.mapMemory(guestPhys, hostMemory, size, readable, writable, executable);
+		self.pinnedRegions[guestPhys] = hostMemory;
+	}
+
+	/// Maps a page-aligned host virtual address (for example `VirtualArena.baseAddress`) into guest physical memory at `guestPhys`.
+	public void mapMemoryAddress(
+		u64 guestPhys,
+		u64 hostAddress,
+		u64 size,
+		bool readable = true,
+		bool writable = true,
+		bool executable = true,
+	) {
+		if (hostAddress == 0 || size == 0) {
+			throw HypervisorError("HypervisorVm.mapMemoryAddress: hostAddress and size must be non-zero");
+		}
+		self.requireOpen("mapMemoryAddress");
+		self.backing?.mapMemoryAddress(guestPhys, hostAddress, size, readable, writable, executable);
+	}
+
+	/// Unmaps a previously mapped guest physical memory region.
+	public void unmapMemory(u64 guestPhys, u64 size) {
+		self.requireOpen("unmapMemory");
+		self.backing?.unmapMemory(guestPhys, size);
+		self.pinnedRegions.remove(guestPhys);
+	}
+
+	/// Changes access permissions of a mapped guest physical memory region.
+	public void protectMemory(u64 guestPhys, u64 size, bool readable, bool writable, bool executable) {
+		self.requireOpen("protectMemory");
+		self.backing?.protectMemory(guestPhys, size, readable, writable, executable);
+	}
+
+	/// Creates the in-kernel interrupt controller (`KVM_CREATE_IRQCHIP` on Linux; default GICv3 on macOS 15+).
+	public void createIrqChip() {
+		self.requireOpen("createIrqChip");
+		self.backing?.createIrqChip();
+	}
+
+	/// Creates a macOS 15+ Apple Silicon hardware GICv3 with explicit MMIO base addresses and MSI SPI range.
+	/// Returns `true` when hardware GICv3 is active, or `false` if unavailable on this host.
+	public bool createGic(u64 distBase, u64 redistBase, u64 msiBase, u32 msiIntidBase, u32 msiIntidCount) {
+		self.requireOpen("createGic");
+		return self.backing?.createGic(distBase, redistBase, msiBase, msiIntidBase, msiIntidCount) == true;
+	}
+
+	/// Whether a hardware GICv3 controller is active on this VM.
+	public bool hasGic() {
+		self.requireOpen("hasGic");
+		return self.backing?.hasGic() == true;
+	}
+
+	/// Hardware GICv3 distributor region size in bytes (`0` when no GIC is active).
+	public u64 gicDistributorSize() {
+		self.requireOpen("gicDistributorSize");
+		return self.backing?.gicDistributorSize() || 0;
+	}
+
+	/// Hardware GICv3 redistributor region size in bytes (`0` when no GIC is active).
+	public u64 gicRedistributorRegionSize() {
+		self.requireOpen("gicRedistributorRegionSize");
+		return self.backing?.gicRedistributorRegionSize() || 0;
+	}
+
+	/// Creates the in-kernel programmable interval timer on x86 KVM (`KVM_CREATE_PIT2`).
+	public void createPit(u32 flags = 1) {
+		self.requireOpen("createPit");
+		self.backing?.createPit(flags);
+	}
+
+	/// Drives an interrupt line (`KVM_IRQ_LINE` on Linux, `hv_gic_set_spi` on macOS 15+ HVF).
+	public void setIrqLine(u32 irq, bool level) {
+		self.requireOpen("setIrqLine");
+		self.backing?.setIrqLine(irq, level);
+	}
+
+	/// Injects a Message Signaled Interrupt (`KVM_SIGNAL_MSI` on Linux, `hv_gic_send_msi` on macOS 15+ HVF).
+	public void signalMsi(u64 addr, u32 data) {
+		self.requireOpen("signalMsi");
+		self.backing?.signalMsi(addr, data);
+	}
+
+	/// Creates a new vCPU with identifier `id`. On macOS HVF, each vCPU must be created and run on its owning thread.
+	public HypervisorVcpu createVcpu(u32 id) {
+		IHypervisorVcpuBacking? vcpu = self.backing?.createVcpu(id);
+		if (vcpu == null) {
+			throw HypervisorError("HypervisorVm.createVcpu: VM is closed");
+		}
+		return HypervisorVcpu(vcpu, id);
+	}
+
+	/// Destroys the VM and releases all mapped memory references. Idempotent.
+	@closes @noThrow public void close() {
+		self.backing?.close();
+		self.backing = null;
+		self.pinnedRegions.clear();
+	}
+}

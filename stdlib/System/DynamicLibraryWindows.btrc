@@ -1,0 +1,125 @@
+//! Windows `LoadLibraryW`/`GetProcAddress`/`FreeLibrary` backend for `Library.System.DynamicLibrary`.
+
+import Library.Interop.Windows.RawDynamicLibrary;
+import Library.Interop.Windows.RawWinProcAddr;
+import Library.Interop.Windows.WideString;
+import Library.System.DynamicLibrary;
+import Library.System.DynamicLibraryTypes;
+
+class WinDynamicSymbolBacking implements IDynamicSymbolBacking {
+	private WinSymbolHandle raw;
+
+	WinDynamicSymbolBacking(WinSymbolHandle raw) {
+		self.raw = raw;
+	}
+
+	@inline @realtime @noThrow public u64 rawAddress() {
+		return self.raw.rawAddress();
+	}
+
+	public u8 readByteAt(i64 offset) {
+		return self.raw.readByteAt(offset);
+	}
+
+	public u16 readU16At(i64 offset) {
+		return self.raw.readU16At(offset);
+	}
+
+	public i32 readI32At(i64 offset) {
+		return self.raw.readI32At(offset);
+	}
+
+	public u32 readU32At(i64 offset) {
+		return self.raw.readU32At(offset);
+	}
+
+	public i64 readI64At(i64 offset) {
+		return self.raw.readI64At(offset);
+	}
+
+	public u64 readU64At(i64 offset) {
+		return self.raw.readU64At(offset);
+	}
+
+	public f32 readF32At(i64 offset) {
+		return self.raw.readF32At(offset);
+	}
+
+	public f64 readF64At(i64 offset) {
+		return self.raw.readF64At(offset);
+	}
+
+	public string readCStringAt(i64 offset, i64 maxBytes) {
+		return self.raw.readCStringAt(offset, maxBytes);
+	}
+
+	public bool copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		return self.raw.copyBytesAt(offset, dst);
+	}
+
+	public u64 call0(i64 entryOffset) {
+		return self.raw.call0(entryOffset);
+	}
+
+	public u64 call1(i64 entryOffset, u64 a0) {
+		return self.raw.call1(entryOffset, a0);
+	}
+
+	public u64 call2(i64 entryOffset, u64 a0, u64 a1) {
+		return self.raw.call2(entryOffset, a0, a1);
+	}
+
+	public u64 call3(i64 entryOffset, u64 a0, u64 a1, u64 a2) {
+		return self.raw.call3(entryOffset, a0, a1, a2);
+	}
+
+	public u64 call4(i64 entryOffset, u64 a0, u64 a1, u64 a2, u64 a3) {
+		return self.raw.call4(entryOffset, a0, a1, a2, a3);
+	}
+}
+
+class WinDynamicLibraryBacking implements IDynamicLibraryBacking {
+	private WinLibraryHandle? handle;
+	private bool shouldFree;
+
+	WinDynamicLibraryBacking(WinLibraryHandle handle, bool shouldFree) {
+		self.handle = handle;
+		self.shouldFree = shouldFree;
+	}
+
+	public IDynamicSymbolBacking? lookupSymbol(string name) {
+		WinLibraryHandle? h = self.handle;
+		if (h == null) {
+			return null;
+		}
+		WinSymbolHandle? found = GetProcAddress(h, name);
+		return found == null ? null : WinDynamicSymbolBacking(found);
+	}
+
+	@closes @noThrow public void close() {
+		WinLibraryHandle? h = self.handle;
+		self.handle = null;
+		if (h != null && self.shouldFree) {
+			FreeLibrary(h);
+		}
+	}
+}
+
+bool platformDynamicLibrarySupported() {
+	return true;
+}
+
+IDynamicLibraryBacking platformOpenDynamicLibrary(string path, DynamicLibraryMode _mode) {
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	try {
+		WinLibraryHandle handle = LoadLibraryW(wide);
+		return WinDynamicLibraryBacking(handle, true);
+	} catch (PlatformError e) {
+		throw e.at(path);
+	}
+}
+
+IDynamicLibraryBacking platformOpenCurrentProcess() {
+	WinLibraryHandle handle = GetModuleHandleW(null);
+	return WinDynamicLibraryBacking(handle, false);
+}

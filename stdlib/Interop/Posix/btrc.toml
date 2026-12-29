@@ -113,6 +113,24 @@ fstat = { parameters = { arg1 = "out" } }
 fstatat = { parameters = { arg2 = "out" } }
 statVolume = { of = "statfs", parameters = { arg1 = "out" } }
 
+[[native.bindings]]
+module = "Library.Interop.Posix.RawDynamicLibrary"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = ["dlfcn.h"]
+symbols = ["dlopen", "dlsym", "dlclose", "dlerror", "RTLD_LAZY", "RTLD_NOW", "RTLD_LOCAL", "RTLD_GLOBAL"]
+infallible = ["dlclose"]
+
+[native.bindings.resources]
+PosixLibraryHandle = { types = ["void *"], ownership = "borrowed" }
+PosixSymbolHandle = { types = ["void *"], ownership = "borrowed", memory = "executable" }
+
+[native.bindings.overrides]
+dlopen = { status = "none", result = "nullable_handle:PosixLibraryHandle", parameters = { arg0 = "nullable_text" } }
+dlsym = { status = "none", result = "nullable_handle:PosixSymbolHandle", parameters = { arg0 = "handle:PosixLibraryHandle", arg1 = "text" } }
+dlclose = { status = "none", parameters = { arg0 = "handle:PosixLibraryHandle" } }
+dlerror = { status = "none", result = "text" }
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = ["FileDescriptor.btrc", "FileSystem.btrc"]

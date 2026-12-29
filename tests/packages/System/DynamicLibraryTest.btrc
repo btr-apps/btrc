@@ -1,0 +1,54 @@
+//! Live tests of `Library.System.DynamicLibrary` (opening shared libraries, symbol lookup, C ABI calls, error handling).
+
+import Library.System.{DynamicLibrary, Env, TargetOS};
+import Library.Testing.Expect;
+
+@test void dynamicLibraryLoadsAndInvokesNativeSymbols() {
+	if (!DynamicLibrary.isSupported()) {
+		Expect.throws(() => {
+			DynamicLibrary unused = DynamicLibrary.openCurrentProcess();
+			unused.close();
+		});
+		return;
+	}
+
+	DynamicLibrary selfLib = DynamicLibrary.openCurrentProcess();
+	try {
+		Expect.isTrue(selfLib.isOpen);
+		Expect.isFalse(selfLib.hasSymbol("btrc_nonexistent_symbol_xyz_987654"));
+		Expect.isTrue(selfLib.findSymbol("btrc_nonexistent_symbol_xyz_987654") == null);
+		Expect.throws(() => {
+			DynamicSymbol _missing = selfLib.symbol("btrc_nonexistent_symbol_xyz_987654");
+		});
+
+		// Look up standard C math/integer symbol `abs` and invoke it via C ABI.
+		DynamicSymbol? absSym = selfLib.findSymbol("abs");
+		if (absSym != null) {
+			Expect.isTrue(absSym.isValid);
+			Expect.isTrue(absSym.address != 0);
+			u64 result = absSym.call1(u64(i64(-42)));
+			Expect.equal(i32(result), i32(42));
+		}
+	} finally {
+		selfLib.close();
+	}
+
+	// Opening a missing shared library must throw PlatformError.
+	Expect.throws(() => {
+		DynamicLibrary missingLib = DynamicLibrary.open("/nonexistent/path/to/lib_missing_btrc_test.dylib");
+		missingLib.close();
+	});
+
+	// On macOS, explicitly open libSystem.B.dylib and invoke `abs`.
+	if (PlatformInfo.current().target == TargetOS.MacOS) {
+		DynamicLibrary sys = DynamicLibrary.open("/usr/lib/libSystem.B.dylib", DynamicLibraryMode.NowLocal);
+		try {
+			Expect.isTrue(sys.isOpen);
+			DynamicSymbol sym = sys.symbol("abs");
+			Expect.isTrue(sym.isValid);
+			Expect.equal(i32(sym.call1(u64(i64(-1337)))), i32(1337));
+		} finally {
+			sys.close();
+		}
+	}
+}

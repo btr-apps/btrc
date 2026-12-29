@@ -1,0 +1,16 @@
+//! Unsupported Hypervisor fallback backend for iOS, iPadOS, Android, Windows, and Web.
+
+import Library.Hardware.Hypervisor;
+import Library.Hardware.HypervisorTypes;
+
+bool platformHypervisorIsAvailable() {
+	return false;
+}
+
+HypervisorKind platformHypervisorKind() {
+	return HypervisorKind.None;
+}
+
+IHypervisorVmBacking platformHypervisorCreateVm() {
+	throw HypervisorError("hardware virtualization is not supported on this platform");
+}

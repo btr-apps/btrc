@@ -1,0 +1,16 @@
+//! WebAssembly fallback backend for `Library.System.DynamicLibrary`.
+
+import Library.System.DynamicLibrary;
+import Library.System.DynamicLibraryTypes;
+
+bool platformDynamicLibrarySupported() {
+	return false;
+}
+
+IDynamicLibraryBacking platformOpenDynamicLibrary(string path, DynamicLibraryMode _mode) {
+	throw PlatformError("DynamicLibrary.open", path = path, kind = ErrorKind.Unsupported, detail = "dynamic shared libraries are unsupported on WebAssembly");
+}
+
+IDynamicLibraryBacking platformOpenCurrentProcess() {
+	throw PlatformError("DynamicLibrary.openCurrentProcess", kind = ErrorKind.Unsupported, detail = "dynamic shared libraries are unsupported on WebAssembly");
+}

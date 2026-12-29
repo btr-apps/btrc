@@ -1,0 +1,363 @@
+//! macOS Apple Silicon `Hypervisor.framework` backend (`HVF`) with optional runtime-resolved macOS 15+ GICv3.
+
+import Library.Hardware.Hypervisor;
+import Library.Hardware.HypervisorTypes;
+import Library.Hardware.RawHvf;
+import Library.Hardware.RawHvfGic;
+
+const u64 DEFAULT_ARM64_GICD_BASE = 0x08000000;
+const u64 DEFAULT_ARM64_GICR_BASE = 0x080A0000;
+const u64 DEFAULT_ARM64_GICM_BASE = 0x08020000;
+const u32 DEFAULT_ARM64_MSI_BASE = 96;
+const u32 DEFAULT_ARM64_MSI_COUNT = 64;
+
+string hvfErrorText(i32 rc) {
+	if (rc == i32(HV_SUCCESS())) {
+		return "HV_SUCCESS";
+	}
+	if (rc == i32(HV_ERROR())) {
+		return "HV_ERROR";
+	}
+	if (rc == i32(HV_BUSY())) {
+		return "HV_BUSY";
+	}
+	if (rc == i32(HV_BAD_ARGUMENT())) {
+		return "HV_BAD_ARGUMENT";
+	}
+	if (rc == i32(HV_ILLEGAL_GUEST_STATE())) {
+		return "HV_ILLEGAL_GUEST_STATE";
+	}
+	if (rc == i32(HV_NO_RESOURCES())) {
+		return "HV_NO_RESOURCES";
+	}
+	if (rc == i32(HV_NO_DEVICE())) {
+		return "HV_NO_DEVICE";
+	}
+	if (rc == i32(HV_DENIED())) {
+		return "HV_DENIED (binary must be signed with com.apple.security.hypervisor entitlement)";
+	}
+	if (rc == i32(HV_EXISTS())) {
+		return "HV_EXISTS";
+	}
+	if (rc == i32(HV_UNSUPPORTED())) {
+		return "HV_UNSUPPORTED";
+	}
+	return f"HV error {rc}";
+}
+
+void checkHvf(i32 rc, string op) {
+	if (rc != i32(HV_SUCCESS())) {
+		throw HypervisorError(f"{op}: {hvfErrorText(rc)}", rc);
+	}
+}
+
+u64 hvfMemoryFlags(bool readable, bool writable, bool executable) {
+	u64 flags = 0;
+	if (readable) {
+		flags = flags | u64(HV_MEMORY_READ());
+	}
+	if (writable) {
+		flags = flags | u64(HV_MEMORY_WRITE());
+	}
+	if (executable) {
+		flags = flags | u64(HV_MEMORY_EXEC());
+	}
+	return flags;
+}
+
+HvfGicCalls? loadHvfGicCalls() {
+	HvfOpenProgram? program = dlopen(i32(RTLD_LAZY()));
+	if (program == null) {
+		return null;
+	}
+	HvfGicCalls calls = HvfGicCalls(program);
+	bool ready = calls.has(HvfGicCallsFunction.hv_gic_config_create) && calls.has(HvfGicCallsFunction.hv_gic_config_set_distributor_base) && calls.has(HvfGicCallsFunction.hv_gic_config_set_redistributor_base) && calls.has(HvfGicCallsFunction.hv_gic_create) && calls.has(HvfGicCallsFunction.hv_gic_set_spi);
+	return ready ? calls : null;
+}
+
+class HvfVcpuBacking implements IHypervisorVcpuBacking {
+	private u32 logicalId;
+	private u64 handle;
+	private ForeignReadView exitView;
+	private bool closed = false;
+
+	HvfVcpuBacking(u32 logicalId, u64 handle, ForeignReadView exitView) {
+		self.logicalId = logicalId;
+		self.handle = handle;
+		self.exitView = exitView;
+	}
+
+	public u32 vcpuId() {
+		return self.logicalId;
+	}
+
+	private void requireOpen(string op) {
+		if (self.closed) {
+			throw HypervisorError(f"HvfVcpu.{op}: vCPU {self.logicalId} is closed");
+		}
+	}
+
+	public HypervisorExit run() {
+		self.requireOpen("run");
+		checkHvf(hv_vcpu_run(self.handle), "hv_vcpu_run");
+		u32 rawReason = self.exitView.readU32At(0);
+		u64 syndrome = self.exitView.readU64At(8);
+		u64 virtualAddr = self.exitView.readU64At(16);
+		u64 physicalAddr = self.exitView.readU64At(24);
+		HypervisorExitReason reason = HypervisorExitReason.Unknown;
+		if (rawReason == u32(HV_EXIT_REASON_CANCELED())) {
+			reason = HypervisorExitReason.Canceled;
+		} else if (rawReason == u32(HV_EXIT_REASON_EXCEPTION())) {
+			reason = HypervisorExitReason.Exception;
+		} else if (rawReason == u32(HV_EXIT_REASON_VTIMER_ACTIVATED())) {
+			reason = HypervisorExitReason.VtimerActivated;
+		}
+		return HypervisorExit(
+			reason = reason,
+			rawReason = rawReason,
+			syndrome = syndrome,
+			virtualAddress = virtualAddr,
+			physicalAddress = physicalAddr,
+		);
+	}
+
+	public u64 getReg(HypervisorReg reg) {
+		self.requireOpen("getReg");
+		u32 rawReg = u32(reg);
+		if (rawReg > u32(HypervisorReg.CPSR)) {
+			throw HypervisorError("HvfVcpu.getReg: x86-64 registers are unsupported on ARM64 HVF");
+		}
+		var (rc, value) = hv_vcpu_get_reg(self.handle, rawReg);
+		checkHvf(rc, "hv_vcpu_get_reg");
+		return value;
+	}
+
+	public void setReg(HypervisorReg reg, u64 value) {
+		self.requireOpen("setReg");
+		u32 rawReg = u32(reg);
+		if (rawReg > u32(HypervisorReg.CPSR)) {
+			throw HypervisorError("HvfVcpu.setReg: x86-64 registers are unsupported on ARM64 HVF");
+		}
+		checkHvf(hv_vcpu_set_reg(self.handle, rawReg, value), "hv_vcpu_set_reg");
+	}
+
+	public u64 getSysRegRaw(u32 encoding) {
+		self.requireOpen("getSysReg");
+		var (rc, value) = hv_vcpu_get_sys_reg(self.handle, u16(encoding));
+		checkHvf(rc, "hv_vcpu_get_sys_reg");
+		return value;
+	}
+
+	public void setSysRegRaw(u32 encoding, u64 value) {
+		self.requireOpen("setSysReg");
+		checkHvf(hv_vcpu_set_sys_reg(self.handle, u16(encoding), value), "hv_vcpu_set_sys_reg");
+	}
+
+	public HypervisorX86Regs getX86Regs() {
+		throw HypervisorError("HvfVcpu.getX86Regs: x86-64 registers are unsupported on ARM64 HVF");
+	}
+
+	public void setX86Regs(HypervisorX86Regs _regs) {
+		throw HypervisorError("HvfVcpu.setX86Regs: x86-64 registers are unsupported on ARM64 HVF");
+	}
+
+	public HypervisorX86Sregs getX86Sregs() {
+		throw HypervisorError("HvfVcpu.getX86Sregs: x86-64 sregs are unsupported on ARM64 HVF");
+	}
+
+	public void setX86Sregs(HypervisorX86Sregs _sregs) {
+		throw HypervisorError("HvfVcpu.setX86Sregs: x86-64 sregs are unsupported on ARM64 HVF");
+	}
+
+	public u64 getMsr(u32 _index) {
+		throw HypervisorError("HvfVcpu.getMsr: x86-64 MSRs are unsupported on ARM64 HVF");
+	}
+
+	public void setMsr(u32 _index, u64 _value) {
+		throw HypervisorError("HvfVcpu.setMsr: x86-64 MSRs are unsupported on ARM64 HVF");
+	}
+
+	public void setPendingInterrupt(bool irq, bool fiq) {
+		self.requireOpen("setPendingInterrupt");
+		checkHvf(hv_vcpu_set_pending_interrupt(self.handle, u32(HV_INTERRUPT_TYPE_IRQ()), irq), "hv_vcpu_set_pending_interrupt(IRQ)");
+		checkHvf(hv_vcpu_set_pending_interrupt(self.handle, u32(HV_INTERRUPT_TYPE_FIQ()), fiq), "hv_vcpu_set_pending_interrupt(FIQ)");
+	}
+
+	public void setVtimerMask(bool masked) {
+		self.requireOpen("setVtimerMask");
+		checkHvf(hv_vcpu_set_vtimer_mask(self.handle, masked), "hv_vcpu_set_vtimer_mask");
+	}
+
+	public void completeMmioRead(u64 _value, u8 _size) {}
+
+	public u64 readIoData(i64 _index, u8 _size) {
+		return 0;
+	}
+
+	public void writeIoData(i64 _index, u8 _size, u64 _value) {}
+
+	public void requestExit() {
+		if (self.closed) {
+			return;
+		}
+		MemoryRange<u64> ids = MemoryRange.allocate<u64>(1);
+		ids[0] = self.handle;
+		checkHvf(hv_vcpus_exit(ids), "hv_vcpus_exit");
+	}
+
+	@closes @noThrow public void close() {
+		if (!self.closed) {
+			self.closed = true;
+			hv_vcpu_destroy(self.handle);
+		}
+	}
+}
+
+class HvfVmBacking implements IHypervisorVmBacking {
+	private bool closed = false;
+	private HvfGicCalls? gicCalls = null;
+	private bool gicActive = false;
+	private u64 distSize = 0;
+	private u64 redistRegionSize = 0;
+
+	HvfVmBacking() {
+		self.gicCalls = loadHvfGicCalls();
+	}
+
+	public HypervisorKind kind() {
+		return HypervisorKind.Hvf;
+	}
+
+	public u32 maxVcpuCount() {
+		var (rc, count) = hv_vm_get_max_vcpu_count();
+		checkHvf(rc, "hv_vm_get_max_vcpu_count");
+		return count;
+	}
+
+	public void mapMemory(u64 guestPhys, MemoryRange<u8> hostMemory, u64 size, bool readable, bool writable, bool executable) {
+		u64 flags = hvfMemoryFlags(readable, writable, executable);
+		checkHvf(hv_vm_map(hostMemory, guestPhys, i64(size), flags), "hv_vm_map");
+	}
+
+	public void mapMemoryAddress(u64 _guestPhys, u64 _hostAddress, u64 _size, bool _readable, bool _writable, bool _executable) {
+		throw HypervisorError("HvfVm.mapMemoryAddress: pass a MemoryRange<u8> (e.g. VirtualArena.asRange()) to mapMemory on macOS HVF");
+	}
+
+	public void unmapMemory(u64 guestPhys, u64 size) {
+		checkHvf(hv_vm_unmap(guestPhys, i64(size)), "hv_vm_unmap");
+	}
+
+	public void protectMemory(u64 guestPhys, u64 size, bool readable, bool writable, bool executable) {
+		u64 flags = hvfMemoryFlags(readable, writable, executable);
+		checkHvf(hv_vm_protect(guestPhys, i64(size), flags), "hv_vm_protect");
+	}
+
+	public void createIrqChip() {
+		if (!self.createGic(DEFAULT_ARM64_GICD_BASE, DEFAULT_ARM64_GICR_BASE, DEFAULT_ARM64_GICM_BASE, DEFAULT_ARM64_MSI_BASE, DEFAULT_ARM64_MSI_COUNT)) {
+			throw HypervisorError("HvfVm.createIrqChip: hardware GICv3 requires macOS 15+");
+		}
+	}
+
+	public bool createGic(u64 distBase, u64 redistBase, u64 msiBase, u32 msiIntidBase, u32 msiIntidCount) {
+		HvfGicCalls? gic = self.gicCalls;
+		if (gic == null) {
+			return false;
+		}
+		HvfGicConfig? config = gic.hv_gic_config_create();
+		if (config == null) {
+			return false;
+		}
+		try {
+			checkHvf(gic.hv_gic_config_set_distributor_base(config, distBase), "hv_gic_config_set_distributor_base");
+			checkHvf(gic.hv_gic_config_set_redistributor_base(config, redistBase), "hv_gic_config_set_redistributor_base");
+			if (msiBase != 0 && msiIntidCount > 0 && gic.has(HvfGicCallsFunction.hv_gic_config_set_msi_region_base) && gic.has(HvfGicCallsFunction.hv_gic_config_set_msi_interrupt_range)) {
+				checkHvf(gic.hv_gic_config_set_msi_region_base(config, msiBase), "hv_gic_config_set_msi_region_base");
+				checkHvf(gic.hv_gic_config_set_msi_interrupt_range(config, msiIntidBase, msiIntidCount), "hv_gic_config_set_msi_interrupt_range");
+			}
+			checkHvf(gic.hv_gic_create(config), "hv_gic_create");
+			self.gicActive = true;
+			if (gic.has(HvfGicCallsFunction.hv_gic_get_distributor_size)) {
+				var (rcD, dSz) = gic.hv_gic_get_distributor_size();
+				if (rcD == i32(HV_SUCCESS())) {
+					self.distSize = u64(dSz);
+				}
+			}
+			if (gic.has(HvfGicCallsFunction.hv_gic_get_redistributor_region_size)) {
+				var (rcR, rSz) = gic.hv_gic_get_redistributor_region_size();
+				if (rcR == i32(HV_SUCCESS())) {
+					self.redistRegionSize = u64(rSz);
+				}
+			}
+			return true;
+		} finally {
+			config.close();
+		}
+	}
+
+	public bool hasGic() {
+		return self.gicActive;
+	}
+
+	public u64 gicDistributorSize() {
+		return self.distSize;
+	}
+
+	public u64 gicRedistributorRegionSize() {
+		return self.redistRegionSize;
+	}
+
+	public void createPit(u32 _flags) {}
+
+	public void setIrqLine(u32 irq, bool level) {
+		HvfGicCalls? gic = self.gicCalls;
+		if (!self.gicActive || gic == null) {
+			throw HypervisorError("HvfVm.setIrqLine: call createIrqChip() or createGic() first");
+		}
+		checkHvf(gic.hv_gic_set_spi(irq, level), "hv_gic_set_spi");
+	}
+
+	public void signalMsi(u64 addr, u32 data) {
+		HvfGicCalls? gic = self.gicCalls;
+		if (!self.gicActive || gic == null || !gic.has(HvfGicCallsFunction.hv_gic_send_msi)) {
+			throw HypervisorError("HvfVm.signalMsi: hardware GICv3 MSI is not active");
+		}
+		checkHvf(gic.hv_gic_send_msi(addr, data), "hv_gic_send_msi");
+	}
+
+	public IHypervisorVcpuBacking createVcpu(u32 id) {
+		var (rc, vcpuHandle, exitView) = hv_vcpu_create();
+		checkHvf(rc, "hv_vcpu_create");
+		if (exitView.rawAddress() == 0) {
+			hv_vcpu_destroy(vcpuHandle);
+			throw HypervisorError("hv_vcpu_create returned null exit structure");
+		}
+		return HvfVcpuBacking(id, vcpuHandle, exitView);
+	}
+
+	@closes @noThrow public void close() {
+		if (!self.closed) {
+			self.closed = true;
+			hv_vm_destroy();
+		}
+	}
+}
+
+bool platformHypervisorIsAvailable() {
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(4);
+	try {
+		var _written = sysctlbyname("kern.hv_support", buf, 0);
+		u32 supported = u32(buf[0]) | (u32(buf[1]) << 8) | (u32(buf[2]) << 16) | (u32(buf[3]) << 24);
+		return supported == 1;
+	} catch (PlatformError ignored) {
+		return false;
+	}
+}
+
+HypervisorKind platformHypervisorKind() {
+	return HypervisorKind.Hvf;
+}
+
+IHypervisorVmBacking platformHypervisorCreateVm() {
+	checkHvf(hv_vm_create(), "hv_vm_create");
+	return HvfVmBacking();
+}

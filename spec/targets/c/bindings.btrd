@@ -230,24 +230,24 @@ irreducible externLibrary;
 irreducible externFnFound;
 
 @when(R, void)
-@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t(void)((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n}}",
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n#if defined(__clang__)\n#pragma clang diagnostic push\n#pragma clang diagnostic ignored \"-Wunguarded-availability-new\"\n#endif\n\t(void)((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n#if defined(__clang__)\n#pragma clang diagnostic pop\n#endif\n\t{parameters.post:\n}\n}}",
 	declarations = "{result} {name}({at}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externPointerFn;
 
 @when(R, address)
-@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})(uintptr_t)((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n#if defined(__clang__)\n#pragma clang diagnostic push\n#pragma clang diagnostic ignored \"-Wunguarded-availability-new\"\n#endif\n\t{result} btrc__res__ = ({result})(uintptr_t)((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n#if defined(__clang__)\n#pragma clang diagnostic pop\n#endif\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({at}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externPointerFn;
 
 @when(R, struct)
-@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = btrc__from_c__{result}__((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n#if defined(__clang__)\n#pragma clang diagnostic push\n#pragma clang diagnostic ignored \"-Wunguarded-availability-new\"\n#endif\n\t{result} btrc__res__ = btrc__from_c__{result}__((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n#if defined(__clang__)\n#pragma clang diagnostic pop\n#endif\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({at}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externPointerFn;
 
-@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n\t{result} btrc__res__ = ({result})((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
+@emit("{result} {name}({at}{parameters+:, }) {{\n\t{parameters.pre:\n}\n#if defined(__clang__)\n#pragma clang diagnostic push\n#pragma clang diagnostic ignored \"-Wunguarded-availability-new\"\n#endif\n\t{result} btrc__res__ = ({result})((*(__typeof__({symbol}) *)(uintptr_t){at.name})({parameters.arg:, }));\n#if defined(__clang__)\n#pragma clang diagnostic pop\n#endif\n\t{parameters.post:\n}\n\treturn btrc__res__;\n}}",
 	declarations = "{result} {name}({at}{parameters+:, });")
 @include("stddef.h", "stdint.h")
 irreducible externPointerFn;

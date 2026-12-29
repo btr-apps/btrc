@@ -1,0 +1,848 @@
+//! Linux `/dev/kvm` hardware virtualization backend for `x86_64-linux` and `aarch64-linux`.
+
+import Library.Core.Bytes.{Bytes, ByteWriter};
+import Library.Hardware.Hypervisor;
+import Library.Hardware.HypervisorTypes;
+import Library.Hardware.RawKvm;
+
+// Frozen Linux x86-64 KVM UAPI ioctl request codes (kept arch-independent so `RawKvm` compiles on aarch64-linux too).
+const u32 KVM_IOCTL_GET_REGS_X86 = 0x8090AE81;
+const u32 KVM_IOCTL_SET_REGS_X86 = 0x4090AE82;
+const u32 KVM_IOCTL_GET_SREGS_X86 = 0x8138AE83;
+const u32 KVM_IOCTL_SET_SREGS_X86 = 0x4138AE84;
+const u32 KVM_IOCTL_GET_MSRS_X86 = 0xC008AE88;
+const u32 KVM_IOCTL_SET_MSRS_X86 = 0x4008AE89;
+
+// Frozen Linux aarch64 KVM UAPI ioctl & ONE_REG IDs.
+const u32 KVM_IOCTL_ARM_PREFERRED_TARGET = 0x8020AEAF;
+const u32 KVM_IOCTL_ARM_VCPU_INIT = 0x4020AEAE;
+const u64 KVM_REG_ARM64_U64_CORE = 0x6030000000100000;
+const u64 KVM_REG_ARM64_U64_SYSREG = 0x6030000000130000;
+
+// Frozen `struct kvm_run` UAPI offsets (identical on x86_64-linux and aarch64-linux).
+const i64 RUN_OFF_REQ_IRQ_WIN = 0;
+const i64 RUN_OFF_IMMEDIATE_EXIT = 1;
+const i64 RUN_OFF_EXIT_REASON = 8;
+const i64 RUN_OFF_FAIL_HW_REASON = 32;
+const i64 RUN_OFF_IO_DIR = 32;
+const i64 RUN_OFF_IO_SIZE = 33;
+const i64 RUN_OFF_IO_PORT = 34;
+const i64 RUN_OFF_IO_COUNT = 36;
+const i64 RUN_OFF_IO_DATA_OFFSET = 40;
+const i64 RUN_OFF_MMIO_PHYS = 32;
+const i64 RUN_OFF_MMIO_DATA = 40;
+const i64 RUN_OFF_MMIO_LEN = 48;
+const i64 RUN_OFF_MMIO_IS_WRITE = 52;
+const i64 RUN_OFF_SYS_EVENT_TYPE = 32;
+
+bool kvmHostIsX86() {
+	utsname info = utsname();
+	uname(info);
+	var machine = info.machine;
+	string arch = string.fromSystemBytes(Bytes.beforeZero(@memoryRange(machine)));
+	return arch == "x86_64" || arch == "amd64";
+}
+
+u16 readLeU16(const MemoryRange<u8> buf, i64 off) {
+	return u16(buf[off]) | (u16(buf[off + 1]) << 8);
+}
+
+u32 readLeU32(const MemoryRange<u8> buf, i64 off) {
+	return u32(buf[off]) | (u32(buf[off + 1]) << 8) | (u32(buf[off + 2]) << 16) | (u32(buf[off + 3]) << 24);
+}
+
+u64 readLeU64(const MemoryRange<u8> buf, i64 off) {
+	return u64(readLeU32(buf, off)) | (u64(readLeU32(buf, off + 4)) << 32);
+}
+
+void writeLeU16(MemoryRange<u8> buf, i64 off, u16 v) {
+	buf[off] = u8(v & 0xFF);
+	buf[off + 1] = u8((v >> 8) & 0xFF);
+}
+
+void writeLeU32(MemoryRange<u8> buf, i64 off, u32 v) {
+	buf[off] = u8(v & 0xFF);
+	buf[off + 1] = u8((v >> 8) & 0xFF);
+	buf[off + 2] = u8((v >> 16) & 0xFF);
+	buf[off + 3] = u8((v >> 24) & 0xFF);
+}
+
+void writeLeU64(MemoryRange<u8> buf, i64 off, u64 v) {
+	writeLeU32(buf, off, u32(v & 0xFFFFFFFF));
+	writeLeU32(buf, off + 4, u32(v >> 32));
+}
+
+HypervisorX86Segment decodeX86Segment(const MemoryRange<u8> buf, i64 off) {
+	return HypervisorX86Segment(
+		base = readLeU64(buf, off),
+		limit = readLeU32(buf, off + 8),
+		selector = readLeU16(buf, off + 12),
+		segType = buf[off + 14],
+		present = buf[off + 15],
+		dpl = buf[off + 16],
+		db = buf[off + 17],
+		s = buf[off + 18],
+		l = buf[off + 19],
+		g = buf[off + 20],
+		avl = buf[off + 21],
+		unusable = buf[off + 22],
+	);
+}
+
+void encodeX86Segment(MemoryRange<u8> buf, i64 off, HypervisorX86Segment seg) {
+	writeLeU64(buf, off, seg.base);
+	writeLeU32(buf, off + 8, seg.limit);
+	writeLeU16(buf, off + 12, seg.selector);
+	buf[off + 14] = seg.segType;
+	buf[off + 15] = seg.present;
+	buf[off + 16] = seg.dpl;
+	buf[off + 17] = seg.db;
+	buf[off + 18] = seg.s;
+	buf[off + 19] = seg.l;
+	buf[off + 20] = seg.g;
+	buf[off + 21] = seg.avl;
+	buf[off + 22] = seg.unusable;
+	buf[off + 23] = 0;
+}
+
+HypervisorX86Dtable decodeX86Dtable(const MemoryRange<u8> buf, i64 off) {
+	return HypervisorX86Dtable(base = readLeU64(buf, off), limit = readLeU16(buf, off + 8));
+}
+
+void encodeX86Dtable(MemoryRange<u8> buf, i64 off, HypervisorX86Dtable dt) {
+	writeLeU64(buf, off, dt.base);
+	writeLeU16(buf, off + 8, dt.limit);
+	writeLeU16(buf, off + 10, 0);
+	writeLeU16(buf, off + 12, 0);
+	writeLeU16(buf, off + 14, 0);
+}
+
+u64 bufferAddress(MemoryRange<u8> buf) {
+	MemoryRange<u8> empty = buf.sliceTo(0);
+	return memAddress(buf, empty).rawAddress();
+}
+
+u64 readWordFromRun(KvmRunMem run, i64 offset, u8 size) {
+	if (size == 1) {
+		return u64(run.readByteAt(offset));
+	}
+	if (size == 2) {
+		return u64(run.readU16At(offset));
+	}
+	if (size == 4) {
+		return u64(run.readU32At(offset));
+	}
+	return run.readU64At(offset);
+}
+
+void writeWordToRun(KvmRunMem run, i64 offset, u8 size, u64 value) {
+	if (size == 1) {
+		run.writeByteAt(offset, u8(value & 0xFF));
+	} else if (size == 2) {
+		run.writeU16At(offset, u16(value & 0xFFFF));
+	} else if (size == 4) {
+		run.writeU32At(offset, u32(value & 0xFFFFFFFF));
+	} else {
+		run.writeU64At(offset, value);
+	}
+}
+
+class KvmVcpuBacking implements IHypervisorVcpuBacking {
+	private u32 logicalId;
+	private i32 vcpuFd;
+	private KvmRunMem? runMem;
+	private i64 runMmapSize;
+	private bool isX86;
+	private u64 lastIoDataOffset = 0;
+
+	KvmVcpuBacking(u32 logicalId, i32 vcpuFd, KvmRunMem runMem, i64 runMmapSize, bool isX86) {
+		self.logicalId = logicalId;
+		self.vcpuFd = vcpuFd;
+		self.runMem = runMem;
+		self.runMmapSize = runMmapSize;
+		self.isX86 = isX86;
+	}
+
+	public u32 vcpuId() {
+		return self.logicalId;
+	}
+
+	private KvmRunMem requireRunMem(string op) {
+		KvmRunMem? r = self.runMem;
+		if (self.vcpuFd < 0 || r == null) {
+			throw HypervisorError(f"KvmVcpu.{op}: vCPU {self.logicalId} is closed");
+		}
+		return r;
+	}
+
+	public HypervisorExit run() {
+		KvmRunMem r = self.requireRunMem("run");
+		try {
+			kvmIoctl(self.vcpuFd, u32(KVM_RUN()), 0);
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR()) || e.code == i32(EAGAIN())) {
+				r.writeByteAt(RUN_OFF_IMMEDIATE_EXIT, 0);
+				return HypervisorExit(reason = HypervisorExitReason.Canceled, rawReason = u32(KVM_EXIT_INTR()));
+			}
+			throw HypervisorError(f"KVM_RUN failed: {e.message()}", e.code);
+		}
+		u32 rawReason = r.readU32At(RUN_OFF_EXIT_REASON);
+		if (rawReason == u32(KVM_EXIT_IO())) {
+			u8 dir = r.readByteAt(RUN_OFF_IO_DIR);
+			u8 sz = r.readByteAt(RUN_OFF_IO_SIZE);
+			u16 port = r.readU16At(RUN_OFF_IO_PORT);
+			u32 count = r.readU32At(RUN_OFF_IO_COUNT);
+			u64 dataOff = r.readU64At(RUN_OFF_IO_DATA_OFFSET);
+			self.lastIoDataOffset = dataOff;
+			bool isOut = dir == u8(KVM_EXIT_IO_OUT());
+			u64 firstWord = isOut ? readWordFromRun(r, i64(dataOff), sz) : 0;
+			return HypervisorExit(
+				reason = isOut ? HypervisorExitReason.IoOut : HypervisorExitReason.IoIn,
+				rawReason = rawReason,
+				ioPort = port,
+				ioSize = sz,
+				ioCount = count,
+				ioDataOffset = dataOff,
+				data = firstWord,
+				isWrite = isOut,
+			);
+		}
+		if (rawReason == u32(KVM_EXIT_MMIO())) {
+			u64 phys = r.readU64At(RUN_OFF_MMIO_PHYS);
+			u32 len = r.readU32At(RUN_OFF_MMIO_LEN);
+			bool isWrite = r.readByteAt(RUN_OFF_MMIO_IS_WRITE) != 0;
+			u8 byteLen = u8(len > 8 ? 8 : len);
+			u64 dataVal = isWrite ? readWordFromRun(r, RUN_OFF_MMIO_DATA, byteLen) : 0;
+			return HypervisorExit(
+				reason = isWrite ? HypervisorExitReason.MmioWrite : HypervisorExitReason.MmioRead,
+				rawReason = rawReason,
+				physicalAddress = phys,
+				ioSize = byteLen,
+				data = dataVal,
+				isWrite = isWrite,
+			);
+		}
+		if (rawReason == u32(KVM_EXIT_HLT())) {
+			return HypervisorExit(reason = HypervisorExitReason.Hlt, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_SHUTDOWN())) {
+			return HypervisorExit(reason = HypervisorExitReason.Shutdown, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_SYSTEM_EVENT())) {
+			u32 evType = r.readU32At(RUN_OFF_SYS_EVENT_TYPE);
+			HypervisorExitReason mapped = evType == u32(KVM_SYSTEM_EVENT_RESET()) ? HypervisorExitReason.Reset : evType == u32(KVM_SYSTEM_EVENT_CRASH()) ? HypervisorExitReason.Crash : HypervisorExitReason.Shutdown;
+			return HypervisorExit(reason = mapped, rawReason = rawReason, hardwareReason = u64(evType));
+		}
+		if (rawReason == u32(KVM_EXIT_INTR())) {
+			return HypervisorExit(reason = HypervisorExitReason.Canceled, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_FAIL_ENTRY())) {
+			return HypervisorExit(reason = HypervisorExitReason.FailEntry, rawReason = rawReason, hardwareReason = r.readU64At(RUN_OFF_FAIL_HW_REASON));
+		}
+		if (rawReason == u32(KVM_EXIT_INTERNAL_ERROR())) {
+			return HypervisorExit(reason = HypervisorExitReason.InternalError, rawReason = rawReason, hardwareReason = u64(r.readU32At(RUN_OFF_SYS_EVENT_TYPE)));
+		}
+		if (rawReason == u32(KVM_EXIT_HYPERCALL())) {
+			return HypervisorExit(reason = HypervisorExitReason.Hypercall, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_DEBUG())) {
+			return HypervisorExit(reason = HypervisorExitReason.Debug, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_IRQ_WINDOW_OPEN())) {
+			return HypervisorExit(reason = HypervisorExitReason.IrqWindowOpen, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_IOAPIC_EOI())) {
+			return HypervisorExit(reason = HypervisorExitReason.IoapicEoi, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_HYPERV())) {
+			return HypervisorExit(reason = HypervisorExitReason.HyperV, rawReason = rawReason);
+		}
+		if (rawReason == u32(KVM_EXIT_EXCEPTION())) {
+			return HypervisorExit(reason = HypervisorExitReason.Exception, rawReason = rawReason);
+		}
+		return HypervisorExit(reason = HypervisorExitReason.Unknown, rawReason = rawReason, hardwareReason = r.readU64At(RUN_OFF_FAIL_HW_REASON));
+	}
+
+	private u64 getOneReg(u64 regId) {
+		MemoryRange<u8> valBuf = MemoryRange.allocate<u8>(8);
+		MemoryRange<u8> req = MemoryRange.allocate<u8>(16);
+		writeLeU64(req, 0, regId);
+		writeLeU64(req, 8, bufferAddress(valBuf));
+		try {
+			kvmIoctlPtr(self.vcpuFd, u32(KVM_GET_ONE_REG()), req);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_GET_ONE_REG failed: {e.message()}", e.code);
+		}
+		return readLeU64(valBuf, 0);
+	}
+
+	private void setOneReg(u64 regId, u64 value) {
+		MemoryRange<u8> valBuf = MemoryRange.allocate<u8>(8);
+		writeLeU64(valBuf, 0, value);
+		MemoryRange<u8> req = MemoryRange.allocate<u8>(16);
+		writeLeU64(req, 0, regId);
+		writeLeU64(req, 8, bufferAddress(valBuf));
+		try {
+			kvmIoctlPtr(self.vcpuFd, u32(KVM_SET_ONE_REG()), req);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_SET_ONE_REG failed: {e.message()}", e.code);
+		}
+	}
+
+	private u64 arm64CoreRegId(HypervisorReg reg) {
+		u32 r = u32(reg);
+		if (r <= 30) {
+			return KVM_REG_ARM64_U64_CORE | u64(r * 2);
+		}
+		if (reg == HypervisorReg.PC) {
+			return KVM_REG_ARM64_U64_CORE | 64;
+		}
+		if (reg == HypervisorReg.CPSR) {
+			return KVM_REG_ARM64_U64_CORE | 66;
+		}
+		throw HypervisorError("KvmVcpu: unsupported ARM64 core register");
+	}
+
+	public u64 getReg(HypervisorReg reg) {
+		self.requireRunMem("getReg");
+		if (self.isX86) {
+			HypervisorX86Regs r = self.getX86Regs();
+			switch (reg) {
+				case HypervisorReg.RAX:
+					return r.rax;
+				case HypervisorReg.RBX:
+					return r.rbx;
+				case HypervisorReg.RCX:
+					return r.rcx;
+				case HypervisorReg.RDX:
+					return r.rdx;
+				case HypervisorReg.RSI:
+					return r.rsi;
+				case HypervisorReg.RDI:
+					return r.rdi;
+				case HypervisorReg.RSP:
+					return r.rsp;
+				case HypervisorReg.RBP:
+					return r.rbp;
+				case HypervisorReg.R8:
+					return r.r8;
+				case HypervisorReg.R9:
+					return r.r9;
+				case HypervisorReg.R10:
+					return r.r10;
+				case HypervisorReg.R11:
+					return r.r11;
+				case HypervisorReg.R12:
+					return r.r12;
+				case HypervisorReg.R13:
+					return r.r13;
+				case HypervisorReg.R14:
+					return r.r14;
+				case HypervisorReg.R15:
+					return r.r15;
+				case HypervisorReg.RIP:
+					return r.rip;
+				case HypervisorReg.RFLAGS:
+					return r.rflags;
+				default:
+					throw HypervisorError("KvmVcpu.getReg: register not supported on x86-64");
+			}
+		}
+		return self.getOneReg(self.arm64CoreRegId(reg));
+	}
+
+	public void setReg(HypervisorReg reg, u64 value) {
+		self.requireRunMem("setReg");
+		if (self.isX86) {
+			HypervisorX86Regs r = self.getX86Regs();
+			switch (reg) {
+				case HypervisorReg.RAX:
+					r.rax = value;
+				case HypervisorReg.RBX:
+					r.rbx = value;
+				case HypervisorReg.RCX:
+					r.rcx = value;
+				case HypervisorReg.RDX:
+					r.rdx = value;
+				case HypervisorReg.RSI:
+					r.rsi = value;
+				case HypervisorReg.RDI:
+					r.rdi = value;
+				case HypervisorReg.RSP:
+					r.rsp = value;
+				case HypervisorReg.RBP:
+					r.rbp = value;
+				case HypervisorReg.R8:
+					r.r8 = value;
+				case HypervisorReg.R9:
+					r.r9 = value;
+				case HypervisorReg.R10:
+					r.r10 = value;
+				case HypervisorReg.R11:
+					r.r11 = value;
+				case HypervisorReg.R12:
+					r.r12 = value;
+				case HypervisorReg.R13:
+					r.r13 = value;
+				case HypervisorReg.R14:
+					r.r14 = value;
+				case HypervisorReg.R15:
+					r.r15 = value;
+				case HypervisorReg.RIP:
+					r.rip = value;
+				case HypervisorReg.RFLAGS:
+					r.rflags = value;
+				default:
+					throw HypervisorError("KvmVcpu.setReg: register not supported on x86-64");
+			}
+			self.setX86Regs(r);
+			return;
+		}
+		self.setOneReg(self.arm64CoreRegId(reg), value);
+	}
+
+	public u64 getSysRegRaw(u32 encoding) {
+		self.requireRunMem("getSysReg");
+		if (self.isX86) {
+			throw HypervisorError("KvmVcpu.getSysReg: ARM64 system registers are unsupported on x86-64 KVM (use getMsr/getX86Sregs)");
+		}
+		return self.getOneReg(KVM_REG_ARM64_U64_SYSREG | u64(encoding & 0xFFFF));
+	}
+
+	public void setSysRegRaw(u32 encoding, u64 value) {
+		self.requireRunMem("setSysReg");
+		if (self.isX86) {
+			throw HypervisorError("KvmVcpu.setSysReg: ARM64 system registers are unsupported on x86-64 KVM (use setMsr/setX86Sregs)");
+		}
+		self.setOneReg(KVM_REG_ARM64_U64_SYSREG | u64(encoding & 0xFFFF), value);
+	}
+
+	public HypervisorX86Regs getX86Regs() {
+		self.requireRunMem("getX86Regs");
+		if (!self.isX86) {
+			throw HypervisorError("KvmVcpu.getX86Regs: only supported on x86-64 KVM");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(144);
+		try {
+			kvmIoctlPtr(self.vcpuFd, KVM_IOCTL_GET_REGS_X86, buf);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_GET_REGS failed: {e.message()}", e.code);
+		}
+		return HypervisorX86Regs(
+			rax = readLeU64(buf, 0),
+			rbx = readLeU64(buf, 8),
+			rcx = readLeU64(buf, 16),
+			rdx = readLeU64(buf, 24),
+			rsi = readLeU64(buf, 32),
+			rdi = readLeU64(buf, 40),
+			rsp = readLeU64(buf, 48),
+			rbp = readLeU64(buf, 56),
+			r8 = readLeU64(buf, 64),
+			r9 = readLeU64(buf, 72),
+			r10 = readLeU64(buf, 80),
+			r11 = readLeU64(buf, 88),
+			r12 = readLeU64(buf, 96),
+			r13 = readLeU64(buf, 104),
+			r14 = readLeU64(buf, 112),
+			r15 = readLeU64(buf, 120),
+			rip = readLeU64(buf, 128),
+			rflags = readLeU64(buf, 136),
+		);
+	}
+
+	public void setX86Regs(HypervisorX86Regs regs) {
+		self.requireRunMem("setX86Regs");
+		if (!self.isX86) {
+			throw HypervisorError("KvmVcpu.setX86Regs: only supported on x86-64 KVM");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(144);
+		writeLeU64(buf, 0, regs.rax);
+		writeLeU64(buf, 8, regs.rbx);
+		writeLeU64(buf, 16, regs.rcx);
+		writeLeU64(buf, 24, regs.rdx);
+		writeLeU64(buf, 32, regs.rsi);
+		writeLeU64(buf, 40, regs.rdi);
+		writeLeU64(buf, 48, regs.rsp);
+		writeLeU64(buf, 56, regs.rbp);
+		writeLeU64(buf, 64, regs.r8);
+		writeLeU64(buf, 72, regs.r9);
+		writeLeU64(buf, 80, regs.r10);
+		writeLeU64(buf, 88, regs.r11);
+		writeLeU64(buf, 96, regs.r12);
+		writeLeU64(buf, 104, regs.r13);
+		writeLeU64(buf, 112, regs.r14);
+		writeLeU64(buf, 120, regs.r15);
+		writeLeU64(buf, 128, regs.rip);
+		writeLeU64(buf, 136, regs.rflags);
+		try {
+			kvmIoctlPtr(self.vcpuFd, KVM_IOCTL_SET_REGS_X86, buf);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_SET_REGS failed: {e.message()}", e.code);
+		}
+	}
+
+	public HypervisorX86Sregs getX86Sregs() {
+		self.requireRunMem("getX86Sregs");
+		if (!self.isX86) {
+			throw HypervisorError("KvmVcpu.getX86Sregs: only supported on x86-64 KVM");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(312);
+		try {
+			kvmIoctlPtr(self.vcpuFd, KVM_IOCTL_GET_SREGS_X86, buf);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_GET_SREGS failed: {e.message()}", e.code);
+		}
+		return HypervisorX86Sregs(
+			cs = decodeX86Segment(buf, 0),
+			ds = decodeX86Segment(buf, 24),
+			es = decodeX86Segment(buf, 48),
+			fs = decodeX86Segment(buf, 72),
+			gs = decodeX86Segment(buf, 96),
+			ss = decodeX86Segment(buf, 120),
+			tr = decodeX86Segment(buf, 144),
+			ldt = decodeX86Segment(buf, 168),
+			gdt = decodeX86Dtable(buf, 192),
+			idt = decodeX86Dtable(buf, 208),
+			cr0 = readLeU64(buf, 224),
+			cr2 = readLeU64(buf, 232),
+			cr3 = readLeU64(buf, 240),
+			cr4 = readLeU64(buf, 248),
+			cr8 = readLeU64(buf, 256),
+			efer = readLeU64(buf, 264),
+			apicBase = readLeU64(buf, 272),
+			interruptBitmap0 = readLeU64(buf, 280),
+			interruptBitmap1 = readLeU64(buf, 288),
+			interruptBitmap2 = readLeU64(buf, 296),
+			interruptBitmap3 = readLeU64(buf, 304),
+		);
+	}
+
+	public void setX86Sregs(HypervisorX86Sregs sregs) {
+		self.requireRunMem("setX86Sregs");
+		if (!self.isX86) {
+			throw HypervisorError("KvmVcpu.setX86Sregs: only supported on x86-64 KVM");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(312);
+		encodeX86Segment(buf, 0, sregs.cs);
+		encodeX86Segment(buf, 24, sregs.ds);
+		encodeX86Segment(buf, 48, sregs.es);
+		encodeX86Segment(buf, 72, sregs.fs);
+		encodeX86Segment(buf, 96, sregs.gs);
+		encodeX86Segment(buf, 120, sregs.ss);
+		encodeX86Segment(buf, 144, sregs.tr);
+		encodeX86Segment(buf, 168, sregs.ldt);
+		encodeX86Dtable(buf, 192, sregs.gdt);
+		encodeX86Dtable(buf, 208, sregs.idt);
+		writeLeU64(buf, 224, sregs.cr0);
+		writeLeU64(buf, 232, sregs.cr2);
+		writeLeU64(buf, 240, sregs.cr3);
+		writeLeU64(buf, 248, sregs.cr4);
+		writeLeU64(buf, 256, sregs.cr8);
+		writeLeU64(buf, 264, sregs.efer);
+		writeLeU64(buf, 272, sregs.apicBase);
+		writeLeU64(buf, 280, sregs.interruptBitmap0);
+		writeLeU64(buf, 288, sregs.interruptBitmap1);
+		writeLeU64(buf, 296, sregs.interruptBitmap2);
+		writeLeU64(buf, 304, sregs.interruptBitmap3);
+		try {
+			kvmIoctlPtr(self.vcpuFd, KVM_IOCTL_SET_SREGS_X86, buf);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_SET_SREGS failed: {e.message()}", e.code);
+		}
+	}
+
+	public u64 getMsr(u32 index) {
+		self.requireRunMem("getMsr");
+		if (!self.isX86) {
+			throw HypervisorError("KvmVcpu.getMsr: only supported on x86-64 KVM");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(24);
+		writeLeU32(buf, 0, 1);
+		writeLeU32(buf, 8, index);
+		try {
+			i32 count = kvmIoctlPtr(self.vcpuFd, KVM_IOCTL_GET_MSRS_X86, buf);
+			if (count != 1) {
+				throw HypervisorError(f"KVM_GET_MSRS(0x{index}) returned {count}");
+			}
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_GET_MSRS failed: {e.message()}", e.code);
+		}
+		return readLeU64(buf, 16);
+	}
+
+	public void setMsr(u32 index, u64 value) {
+		self.requireRunMem("setMsr");
+		if (!self.isX86) {
+			throw HypervisorError("KvmVcpu.setMsr: only supported on x86-64 KVM");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(24);
+		writeLeU32(buf, 0, 1);
+		writeLeU32(buf, 8, index);
+		writeLeU64(buf, 16, value);
+		try {
+			i32 count = kvmIoctlPtr(self.vcpuFd, KVM_IOCTL_SET_MSRS_X86, buf);
+			if (count != 1) {
+				throw HypervisorError(f"KVM_SET_MSRS(0x{index}) returned {count}");
+			}
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_SET_MSRS failed: {e.message()}", e.code);
+		}
+	}
+
+	public void setPendingInterrupt(bool irq, bool _fiq) {
+		KvmRunMem r = self.requireRunMem("setPendingInterrupt");
+		r.writeByteAt(RUN_OFF_REQ_IRQ_WIN, irq ? 1 : 0);
+	}
+
+	public void setVtimerMask(bool _masked) {}
+
+	public void completeMmioRead(u64 value, u8 size) {
+		KvmRunMem r = self.requireRunMem("completeMmioRead");
+		writeWordToRun(r, RUN_OFF_MMIO_DATA, size, value);
+	}
+
+	public u64 readIoData(i64 index, u8 size) {
+		KvmRunMem r = self.requireRunMem("readIoData");
+		return readWordFromRun(r, i64(self.lastIoDataOffset) + index * i64(size), size);
+	}
+
+	public void writeIoData(i64 index, u8 size, u64 value) {
+		KvmRunMem r = self.requireRunMem("writeIoData");
+		writeWordToRun(r, i64(self.lastIoDataOffset) + index * i64(size), size, value);
+	}
+
+	public void requestExit() {
+		KvmRunMem? r = self.runMem;
+		if (r != null) {
+			r.writeByteAt(RUN_OFF_IMMEDIATE_EXIT, 1);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		KvmRunMem? r = self.runMem;
+		self.runMem = null;
+		if (r != null && self.runMmapSize > 0) {
+			try {
+				munmap(r, self.runMmapSize);
+			} catch (IError ignored) {}
+		}
+		if (self.vcpuFd >= 0) {
+			close(self.vcpuFd);
+			self.vcpuFd = -1;
+		}
+	}
+}
+
+class KvmVmBacking implements IHypervisorVmBacking {
+	private i32 kvmFd;
+	private i32 vmFd;
+	private i64 vcpuMmapSize;
+	private bool isX86;
+	private u32 nextSlot = 0;
+	private const Map<u64, u32> slotsByGpa = {};
+
+	KvmVmBacking(i32 kvmFd, i32 vmFd, i64 vcpuMmapSize, bool isX86) {
+		self.kvmFd = kvmFd;
+		self.vmFd = vmFd;
+		self.vcpuMmapSize = vcpuMmapSize;
+		self.isX86 = isX86;
+	}
+
+	public HypervisorKind kind() {
+		return HypervisorKind.Kvm;
+	}
+
+	public u32 maxVcpuCount() {
+		try {
+			i32 n = kvmIoctl(self.kvmFd, u32(KVM_CHECK_EXTENSION()), u64(KVM_CAP_NR_VCPUS()));
+			return n > 0 ? u32(n) : 1;
+		} catch (PlatformError ignored) {
+			return 1;
+		}
+	}
+
+	private void setMemoryRegion(u32 slot, u32 flags, u64 guestPhys, u64 size, u64 userspaceAddr) {
+		MemoryRange<u8> region = MemoryRange.allocate<u8>(32);
+		writeLeU32(region, 0, slot);
+		writeLeU32(region, 4, flags);
+		writeLeU64(region, 8, guestPhys);
+		writeLeU64(region, 16, size);
+		writeLeU64(region, 24, userspaceAddr);
+		try {
+			kvmIoctlPtr(self.vmFd, u32(KVM_SET_USER_MEMORY_REGION()), region);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_SET_USER_MEMORY_REGION failed: {e.message()}", e.code);
+		}
+	}
+
+	public void mapMemory(u64 guestPhys, MemoryRange<u8> hostMemory, u64 size, bool readable, bool writable, bool executable) {
+		self.mapMemoryAddress(guestPhys, bufferAddress(hostMemory), size, readable, writable, executable);
+	}
+
+	public void mapMemoryAddress(u64 guestPhys, u64 hostAddress, u64 size, bool _readable, bool writable, bool _executable) {
+		u32? existingSlot = self.slotsByGpa[guestPhys];
+		u32 slot = existingSlot != null ? existingSlot : self.nextSlot;
+		if (existingSlot == null) {
+			self.slotsByGpa[guestPhys] = slot;
+			self.nextSlot += 1;
+		}
+		u32 flags = writable ? 0 : u32(KVM_MEM_READONLY());
+		self.setMemoryRegion(slot, flags, guestPhys, size, hostAddress);
+	}
+
+	public void unmapMemory(u64 guestPhys, u64 _size) {
+		u32? existing = self.slotsByGpa[guestPhys];
+		if (existing == null) {
+			return;
+		}
+		self.setMemoryRegion(existing, 0, guestPhys, 0, 0);
+		self.slotsByGpa.remove(guestPhys);
+	}
+
+	public void protectMemory(u64 _guestPhys, u64 _size, bool _readable, bool _writable, bool _executable) {
+		throw HypervisorError("KvmVm.protectMemory: remapping slot flags requires unmapMemory + mapMemory");
+	}
+
+	public void createIrqChip() {
+		try {
+			kvmIoctl(self.vmFd, u32(KVM_CREATE_IRQCHIP()), 0);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_CREATE_IRQCHIP failed: {e.message()}", e.code);
+		}
+	}
+
+	public bool createGic(u64 _distBase, u64 _redistBase, u64 _msiBase, u32 _msiIntidBase, u32 _msiIntidCount) {
+		return false;
+	}
+
+	public bool hasGic() {
+		return false;
+	}
+
+	public u64 gicDistributorSize() {
+		return 0;
+	}
+
+	public u64 gicRedistributorRegionSize() {
+		return 0;
+	}
+
+	public void createPit(u32 flags) {
+		MemoryRange<u8> pit = MemoryRange.allocate<u8>(64);
+		writeLeU32(pit, 0, flags);
+		try {
+			kvmIoctlPtr(self.vmFd, u32(KVM_CREATE_PIT2()), pit);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_CREATE_PIT2 failed: {e.message()}", e.code);
+		}
+	}
+
+	public void setIrqLine(u32 irq, bool level) {
+		MemoryRange<u8> req = MemoryRange.allocate<u8>(8);
+		writeLeU32(req, 0, irq);
+		writeLeU32(req, 4, level ? 1 : 0);
+		try {
+			kvmIoctlPtr(self.vmFd, u32(KVM_IRQ_LINE()), req);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_IRQ_LINE failed: {e.message()}", e.code);
+		}
+	}
+
+	public void signalMsi(u64 addr, u32 data) {
+		MemoryRange<u8> msi = MemoryRange.allocate<u8>(32);
+		writeLeU32(msi, 0, u32(addr & 0xFFFFFFFF));
+		writeLeU32(msi, 4, u32(addr >> 32));
+		writeLeU32(msi, 8, data);
+		try {
+			kvmIoctlPtr(self.vmFd, u32(KVM_SIGNAL_MSI()), msi);
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_SIGNAL_MSI failed: {e.message()}", e.code);
+		}
+	}
+
+	public IHypervisorVcpuBacking createVcpu(u32 id) {
+		i32 vcpuFd = -1;
+		try {
+			vcpuFd = kvmIoctl(self.vmFd, u32(KVM_CREATE_VCPU()), u64(id));
+		} catch (PlatformError e) {
+			throw HypervisorError(f"KVM_CREATE_VCPU({id}) failed: {e.message()}", e.code);
+		}
+		if (!self.isX86) {
+			MemoryRange<u8> init = MemoryRange.allocate<u8>(32);
+			try {
+				kvmIoctlPtr(self.vmFd, KVM_IOCTL_ARM_PREFERRED_TARGET, init);
+				kvmIoctlPtr(vcpuFd, KVM_IOCTL_ARM_VCPU_INIT, init);
+			} catch (PlatformError e) {
+				close(vcpuFd);
+				throw HypervisorError(f"KVM_ARM_VCPU_INIT({id}) failed: {e.message()}", e.code);
+			}
+		}
+		try {
+			KvmRunMem? runMem = mmap(null, self.vcpuMmapSize, i32(PROT_READ() | PROT_WRITE()), i32(MAP_SHARED()), vcpuFd, 0);
+			if (runMem == null) {
+				close(vcpuFd);
+				throw HypervisorError("mmap(vcpu_fd) returned null");
+			}
+			return KvmVcpuBacking(id, vcpuFd, runMem, self.vcpuMmapSize, self.isX86);
+		} catch (PlatformError e) {
+			close(vcpuFd);
+			throw HypervisorError(f"mmap(vcpu_fd) failed: {e.message()}", e.code);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		if (self.vmFd >= 0) {
+			close(self.vmFd);
+			self.vmFd = -1;
+		}
+		if (self.kvmFd >= 0) {
+			close(self.kvmFd);
+			self.kvmFd = -1;
+		}
+	}
+}
+
+bool platformHypervisorIsAvailable() {
+	try {
+		i32 fd = open("/dev/kvm", i32(O_RDWR() | O_CLOEXEC()), 0);
+		try {
+			i32 api = kvmIoctl(fd, u32(KVM_GET_API_VERSION()), 0);
+			return api == i32(KVM_API_VERSION());
+		} finally {
+			close(fd);
+		}
+	} catch (IError ignored) {
+		return false;
+	}
+}
+
+HypervisorKind platformHypervisorKind() {
+	return HypervisorKind.Kvm;
+}
+
+IHypervisorVmBacking platformHypervisorCreateVm() {
+	i32 kvmFd = -1;
+	try {
+		kvmFd = open("/dev/kvm", i32(O_RDWR() | O_CLOEXEC()), 0);
+	} catch (PlatformError e) {
+		throw HypervisorError(f"open(/dev/kvm) failed: {e.message()}", e.code);
+	}
+	try {
+		i32 api = kvmIoctl(kvmFd, u32(KVM_GET_API_VERSION()), 0);
+		if (api != i32(KVM_API_VERSION())) {
+			close(kvmFd);
+			throw HypervisorError(f"unsupported KVM API version {api} (expected {KVM_API_VERSION()})");
+		}
+		i32 vmFd = kvmIoctl(kvmFd, u32(KVM_CREATE_VM()), 0);
+		i32 mmapSize = kvmIoctl(kvmFd, u32(KVM_GET_VCPU_MMAP_SIZE()), 0);
+		if (mmapSize <= 0) {
+			close(vmFd);
+			close(kvmFd);
+			throw HypervisorError(f"KVM_GET_VCPU_MMAP_SIZE returned invalid size {mmapSize}");
+		}
+		return KvmVmBacking(kvmFd, vmFd, i64(mmapSize), kvmHostIsX86());
+	} catch (PlatformError e) {
+		close(kvmFd);
+		throw HypervisorError(f"KVM VM creation failed: {e.message()}", e.code);
+	}
+}

@@ -1,0 +1,184 @@
+//! Tests of `Library.Hardware.Hypervisor`: API contracts on all targets, live ARM64 HVF execution
+//! when entitled on macOS, and live x86-64 `/dev/kvm` real vCPU execution (`OUT` I/O port + `HLT`) on Linux.
+
+import Library.Hardware.Hypervisor;
+import Library.System.{Env, TargetOS};
+import Library.System.Memory.VirtualArena;
+import Library.Testing.Expect;
+
+@test void hypervisorReportsTargetKindAndStructDefaults() {
+	TargetOS os = PlatformInfo.current().target;
+	if (os == TargetOS.MacOS) {
+		Expect.isTrue(Hypervisor.kind() == HypervisorKind.Hvf);
+	} else if (os == TargetOS.Linux) {
+		Expect.isTrue(Hypervisor.kind() == HypervisorKind.Kvm);
+	} else {
+		Expect.isTrue(Hypervisor.kind() == HypervisorKind.None);
+		Expect.isFalse(Hypervisor.isAvailable());
+		Expect.throws(() => {
+			HypervisorVm vm = HypervisorVm.create();
+			vm.close();
+		});
+	}
+
+	HypervisorX86Regs regs = HypervisorX86Regs(rax = 0x11, rip = 0x1000);
+	Expect.equal(regs.rax, u64(0x11));
+	Expect.equal(regs.rip, u64(0x1000));
+	Expect.equal(regs.rflags, u64(2));
+
+	HypervisorX86Sregs sregs = HypervisorX86Sregs(cr0 = 1);
+	Expect.equal(sregs.cr0, u64(1));
+	Expect.equal(sregs.cs.base, u64(0));
+}
+
+@test void hypervisorExecutesGuestInstructionsWhenAvailable() {
+	if (!Hypervisor.isAvailable()) {
+		return;
+	}
+
+	if (Hypervisor.kind() == HypervisorKind.Kvm) {
+		// Real Linux `/dev/kvm` x86-64 guest execution:
+		//   mov al, 0x42   ; B0 42
+		//   mov dx, 0x03F8 ; BA F8 03
+		//   out dx, al     ; EE       -> KVM_EXIT_IO (IoOut, port=0x03F8, size=1, data=0x42)
+		//   mov al, 0x21   ; B0 21
+		//   out dx, al     ; EE       -> KVM_EXIT_IO (IoOut, port=0x03F8, size=1, data=0x21)
+		//   hlt            ; F4       -> KVM_EXIT_HLT
+		VirtualArena guestRam = VirtualArena.reserve(65536, true, true);
+		try {
+			guestRam.writeByteAt(0, 0xB0);
+			guestRam.writeByteAt(1, 0x42);
+			guestRam.writeByteAt(2, 0xBA);
+			guestRam.writeByteAt(3, 0xF8);
+			guestRam.writeByteAt(4, 0x03);
+			guestRam.writeByteAt(5, 0xEE);
+			guestRam.writeByteAt(6, 0xB0);
+			guestRam.writeByteAt(7, 0x21);
+			guestRam.writeByteAt(8, 0xEE);
+			guestRam.writeByteAt(9, 0xF4);
+
+			// VM 1 (no in-kernel IRQCHIP): executing `HLT` returns `KVM_EXIT_HLT` to userspace.
+			HypervisorVm vm = HypervisorVm.create();
+			try {
+				Expect.isTrue(vm.kind == HypervisorKind.Kvm);
+				Expect.greaterOrEqual(i64(vm.maxVcpuCount()), 1);
+				vm.mapMemory(0x1000, guestRam.asRange(), 4096, true, true, true);
+
+				HypervisorVcpu vcpu = vm.createVcpu(0);
+				try {
+					HypervisorX86Sregs sregs = vcpu.getX86Sregs();
+					sregs.cs.base = 0;
+					sregs.cs.selector = 0;
+					vcpu.setX86Sregs(sregs);
+
+					HypervisorX86Regs initRegs = HypervisorX86Regs(rax = 0, rdx = 0, rip = 0x1000, rflags = 2);
+					vcpu.setX86Regs(initRegs);
+
+					HypervisorExit exit1 = vcpu.run();
+					Expect.isTrue(exit1.reason == HypervisorExitReason.IoOut);
+					Expect.equal(exit1.ioPort, u16(0x03F8));
+					Expect.equal(exit1.ioSize, u8(1));
+					Expect.equal(exit1.data, u64(0x42));
+					Expect.equal(vcpu.readIoData(0, 1), u64(0x42));
+
+					HypervisorExit exit2 = vcpu.run();
+					Expect.isTrue(exit2.reason == HypervisorExitReason.IoOut);
+					Expect.equal(exit2.ioPort, u16(0x03F8));
+					Expect.equal(exit2.ioSize, u8(1));
+					Expect.equal(exit2.data, u64(0x21));
+
+					HypervisorExit exit3 = vcpu.run();
+					Expect.isTrue(exit3.reason == HypervisorExitReason.Hlt);
+
+					Expect.equal(vcpu.getReg(HypervisorReg.RAX) & 0xFF, u64(0x21));
+					Expect.equal(vcpu.getReg(HypervisorReg.RDX) & 0xFFFF, u64(0x03F8));
+
+					// Verify MSR read (`IA32_APIC_BASE` = 0x1B).
+					u64 apicBase = vcpu.getMsr(0x1B);
+					Expect.isTrue(apicBase != 0);
+				} finally {
+					vcpu.close();
+				}
+				vm.unmapMemory(0x1000, 4096);
+			} finally {
+				vm.close();
+			}
+
+			// VM 2 (in-kernel IRQCHIP + PIT2): verify `createIrqChip`, `createPit`, `setIrqLine`, and `signalMsi`.
+			HypervisorVm irqVm = HypervisorVm.create();
+			try {
+				irqVm.createIrqChip();
+				irqVm.createPit(1);
+				HypervisorVcpu irqVcpu = irqVm.createVcpu(0);
+				try {
+					irqVm.setIrqLine(4, true);
+					irqVm.setIrqLine(4, false);
+					irqVm.signalMsi(0xFEE00000, 0x41);
+				} finally {
+					irqVcpu.close();
+				}
+			} finally {
+				irqVm.close();
+			}
+		} finally {
+			guestRam.close();
+		}
+		return;
+	}
+
+	if (Hypervisor.kind() == HypervisorKind.Hvf) {
+		// On macOS, creating an HVF VM requires the `com.apple.security.hypervisor` entitlement.
+		// Only `HypervisorVm.create()` is allowed to throw `HypervisorError` (HV_DENIED when unentitled).
+		// Once created, all assertions (GICv3, memory mapping, real ARM64 guest execution, sysregs, exit cancel) must pass.
+		HypervisorVm? created = null;
+		try {
+			created = HypervisorVm.create();
+		} catch (HypervisorError e) {
+			Expect.isFalse(e.message().isEmpty);
+			return;
+		}
+		HypervisorVm vm = created;
+		try {
+			VirtualArena guestRam = VirtualArena.reserve(65536, true, true);
+			try {
+				guestRam.writeU32At(0, 0xD2800540); // mov x0, #42
+				guestRam.writeU32At(4, 0xD2800C81); // mov x1, #100
+				guestRam.writeU32At(8, 0x8B010000); // add x0, x0, x1
+				guestRam.writeU32At(12, 0xD4000002); // hvc #0
+
+				Expect.isTrue(vm.kind == HypervisorKind.Hvf);
+				Expect.greaterOrEqual(i64(vm.maxVcpuCount()), 1);
+				if (vm.createGic(0x08000000, 0x080A0000, 0x08020000, 96, 64)) {
+					Expect.isTrue(vm.hasGic());
+					Expect.isTrue(vm.gicDistributorSize() > 0);
+					Expect.isTrue(vm.gicRedistributorRegionSize() > 0);
+				}
+				vm.mapMemory(0x10000, guestRam.asRange(), 65536, true, true, true);
+
+				HypervisorVcpu vcpu = vm.createVcpu(0);
+				try {
+					Expect.isTrue(vcpu.getSysReg(HypervisorSysReg.MIDR_EL1) != 0);
+					vcpu.setReg(HypervisorReg.PC, 0x10000);
+					vcpu.setReg(HypervisorReg.CPSR, 0x3C5); // EL1h, DAIF masked
+					HypervisorExit exit = vcpu.run();
+					Expect.isTrue(exit.reason == HypervisorExitReason.Exception);
+					u32 ec = u32((exit.syndrome >> 26) & 0x3F);
+					Expect.equal(ec, u32(0x16)); // EC_HVC64
+					Expect.equal(vcpu.getReg(HypervisorReg.X0), u64(142));
+					Expect.equal(vcpu.getReg(HypervisorReg.X1), u64(100));
+
+					vcpu.requestExit();
+					HypervisorExit canceled = vcpu.run();
+					Expect.isTrue(canceled.reason == HypervisorExitReason.Canceled);
+				} finally {
+					vcpu.close();
+				}
+				vm.unmapMemory(0x10000, 65536);
+			} finally {
+				guestRam.close();
+			}
+		} finally {
+			vm.close();
+		}
+	}
+}

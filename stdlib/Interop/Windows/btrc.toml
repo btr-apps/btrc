@@ -40,6 +40,33 @@ arg0 = "buffer:arg1"
 [native.bindings.overrides.GetTempPathW.parameters]
 arg1 = "buffer:arg0"
 
+[[native.bindings]]
+module = "Library.Interop.Windows.RawDynamicLibrary"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = ["LoadLibraryW", "GetModuleHandleW", "FreeLibrary"]
+
+[native.bindings.resources]
+WinLibraryHandle = { types = ["HMODULE"], ownership = "borrowed" }
+
+[native.bindings.overrides]
+LoadLibraryW = { status = "nullWin", result = "handle:WinLibraryHandle", parameters = { arg0 = "wide_text" } }
+GetModuleHandleW = { status = "nullWin", result = "handle:WinLibraryHandle", parameters = { arg0 = "nullable_wide_text" } }
+FreeLibrary = { status = "none", parameters = { arg0 = "handle:WinLibraryHandle" } }
+
+[[native.bindings]]
+module = "Library.Interop.Windows.RawWinProcAddr"
+os = ["windows"]
+declarations = ["win_proc_addr.toml"]
+symbols = ["GetProcAddress"]
+
+[native.bindings.resources]
+WinLibraryHandle.module = "Library.Interop.Windows.RawDynamicLibrary"
+WinSymbolHandle = { types = ["void *"], ownership = "borrowed", memory = "executable" }
+
+[native.bindings.overrides]
+GetProcAddress = { status = "none", result = "nullable_handle:WinSymbolHandle", parameters = { lpProcName = "text" } }
+
 [[platform.modules]]
 os = ["windows"]
 modules = ["WidePath.btrc"]

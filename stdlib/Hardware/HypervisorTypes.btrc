@@ -1,0 +1,44 @@
+//! Internal backend contracts shared by macOS HVF, Linux KVM, and unsupported Hypervisor backends.
+
+import Library.Hardware.Hypervisor;
+
+interface IHypervisorVcpuBacking {
+	u32 vcpuId();
+	HypervisorExit run();
+	u64 getReg(HypervisorReg reg);
+	void setReg(HypervisorReg reg, u64 value);
+	u64 getSysRegRaw(u32 encoding);
+	void setSysRegRaw(u32 encoding, u64 value);
+	HypervisorX86Regs getX86Regs();
+	void setX86Regs(HypervisorX86Regs regs);
+	HypervisorX86Sregs getX86Sregs();
+	void setX86Sregs(HypervisorX86Sregs sregs);
+	u64 getMsr(u32 index);
+	void setMsr(u32 index, u64 value);
+	void setPendingInterrupt(bool irq, bool fiq);
+	void setVtimerMask(bool masked);
+	void completeMmioRead(u64 value, u8 size);
+	u64 readIoData(i64 index, u8 size);
+	void writeIoData(i64 index, u8 size, u64 value);
+	void requestExit();
+	@closes @noThrow void close();
+}
+
+interface IHypervisorVmBacking {
+	HypervisorKind kind();
+	u32 maxVcpuCount();
+	void mapMemory(u64 guestPhys, MemoryRange<u8> hostMemory, u64 size, bool readable, bool writable, bool executable);
+	void mapMemoryAddress(u64 guestPhys, u64 hostAddress, u64 size, bool readable, bool writable, bool executable);
+	void unmapMemory(u64 guestPhys, u64 size);
+	void protectMemory(u64 guestPhys, u64 size, bool readable, bool writable, bool executable);
+	void createIrqChip();
+	bool createGic(u64 distBase, u64 redistBase, u64 msiBase, u32 msiIntidBase, u32 msiIntidCount);
+	bool hasGic();
+	u64 gicDistributorSize();
+	u64 gicRedistributorRegionSize();
+	void createPit(u32 flags);
+	void setIrqLine(u32 irq, bool level);
+	void signalMsi(u64 addr, u32 data);
+	IHypervisorVcpuBacking createVcpu(u32 id);
+	@closes @noThrow void close();
+}
