@@ -1,0 +1,4 @@
+# Scenario and unit tests for Library.Net.Session (MMO, Shared Doc, P2P DAW, Swappable UI & MCP).
+[package]
+name = "NetSessionTests"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Net", "Library.Commands", "Library.Graph", "Library.Net.Session", "Library.Testing"]

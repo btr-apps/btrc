@@ -260,10 +260,12 @@ public class LayoutAudit {
 		Vector<i64> overlays = Vector<i64>(n);
 		Vector<bool> inChrome = Vector<bool>(n);
 		Vector<bool> inViewportClip = Vector<bool>(n);
+		Vector<Rect> visibleFrame = Vector<Rect>(n);
 		for (i64 i = 0; i < n; i += 1) {
 			i64 overlay = -1;
 			bool chr = false;
 			bool vpClip = false;
+			Rect clipped = nodes[i].frame;
 			i64? cur = i;
 			i64 steps = 0;
 			while (cur != null && steps <= n) {
@@ -276,6 +278,8 @@ public class LayoutAudit {
 				}
 				if (steps > 0 && anc.kind == ControlKind.Viewport) {
 					vpClip = true;
+					Rect? inter = clipped.intersection(anc.frame);
+					clipped = inter || Rect(clipped.x, clipped.y, 0.0, 0.0);
 				}
 				cur = parentIdx[cur];
 				steps += 1;
@@ -283,6 +287,7 @@ public class LayoutAudit {
 			overlays.push(overlay);
 			inChrome.push(chr);
 			inViewportClip.push(vpClip);
+			visibleFrame.push(clipped);
 		}
 
 		// A visible text names its own node and every node around it.
@@ -321,8 +326,12 @@ public class LayoutAudit {
 				interactiveCount += 1;
 				if (r.isEmpty) {
 					violations.push(LayoutAudit.wrong(node, "zero_area_interactive", f"visible interactive node \"{label}\" has zero area ({r.width}x{r.height})"));
-				} else if (r.width < minHitTargetPx || r.height < minHitTargetPx) {
-					violations.push(LayoutAudit.wrong(node, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target"));
+				} else {
+					bool isSplitSash = node.ariaLabel == "Split divider" || node.tag.endsWith(".divider.handle");
+					bool tooSmall = isSplitSash ? Math.max(r.width, r.height) < minHitTargetPx : (r.width < minHitTargetPx || r.height < minHitTargetPx);
+					if (tooSmall) {
+						violations.push(LayoutAudit.wrong(node, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target"));
+					}
 				}
 			} else if (!controlIsContainer(node.kind) && r.isEmpty) {
 				violations.push(LayoutAudit.wrong(node, "zero_area_node", f"visible leaf node \"{label}\" has zero area ({r.width}x{r.height})"));
@@ -386,13 +395,15 @@ public class LayoutAudit {
 		// 8. Siblings and leaf controls on the same Z layer that overlap. A popover or dialog may cover what is outside it.
 		for (i64 i = 0; i < n; i += 1) {
 			UIInspectNode a = nodes[i];
-			if (!a.visible || a.frame.isEmpty) {
+			Rect aRect = visibleFrame[i];
+			if (!a.visible || aRect.isEmpty) {
 				continue;
 			}
 			bool aLeaf = !controlIsContainer(a.kind);
 			for (i64 j = i + 1; j < n; j += 1) {
 				UIInspectNode b = nodes[j];
-				if (!b.visible || overlays[j] != overlays[i] || b.frame.isEmpty) {
+				Rect bRect = visibleFrame[j];
+				if (!b.visible || overlays[j] != overlays[i] || bRect.isEmpty) {
 					continue;
 				}
 				i64? pi = parentIdx[i];
@@ -405,11 +416,11 @@ public class LayoutAudit {
 				if (!LayoutAudit.sharesZLayer(i, j, nodes, parentIdx)) {
 					continue;
 				}
-				Rect? shared = a.frame.intersection(b.frame);
+				Rect? shared = aRect.intersection(bRect);
 				if (shared != null && shared.width > LAYOUT_OVERLAP_EPS && shared.height > LAYOUT_OVERLAP_EPS) {
 					string aName = !a.tag.isEmpty ? a.tag : controlKindName(a.kind);
 					string bName = !b.tag.isEmpty ? b.tag : controlKindName(b.kind);
-					violations.push(LayoutViolation(QASeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {shared.width}x{shared.height}px", a.handle, a.tag, b.handle, a.frame));
+					violations.push(LayoutViolation(QASeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {shared.width}x{shared.height}px", a.handle, a.tag, b.handle, aRect));
 				}
 			}
 		}

@@ -164,6 +164,7 @@ View sectionOf(string title, Vector<View> views) {
 		return section;
 	}
 	View heading = follows(UI.label(title).heading(), (live, node, look) => {
+		live.tree.setFlexGrow(node, 1.0);
 		live.tree.setFont(node, TextFont.of(look.headingFont));
 		Ink? ink = look.headingInk;
 		if (ink != null) {

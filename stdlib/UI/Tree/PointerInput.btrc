@@ -316,8 +316,10 @@ class PointerInput {
 		if (!self.host.isSlider(target)) {
 			self.draggedNode = self.host.isInteractable(target) ? takerFrom(self.host, target, PointerUse.Drag) : Handle();
 			self.dragStart = from;
-			Pointer end = Pointer(to);
-			if (!self.draggedNode.isNone && self.strokes.begin(self.draggedNode, Pointer(from))) {
+			HeldKeys held = HeldKeys(alt = isFine);
+			Pointer start = Pointer(from, held = held);
+			Pointer end = Pointer(to, held = held);
+			if (!self.draggedNode.isNone && self.strokes.begin(self.draggedNode, start)) {
 				self.strokes.add(end);
 				if (isWhole) {
 					self.strokes.end(end);

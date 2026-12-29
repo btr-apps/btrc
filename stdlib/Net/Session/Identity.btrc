@@ -1,0 +1,489 @@
+//! Identity: authenticated `Principal`, Ed25519-signed `SessionTicket` and `InviteCapability`, and `IAuthenticator` implementations.
+
+import Library.Core.Bytes.{Base64, ByteReader, ByteWriter};
+import Library.Crypto.{ConstantTime, Ed25519Keys, Errors};
+
+const i64 ED25519_PUB_BYTES = 32;
+const i64 ED25519_SIG_BYTES = 64;
+const string TICKET_DOMAIN = "BTR-SESSION-TICKET-V1";
+const string INVITE_DOMAIN = "BTR-INVITE-CAPABILITY-V1";
+const string TRUSTED_KEY_DOMAIN = "BTR-TRUSTED-KEY-AUTH-V1";
+const string INVITE_URI_PREFIX = "btr://join/";
+
+void writeTextField(ByteWriter writer, string value) {
+	writer.writeU32BE(u32(value.length));
+	writer.writeString(value);
+}
+
+string readTextField(ByteReader reader) {
+	i64 len = i64(reader.readU32BE());
+	return reader.readString(len);
+}
+
+void writeStringSet(ByteWriter writer, Set<string> items) {
+	Vector<string> sorted = items.toVector();
+	sorted.sort();
+	writer.writeU32BE(u32(sorted.length));
+	for item in sorted {
+		writeTextField(writer, item);
+	}
+}
+
+Set<string> readStringSet(ByteReader reader) {
+	i64 count = i64(reader.readU32BE());
+	if (count > reader.remaining / 4) {
+		throw FormatError("string set count exceeds remaining bytes");
+	}
+	Set<string> out = Set<string>(count);
+	for (i64 i = 0; i < count; i += 1) {
+		out.add(readTextField(reader));
+	}
+	return out;
+}
+
+Set<string> setFromVector(Vector<string> items) {
+	Set<string> out = Set<string>(items.length);
+	for item in items {
+		out.add(item);
+	}
+	return out;
+}
+
+Set<string> cloneStringSet(Set<string>? items) {
+	Set<string> out = Set<string>();
+	if (items != null) {
+		for item in items {
+			out.add(item);
+		}
+	}
+	return out;
+}
+
+/// Authenticated actor identity with optional Ed25519 public key, roles, and capability scopes.
+public class Principal {
+	/// Stable actor identifier used for authorization, HLC attribution, and per-actor undo.
+	public const string actorId;
+	/// Verified Ed25519 public key of this actor, when authenticated via asymmetric key material.
+	public const Ed25519PublicKey? publicKey;
+	/// Assigned roles (for example `"raid_leader"`, `"editor"`, `"commenter"`).
+	public const Set<string> roles;
+	/// Granted fine-grained capability scopes (for example `"track:lead-guitar:write"`).
+	public const Set<string> scopes;
+
+	/// Creates a `Principal` copying `roles` and `scopes` defensively.
+	public Principal(string actorId, Ed25519PublicKey? publicKey = null, Set<string>? roles = null, Set<string>? scopes = null) {
+		if (actorId.isEmpty) {
+			throw InvalidArgumentError("Principal actorId must not be empty");
+		}
+		self.actorId = actorId;
+		self.publicKey = publicKey;
+		self.roles = cloneStringSet(roles);
+		self.scopes = cloneStringSet(scopes);
+	}
+
+	/// Convenience factory building a `Principal` from vector role and scope lists.
+	public static Principal fromLists(string actorId, Vector<string>? roles = null, Vector<string>? scopes = null, Ed25519PublicKey? publicKey = null) {
+		return Principal(actorId, publicKey, roles == null ? null : setFromVector(roles), scopes == null ? null : setFromVector(scopes));
+	}
+
+	/// Returns whether this principal holds `role`.
+	public bool hasRole(string role) {
+		return self.roles.has(role);
+	}
+
+	/// Returns whether this principal holds `scope`.
+	public bool hasScope(string scope) {
+		return self.scopes.has(scope);
+	}
+}
+
+/// Ed25519-signed short-lived session authentication ticket issued by an authority.
+public class SessionTicket {
+	/// Owning account identifier.
+	public const string accountId;
+	/// Session actor identifier bound to this ticket.
+	public const string actorId;
+	/// Roles granted by the issuer.
+	public const Set<string> roles;
+	/// Capability scopes granted by the issuer.
+	public const Set<string> scopes;
+	/// Unix epoch expiration time in seconds (inclusive).
+	public const i64 expiresAtSec;
+	/// 64-byte Ed25519 signature produced by the issuer over the canonical ticket payload.
+	public const MemoryRange<u8> signature;
+
+	/// Constructs a `SessionTicket` from fields and a 64-byte Ed25519 signature.
+	public SessionTicket(string accountId, string actorId, Set<string> roles, Set<string> scopes, i64 expiresAtSec, const MemoryRange<u8> signature) {
+		if (signature.length != ED25519_SIG_BYTES) {
+			throw InvalidArgumentError("SessionTicket signature must be 64 bytes");
+		}
+		self.accountId = accountId;
+		self.actorId = actorId;
+		self.roles = cloneStringSet(roles);
+		self.scopes = cloneStringSet(scopes);
+		self.expiresAtSec = expiresAtSec;
+		self.signature = signature.clone();
+	}
+
+	private static MemoryRange<u8> buildSigningPayload(string accountId, string actorId, Set<string> roles, Set<string> scopes, i64 expiresAtSec) {
+		ByteWriter writer = ByteWriter();
+		writeTextField(writer, TICKET_DOMAIN);
+		writeTextField(writer, accountId);
+		writeTextField(writer, actorId);
+		writeStringSet(writer, roles);
+		writeStringSet(writer, scopes);
+		writer.writeI64BE(expiresAtSec);
+		return writer.take();
+	}
+
+	/// Signs a new `SessionTicket` using `issuer`.
+	public static SessionTicket sign(Ed25519SigningKey issuer, string accountId, string actorId, Vector<string> roles, Vector<string> scopes, i64 expiresAtSec) {
+		Set<string> roleSet = setFromVector(roles);
+		Set<string> scopeSet = setFromVector(scopes);
+		MemoryRange<u8> payload = SessionTicket.buildSigningPayload(accountId, actorId, roleSet, scopeSet, expiresAtSec);
+		MemoryRange<u8> sig = issuer.sign(payload);
+		return SessionTicket(accountId, actorId, roleSet, scopeSet, expiresAtSec, sig);
+	}
+
+	/// Verifies the Ed25519 signature against `issuer` and checks expiry at `nowSec`, returning the authenticated `Principal`.
+	/// Throws `AuthenticationError` if the signature is invalid or the ticket has expired.
+	public Principal verify(Ed25519PublicKey issuer, i64 nowSec) {
+		MemoryRange<u8> payload = SessionTicket.buildSigningPayload(self.accountId, self.actorId, self.roles, self.scopes, self.expiresAtSec);
+		if (!issuer.verify(payload, self.signature)) {
+			throw AuthenticationError("SessionTicket signature verification failed");
+		}
+		if (nowSec > self.expiresAtSec) {
+			throw AuthenticationError("SessionTicket has expired");
+		}
+		return Principal(self.actorId, null, self.roles, self.scopes);
+	}
+
+	/// Encodes this ticket in binary format into `writer`.
+	public void encode(ByteWriter writer) {
+		writeTextField(writer, self.accountId);
+		writeTextField(writer, self.actorId);
+		writeStringSet(writer, self.roles);
+		writeStringSet(writer, self.scopes);
+		writer.writeI64BE(self.expiresAtSec);
+		writer.writeBytes(self.signature);
+	}
+
+	/// Serializes this ticket to a standalone byte buffer.
+	public MemoryRange<u8> toBytes() {
+		ByteWriter writer = ByteWriter();
+		self.encode(writer);
+		return writer.take();
+	}
+
+	/// Decodes a `SessionTicket` from `reader`.
+	public static SessionTicket decode(ByteReader reader) {
+		string accountId = readTextField(reader);
+		string actorId = readTextField(reader);
+		Set<string> roles = readStringSet(reader);
+		Set<string> scopes = readStringSet(reader);
+		i64 expiresAtSec = reader.readI64BE();
+		MemoryRange<u8> sig = reader.readBytes(ED25519_SIG_BYTES).clone();
+		return SessionTicket(accountId, actorId, roles, scopes, expiresAtSec, sig);
+	}
+
+	/// Decodes a `SessionTicket` from `data`, rejecting trailing bytes.
+	public static SessionTicket fromBytes(const MemoryRange<u8> data) {
+		ByteReader reader = ByteReader(data);
+		SessionTicket ticket = SessionTicket.decode(reader);
+		if (!reader.isEOF) {
+			throw FormatError("unexpected trailing bytes after SessionTicket");
+		}
+		return ticket;
+	}
+}
+
+/// Ed25519-signed peer-to-peer invite capability serializable as a `btr://join/...` URI.
+public class InviteCapability {
+	/// Target peer-to-peer session identifier.
+	public const string sessionId;
+	/// Host's Ed25519 public key embedded in the capability and used to verify its signature.
+	public const Ed25519PublicKey hostKey;
+	/// Rendezvous address or discovery hint.
+	public const string rendezvousHint;
+	/// Roles granted to the invitee.
+	public const Set<string> roles;
+	/// Fine-grained capability scopes granted to the invitee.
+	public const Set<string> scopes;
+	/// Unix epoch expiration time in seconds (inclusive).
+	public const i64 expiresAtSec;
+	/// 64-byte Ed25519 signature by the host key over the canonical invite payload.
+	public const MemoryRange<u8> signature;
+
+	/// Constructs an `InviteCapability` from fields and a 64-byte signature.
+	public InviteCapability(string sessionId, Ed25519PublicKey hostKey, string rendezvousHint, Set<string> roles, Set<string> scopes, i64 expiresAtSec, const MemoryRange<u8> signature) {
+		if (signature.length != ED25519_SIG_BYTES) {
+			throw InvalidArgumentError("InviteCapability signature must be 64 bytes");
+		}
+		self.sessionId = sessionId;
+		self.hostKey = hostKey;
+		self.rendezvousHint = rendezvousHint;
+		self.roles = cloneStringSet(roles);
+		self.scopes = cloneStringSet(scopes);
+		self.expiresAtSec = expiresAtSec;
+		self.signature = signature.clone();
+	}
+
+	private static MemoryRange<u8> buildSigningPayload(string sessionId, Ed25519PublicKey hostKey, string rendezvousHint, Set<string> roles, Set<string> scopes, i64 expiresAtSec) {
+		ByteWriter writer = ByteWriter();
+		writeTextField(writer, INVITE_DOMAIN);
+		writeTextField(writer, sessionId);
+		writer.writeBytes(hostKey.bytes());
+		writeTextField(writer, rendezvousHint);
+		writeStringSet(writer, roles);
+		writeStringSet(writer, scopes);
+		writer.writeI64BE(expiresAtSec);
+		return writer.take();
+	}
+
+	/// Signs a new `InviteCapability` using `hostIdentity`.
+	public static InviteCapability sign(Ed25519SigningKey hostIdentity, string sessionId, string rendezvousHint, Vector<string> roles, Vector<string> scopes, i64 expiresAtSec) {
+		Ed25519PublicKey pub = hostIdentity.publicKey();
+		Set<string> roleSet = setFromVector(roles);
+		Set<string> scopeSet = setFromVector(scopes);
+		MemoryRange<u8> payload = InviteCapability.buildSigningPayload(sessionId, pub, rendezvousHint, roleSet, scopeSet, expiresAtSec);
+		return InviteCapability(sessionId, pub, rendezvousHint, roleSet, scopeSet, expiresAtSec, hostIdentity.sign(payload));
+	}
+
+	/// Verifies the embedded `hostKey` signature, optional pinned `expectedHostKey`, and expiry at `nowSec`.
+	/// Throws `AuthenticationError` on signature failure, host-key mismatch, or expiry.
+	public Principal verify(i64 nowSec, string actorId = "", Ed25519PublicKey? expectedHostKey = null) {
+		if (expectedHostKey != null && self.hostKey != expectedHostKey) {
+			throw AuthenticationError("InviteCapability host key does not match expected host");
+		}
+		MemoryRange<u8> payload = InviteCapability.buildSigningPayload(self.sessionId, self.hostKey, self.rendezvousHint, self.roles, self.scopes, self.expiresAtSec);
+		if (!self.hostKey.verify(payload, self.signature)) {
+			throw AuthenticationError("InviteCapability signature verification failed");
+		}
+		if (nowSec > self.expiresAtSec) {
+			throw AuthenticationError("InviteCapability has expired");
+		}
+		string resolvedActor = actorId.isEmpty ? f"invitee:{self.hostKey.toHex().slice(0, 12)}" : actorId;
+		return Principal(resolvedActor, self.hostKey, self.roles, self.scopes);
+	}
+
+	/// Encodes this capability in binary format into `writer`.
+	public void encode(ByteWriter writer) {
+		writeTextField(writer, self.sessionId);
+		writer.writeBytes(self.hostKey.bytes());
+		writeTextField(writer, self.rendezvousHint);
+		writeStringSet(writer, self.roles);
+		writeStringSet(writer, self.scopes);
+		writer.writeI64BE(self.expiresAtSec);
+		writer.writeBytes(self.signature);
+	}
+
+	/// Serializes this capability to bytes.
+	public MemoryRange<u8> toBytes() {
+		ByteWriter writer = ByteWriter();
+		self.encode(writer);
+		return writer.take();
+	}
+
+	/// Decodes an `InviteCapability` from `reader`.
+	public static InviteCapability decode(ByteReader reader) {
+		string sessionId = readTextField(reader);
+		Ed25519PublicKey hostKey = Ed25519PublicKey(reader.readBytes(ED25519_PUB_BYTES));
+		string rendezvousHint = readTextField(reader);
+		Set<string> roles = readStringSet(reader);
+		Set<string> scopes = readStringSet(reader);
+		i64 expiresAtSec = reader.readI64BE();
+		MemoryRange<u8> sig = reader.readBytes(ED25519_SIG_BYTES).clone();
+		return InviteCapability(sessionId, hostKey, rendezvousHint, roles, scopes, expiresAtSec, sig);
+	}
+
+	/// Decodes an `InviteCapability` from `data`, rejecting trailing bytes.
+	public static InviteCapability fromBytes(const MemoryRange<u8> data) {
+		ByteReader reader = ByteReader(data);
+		InviteCapability cap = InviteCapability.decode(reader);
+		if (!reader.isEOF) {
+			throw FormatError("unexpected trailing bytes after InviteCapability");
+		}
+		return cap;
+	}
+
+	/// Formats this capability as a shareable `btr://join/<base64url>` URI.
+	public string toUri() {
+		return f"{INVITE_URI_PREFIX}{Base64.encode(self.toBytes(), urlSafe = true, pad = false)}";
+	}
+
+	/// Parses a `btr://join/<base64url>` URI into an `InviteCapability`.
+	public static InviteCapability parseUri(string uri) {
+		if (!uri.startsWith(INVITE_URI_PREFIX)) {
+			throw FormatError("invite URI must start with 'btr://join/'");
+		}
+		MemoryRange<u8> raw = Base64.decode(uri.sliceFrom(INVITE_URI_PREFIX.length), urlSafe = true, requirePadding = false);
+		return InviteCapability.fromBytes(raw);
+	}
+}
+
+/// Pluggable credential verification boundary returning an authenticated `Principal` or throwing `AuthenticationError`.
+public interface IAuthenticator {
+	/// Verifies opaque `credentials` at epoch time `nowSec`.
+	Principal authenticate(const MemoryRange<u8> credentials, i64 nowSec);
+}
+
+/// Authenticates binary-encoded `SessionTicket` credentials signed by `issuer`.
+public class TicketAuthenticator implements IAuthenticator {
+	private const Ed25519PublicKey issuer;
+
+	/// Creates a ticket authenticator trusting tickets signed by `issuer`.
+	public TicketAuthenticator(Ed25519PublicKey issuer) {
+		self.issuer = issuer;
+	}
+
+	/// Decodes and verifies a `SessionTicket`, throwing `AuthenticationError` on malformed, forged, or expired tickets.
+	public Principal authenticate(const MemoryRange<u8> credentials, i64 nowSec) {
+		SessionTicket? ticket = null;
+		try {
+			ticket = SessionTicket.fromBytes(credentials);
+		} catch (IError e) {
+			throw AuthenticationError(f"malformed SessionTicket: {e.message()}");
+		}
+		return ticket.verify(self.issuer, nowSec);
+	}
+}
+
+/// Authenticates `InviteCapability` credentials (either `btr://join/...` UTF-8 URI or raw binary encoding).
+public class CapabilityAuthenticator implements IAuthenticator {
+	private const Ed25519PublicKey? expectedHostKey;
+	private const string expectedSessionId;
+	private const string defaultActorId;
+
+	/// Creates a capability authenticator optionally pinning `expectedHostKey` and `expectedSessionId`.
+	public CapabilityAuthenticator(Ed25519PublicKey? expectedHostKey = null, string expectedSessionId = "", string defaultActorId = "") {
+		self.expectedHostKey = expectedHostKey;
+		self.expectedSessionId = expectedSessionId;
+		self.defaultActorId = defaultActorId;
+	}
+
+	/// Parses and verifies an `InviteCapability`, enforcing host key, session id, signature, and expiration.
+	public Principal authenticate(const MemoryRange<u8> credentials, i64 nowSec) {
+		InviteCapability? cap = null;
+		try {
+			bool isUri = credentials.length >= INVITE_URI_PREFIX.length && credentials.sliceTo(INVITE_URI_PREFIX.length) == INVITE_URI_PREFIX.toBytes();
+			cap = isUri ? InviteCapability.parseUri(string.fromBytes(credentials)) : InviteCapability.fromBytes(credentials);
+		} catch (IError e) {
+			throw AuthenticationError(f"malformed InviteCapability: {e.message()}");
+		}
+		if (!self.expectedSessionId.isEmpty && cap.sessionId != self.expectedSessionId) {
+			throw AuthenticationError("InviteCapability targets a different session");
+		}
+		return cap.verify(nowSec, self.defaultActorId, self.expectedHostKey);
+	}
+}
+
+struct BearerEntry {
+	MemoryRange<u8> token;
+	Principal principal;
+
+	BearerEntry(MemoryRange<u8> token, Principal principal) {
+		self.token = token;
+		self.principal = principal;
+	}
+}
+
+/// Authenticates static bearer tokens using constant-time byte comparison.
+public class BearerAuthenticator implements IAuthenticator {
+	private Vector<BearerEntry> entries = [];
+
+	/// Creates an empty bearer-token authenticator.
+	public BearerAuthenticator() {}
+
+	/// Registers secret `token` for `principal`.
+	public void register(string token, Principal principal) {
+		if (token.isEmpty) {
+			throw InvalidArgumentError("bearer token must not be empty");
+		}
+		self.entries.push(BearerEntry(token.toBytes(), principal));
+	}
+
+	/// Verifies `credentials` against registered tokens in constant time, throwing `AuthenticationError` if unmatched.
+	public Principal authenticate(const MemoryRange<u8> credentials, i64 nowSec) {
+		Principal? matched = null;
+		for entry in self.entries {
+			if (ConstantTime.equals(entry.token, credentials)) {
+				matched = entry.principal;
+			}
+		}
+		if (matched == null) {
+			throw AuthenticationError("invalid bearer credentials");
+		}
+		return matched;
+	}
+}
+
+/// Authenticates Ed25519 key-proof credentials against a `TrustedKeys` ring with timestamp replay bounds.
+public class TrustedKeyAuthenticator implements IAuthenticator {
+	private TrustedKeys ring;
+	private Map<string, Principal> principals = Map<string, Principal>();
+	private const i64 maxSkewSec;
+
+	/// Creates a trusted-key authenticator accepting signed timestamp proofs within `maxSkewSec` seconds of `nowSec`.
+	public TrustedKeyAuthenticator(TrustedKeys ring, i64 maxSkewSec = 60) {
+		self.ring = ring;
+		self.maxSkewSec = maxSkewSec;
+	}
+
+	/// Associates `key` with `principal` and adds it to the trusted ring.
+	public void registerPrincipal(Ed25519PublicKey key, Principal principal) {
+		self.ring.trust(key, principal.actorId);
+		self.principals[key.toHex()] = principal;
+	}
+
+	private static MemoryRange<u8> buildProofPayload(Ed25519PublicKey pub, i64 timestampSec) {
+		ByteWriter writer = ByteWriter();
+		writeTextField(writer, TRUSTED_KEY_DOMAIN);
+		writer.writeBytes(pub.bytes());
+		writer.writeI64BE(timestampSec);
+		return writer.take();
+	}
+
+	/// Builds signed credentials for `identity` at epoch time `nowSec`.
+	public static MemoryRange<u8> makeCredentials(Ed25519SigningKey identity, i64 nowSec) {
+		Ed25519PublicKey pub = identity.publicKey();
+		MemoryRange<u8> sig = identity.sign(TrustedKeyAuthenticator.buildProofPayload(pub, nowSec));
+		ByteWriter writer = ByteWriter();
+		writer.writeBytes(pub.bytes());
+		writer.writeI64BE(nowSec);
+		writer.writeBytes(sig);
+		return writer.take();
+	}
+
+	/// Verifies a key-proof credential blob against `ring`, timestamp skew, and Ed25519 signature.
+	public Principal authenticate(const MemoryRange<u8> credentials, i64 nowSec) {
+		if (credentials.length != ED25519_PUB_BYTES + 8 + ED25519_SIG_BYTES) {
+			throw AuthenticationError("malformed trusted-key credential length");
+		}
+		Ed25519PublicKey? key = null;
+		i64 timestampSec = 0;
+		MemoryRange<u8> sig = MemoryRange.allocate<u8>(0);
+		try {
+			ByteReader reader = ByteReader(credentials);
+			key = Ed25519PublicKey(reader.readBytes(ED25519_PUB_BYTES));
+			timestampSec = reader.readI64BE();
+			sig = reader.readBytes(ED25519_SIG_BYTES).clone();
+		} catch (IError e) {
+			throw AuthenticationError(f"invalid trusted-key credential: {e.message()}");
+		}
+		if (!self.ring.has(key)) {
+			throw AuthenticationError("Ed25519 key is not in TrustedKeys ring");
+		}
+		if (Math.abs(nowSec - timestampSec) > self.maxSkewSec) {
+			throw AuthenticationError("trusted-key credential timestamp outside allowed skew");
+		}
+		if (!key.verify(TrustedKeyAuthenticator.buildProofPayload(key, timestampSec), sig)) {
+			throw AuthenticationError("trusted-key credential signature verification failed");
+		}
+		Principal? bound = self.principals[key.toHex()];
+		if (bound != null) {
+			return bound;
+		}
+		string label = self.ring.labelOf(key) || key.toHex().slice(0, 12);
+		return Principal(label, key);
+	}
+}

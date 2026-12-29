@@ -1,0 +1,190 @@
+//! SoftwareExtras: query pools, timeline semaphores, bindless descriptor tables, and mesh shader IO for `SoftwareBackend`.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Concurrency.Mutex;
+import Library.Core.Time.Clock;
+import Library.GPU.Bindless;
+import Library.GPU.CommandEncoder;
+import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
+import Library.GPU.Settings;
+import Library.GPU.SoftwareTexOps;
+
+/// Stores CPU monotonic timestamps for a `GPUQueryPool` on `SoftwareBackend`.
+class SoftwareQueryPoolData {
+	const QueryKind kind;
+	MemoryRange<u64> timestamps;
+
+	SoftwareQueryPoolData(QueryKind kind, i32 count) {
+		self.kind = kind;
+		self.timestamps = MemoryRange.allocate<u64>(i64(count));
+	}
+
+	void writeTimestamp(i32 index) {
+		self.timestamps[i64(index)] = u64(Clock.monotonicNanos());
+	}
+
+	void resolveInto(i32 firstQuery, i32 queryCount, MemoryRange<u8> dst, i64 dstOffset) {
+		for (i32 i = 0; i < queryCount; i += 1) {
+			Bytes.writeU64LE(dst, dstOffset + i64(i) * 8, self.timestamps[i64(firstQuery + i)]);
+		}
+	}
+}
+
+/// A 64-bit monotonic timeline semaphore for `SoftwareBackend` backed by `Mutex<u64>` and `CondVar`.
+class SoftwareTimelineSemaphoreData {
+	const Mutex<u64> state;
+	const CondVar changed = CondVar();
+
+	SoftwareTimelineSemaphoreData(u64 initialValue) {
+		self.state = Mutex<u64>(initialValue);
+	}
+
+	u64 completedValue() {
+		MutexGuard<u64> guard = self.state.lock();
+		u64 v = guard.value;
+		guard.unlock();
+		return v;
+	}
+
+	void signal(u64 value) {
+		MutexGuard<u64> guard = self.state.lock();
+		if (value > guard.value) {
+			guard.value = value;
+			guard.unlock();
+			self.changed.wakeAll();
+			return;
+		}
+		guard.unlock();
+	}
+
+	bool wait(u64 value, i64 timeoutNanos) {
+		MutexGuard<u64> guard = self.state.lock();
+		try {
+			if (guard.value >= value) {
+				return true;
+			}
+			if (timeoutNanos == 0) {
+				return false;
+			}
+			if (timeoutNanos < 0) {
+				while (guard.value < value) {
+					self.changed.wait(guard);
+				}
+				return true;
+			}
+			i64 left = timeoutNanos;
+			while (guard.value < value && left > 0) {
+				left = self.changed.wait(guard, left);
+			}
+			return guard.value >= value;
+		} finally {
+			guard.unlock();
+		}
+	}
+}
+
+/// Stores dynamically indexed textures, buffers, or samplers for a `GPUBindlessTable` on `SoftwareBackend`.
+class SoftwareBindlessTableData {
+	const GPUBindlessTableDesc desc;
+	const Vector<SoftwareTextureData?> textures;
+	const Vector<MemoryRange<u8>?> buffers;
+	const Vector<SamplerDesc> samplers;
+
+	SoftwareBindlessTableData(GPUBindlessTableDesc desc) {
+		self.desc = desc;
+		Vector<SoftwareTextureData?> t = Vector<SoftwareTextureData?>(i64(desc.capacity));
+		Vector<MemoryRange<u8>?> b = Vector<MemoryRange<u8>?>(i64(desc.capacity));
+		Vector<SamplerDesc> s = Vector<SamplerDesc>(i64(desc.capacity));
+		SamplerDesc plain = SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest);
+		for (i32 i = 0; i < desc.capacity; i += 1) {
+			t.push(null);
+			b.push(null);
+			s.push(plain);
+		}
+		self.textures = t;
+		self.buffers = b;
+		self.samplers = s;
+	}
+
+	void setTexture(i32 index, SoftwareTextureData? tex) {
+		self.textures[i64(index)] = tex;
+	}
+
+	void setBuffer(i32 index, MemoryRange<u8>? buf) {
+		self.buffers[i64(index)] = buf;
+	}
+
+	void setSampler(i32 index, SamplerDesc sampler) {
+		self.samplers[i64(index)] = sampler;
+	}
+}
+
+/// A deferred `SoftwareBackend` submission waiting on one or more host-gated timeline semaphore values.
+class SoftwareDeferredSubmit {
+	const GPUCommandBuffer? cmdBuf;
+	const GPUCommandBuffer? zeros;
+	const Vector<GPUTimelineOp> waits;
+	const Vector<GPUTimelineOp> signals;
+	const i64 fenceTicket;
+
+	SoftwareDeferredSubmit(GPUCommandBuffer? cmdBuf, GPUCommandBuffer? zeros, Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals, i64 fenceTicket) {
+		self.cmdBuf = cmdBuf;
+		self.zeros = zeros;
+		self.waits = waits;
+		self.signals = signals;
+		self.fenceTicket = fenceTicket;
+	}
+}
+
+/// One vertex emitted by a software mesh shader.
+struct SoftwareMeshVertex {
+	const f32x4 position;
+	const f32x4 v0;
+	const f32x4 v1;
+	const u32 floatMask;
+}
+
+/// One triangle emitted by a software mesh shader, referencing emitted vertex indices.
+struct SoftwareMeshTriangle {
+	const i32 a;
+	const i32 b;
+	const i32 c;
+}
+
+/// Collects vertices and triangles emitted by a software mesh shader workgroup.
+public class SoftwareMeshOutput {
+	Vector<SoftwareMeshVertex> vertices = [];
+	Vector<SoftwareMeshTriangle> triangles = [];
+
+	SoftwareMeshOutput() {}
+
+	void clear() {
+		self.vertices.clear();
+		self.triangles.clear();
+	}
+
+	/// Emits a vertex and returns its index within this mesh workgroup.
+	public i32 emitVertex(f32x4 position, f32x4? varying0 = null, f32x4? varying1 = null) {
+		u32 mask = 0;
+		f32x4 v0 = f32x4(0.0);
+		f32x4 v1 = f32x4(0.0);
+		if (varying0 != null) {
+			v0 = varying0;
+			mask |= 1;
+		}
+		if (varying1 != null) {
+			v1 = varying1;
+			mask |= 2;
+		}
+		i32 idx = i32(self.vertices.length);
+		self.vertices.push(SoftwareMeshVertex(position, v0, v1, mask));
+		return idx;
+	}
+
+	/// Emits a triangle using indices returned by `emitVertex`.
+	public void emitTriangle(i32 a, i32 b, i32 c) {
+		self.triangles.push(SoftwareMeshTriangle(a, b, c));
+	}
+}

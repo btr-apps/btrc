@@ -1,0 +1,323 @@
+//! GraphValue: tagged value union for `DataGraph` nodes and session command arguments, with canonical binary serialization.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Graph.BlobStore;
+
+const i64 GRAPH_VALUE_MAX_DEPTH = 64;
+const u8 TAG_EMPTY = 0;
+const u8 TAG_BOOL = 1;
+const u8 TAG_INT = 2;
+const u8 TAG_FLOAT = 3;
+const u8 TAG_TEXT = 4;
+const u8 TAG_BLOB = 5;
+const u8 TAG_BYTES = 6;
+const u8 TAG_LIST = 7;
+const u8 TAG_RECORD = 8;
+
+/// Dynamic value carried across `DataGraph` leaves, operator outputs, parameters, and session command envelopes.
+public enum GraphValue {
+	Empty,
+	Bool(bool value),
+	Int(i64 value),
+	Float(f64 value),
+	Text(string value),
+	Blob(BlobHash hash),
+	Bytes(MemoryRange<u8> data),
+	List(Vector<GraphValue> items),
+	Record(Map<string, GraphValue> fields),
+}
+
+/// Binary codec, deep equality, and typed extraction helpers for `GraphValue`.
+public class GraphValues {
+	/// Encodes `value` in canonical big-endian binary format into `writer`.
+	public static void encode(GraphValue value, ByteWriter writer) {
+		GraphValues.encodeDepth(value, writer, 0);
+	}
+
+	/// Serializes `value` into a standalone byte buffer.
+	public static MemoryRange<u8> toBytes(GraphValue value) {
+		ByteWriter writer = ByteWriter();
+		GraphValues.encode(value, writer);
+		return writer.take();
+	}
+
+	/// Decodes a `GraphValue` from `reader`, validating tag values, nesting depth, and remaining length.
+	public static GraphValue decode(ByteReader reader) {
+		return GraphValues.decodeDepth(reader, 0);
+	}
+
+	/// Decodes a `GraphValue` from `data`, throwing `FormatError` if trailing bytes remain.
+	public static GraphValue fromBytes(const MemoryRange<u8> data) {
+		ByteReader reader = ByteReader(data);
+		GraphValue value = GraphValues.decode(reader);
+		if (!reader.isEOF) {
+			throw FormatError("unexpected trailing bytes after GraphValue");
+		}
+		return value;
+	}
+
+	private static void encodeDepth(GraphValue value, ByteWriter writer, i64 depth) {
+		if (depth > GRAPH_VALUE_MAX_DEPTH) {
+			throw FormatError("GraphValue nesting exceeds maximum depth");
+		}
+		switch (value) {
+			case GraphValue.Empty:
+				writer.writeU8(TAG_EMPTY);
+			case GraphValue.Bool(b):
+				writer.writeU8(TAG_BOOL);
+				writer.writeU8(b ? u8(1) : u8(0));
+			case GraphValue.Int(n):
+				writer.writeU8(TAG_INT);
+				writer.writeI64BE(n);
+			case GraphValue.Float(x):
+				writer.writeU8(TAG_FLOAT);
+				writer.writeF64BE(x);
+			case GraphValue.Text(text):
+				writer.writeU8(TAG_TEXT);
+				writer.writeU32BE(u32(text.length));
+				writer.writeString(text);
+			case GraphValue.Blob(hash):
+				writer.writeU8(TAG_BLOB);
+				writer.writeBytes(hash.bytes());
+			case GraphValue.Bytes(data):
+				writer.writeU8(TAG_BYTES);
+				writer.writeU32BE(u32(data.length));
+				writer.writeBytes(data);
+			case GraphValue.List(items):
+				writer.writeU8(TAG_LIST);
+				writer.writeU32BE(u32(items.length));
+				for item in items {
+					GraphValues.encodeDepth(item, writer, depth + 1);
+				}
+			case GraphValue.Record(fields):
+				writer.writeU8(TAG_RECORD);
+				Vector<string> keys = fields.keys();
+				keys.sort();
+				writer.writeU32BE(u32(keys.length));
+				for key in keys {
+					writer.writeU32BE(u32(key.length));
+					writer.writeString(key);
+					GraphValue? v = fields[key];
+					GraphValues.encodeDepth(v || GraphValue.Empty, writer, depth + 1);
+				}
+		}
+	}
+
+	private static GraphValue decodeDepth(ByteReader reader, i64 depth) {
+		if (depth > GRAPH_VALUE_MAX_DEPTH) {
+			throw FormatError("GraphValue nesting exceeds maximum depth");
+		}
+		u8 tag = reader.readU8();
+		switch (tag) {
+			case TAG_EMPTY:
+				return GraphValue.Empty;
+			case TAG_BOOL:
+				u8 flag = reader.readU8();
+				if (flag > 1) {
+					throw FormatError(f"invalid GraphValue bool byte {flag}");
+				}
+				return GraphValue.Bool(flag == 1);
+			case TAG_INT:
+				return GraphValue.Int(reader.readI64BE());
+			case TAG_FLOAT:
+				return GraphValue.Float(reader.readF64BE());
+			case TAG_TEXT:
+				i64 len = i64(reader.readU32BE());
+				return GraphValue.Text(reader.readString(len));
+			case TAG_BLOB:
+				return GraphValue.Blob(BlobHash(reader.readBytes(BLOB_HASH_BYTES)));
+			case TAG_BYTES:
+				i64 len = i64(reader.readU32BE());
+				return GraphValue.Bytes(reader.readBytes(len).clone());
+			case TAG_LIST:
+				i64 count = i64(reader.readU32BE());
+				if (count > reader.remaining) {
+					throw FormatError("GraphValue list count exceeds remaining bytes");
+				}
+				Vector<GraphValue> items = Vector<GraphValue>(count);
+				for (i64 i = 0; i < count; i += 1) {
+					items.push(GraphValues.decodeDepth(reader, depth + 1));
+				}
+				return GraphValue.List(items);
+			case TAG_RECORD:
+				i64 count = i64(reader.readU32BE());
+				if (count > reader.remaining / 5) {
+					throw FormatError("GraphValue record count exceeds remaining bytes");
+				}
+				Map<string, GraphValue> fields = Map<string, GraphValue>(count);
+				for (i64 i = 0; i < count; i += 1) {
+					i64 keyLen = i64(reader.readU32BE());
+					string key = reader.readString(keyLen);
+					fields[key] = GraphValues.decodeDepth(reader, depth + 1);
+				}
+				return GraphValue.Record(fields);
+			default:
+				throw FormatError(f"unknown GraphValue tag {tag}");
+		}
+	}
+
+	/// Deep structural equality over two `GraphValue` instances.
+	public static bool equals(GraphValue a, GraphValue b) {
+		switch (a) {
+			case GraphValue.Empty:
+				switch (b) {
+					case GraphValue.Empty:
+						return true;
+					default:
+						return false;
+				}
+			case GraphValue.Bool(av):
+				bool? bv = GraphValues.asBool(b);
+				return bv != null && av == bv;
+			case GraphValue.Int(av):
+				i64? bv = GraphValues.asInt(b);
+				return bv != null && av == bv;
+			case GraphValue.Float(av):
+				switch (b) {
+					case GraphValue.Float(bv):
+						return (Math.isNaN(av) && Math.isNaN(bv)) || av == bv;
+					default:
+						return false;
+				}
+			case GraphValue.Text(av):
+				string? bv = GraphValues.asText(b);
+				return bv != null && av == bv;
+			case GraphValue.Blob(av):
+				BlobHash? bv = GraphValues.asBlob(b);
+				return bv != null && av == bv;
+			case GraphValue.Bytes(av):
+				MemoryRange<u8>? bv = GraphValues.asBytes(b);
+				return bv != null && av == bv;
+			case GraphValue.List(av):
+				Vector<GraphValue>? bv = GraphValues.asList(b);
+				if (bv == null || av.length != bv.length) {
+					return false;
+				}
+				for (i64 i = 0; i < av.length; i += 1) {
+					if (!GraphValues.equals(av[i], bv[i])) {
+						return false;
+					}
+				}
+				return true;
+			case GraphValue.Record(av):
+				Map<string, GraphValue>? bv = GraphValues.asRecord(b);
+				if (bv == null || av.length != bv.length) {
+					return false;
+				}
+				for (i64 i = 0; i < av.length; i += 1) {
+					string key = av.keyAt(i);
+					GraphValue? otherVal = bv[key];
+					if (otherVal == null || !GraphValues.equals(av.valueAt(i), otherVal)) {
+						return false;
+					}
+				}
+				return true;
+		}
+	}
+
+	/// Extracts a `bool` from `GraphValue.Bool`, or `null`.
+	@noThrow public static bool? asBool(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Bool(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts an `i64` from `GraphValue.Int`, or `null`.
+	@noThrow public static i64? asInt(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Int(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts an `f64` from `GraphValue.Float` or widens `GraphValue.Int`, or `null`.
+	@noThrow public static f64? asFloat(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Float(v):
+				return v;
+			case GraphValue.Int(n):
+				return f64(n);
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a `string` from `GraphValue.Text`, or `null`.
+	@noThrow public static string? asText(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Text(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a `BlobHash` from `GraphValue.Blob`, or `null`.
+	@noThrow public static BlobHash? asBlob(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Blob(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a byte range from `GraphValue.Bytes`, or `null`.
+	@noThrow public static MemoryRange<u8>? asBytes(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Bytes(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a list from `GraphValue.List`, or `null`.
+	@noThrow public static Vector<GraphValue>? asList(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.List(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a record map from `GraphValue.Record`, or `null`.
+	@noThrow public static Map<string, GraphValue>? asRecord(GraphValue? value) {
+		if (value == null) {
+			return null;
+		}
+		switch (value) {
+			case GraphValue.Record(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+}

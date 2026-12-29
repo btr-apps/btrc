@@ -21,6 +21,7 @@ import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareExtras;
 import Library.GPU.SoftwareRasterOps;
 import Library.GPU.SoftwareRasterShapes;
 import Library.GPU.SoftwareRasterVertices;
@@ -343,8 +344,10 @@ class SoftwareRenderPipelineData {
 	u32 flatVaryings;
 	/// The names of the shaders, or null without one.
 	string? vertexName;
+	string? meshName;
 	string? pixelName;
 	@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn;
+	Function<void(SoftwareMeshContext, SoftwareMeshOutput)>? meshFn;
 	@send Function<void(SoftwareFragmentInput)>? pixelFn;
 	Vector<ShaderSpecConstant> vertSpecs;
 	Vector<ShaderSpecConstant> pixSpecs;
@@ -352,8 +355,8 @@ class SoftwareRenderPipelineData {
 	Vector<ShaderBindingInfo>? vertexBound;
 	Vector<ShaderBindingInfo>? pixelBound;
 
-	SoftwareRenderPipelineData(RenderPipelineDesc desc, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn, @send Function<void(SoftwareFragmentInput)>? pixelFn) {
-		ShaderReflection? vertex = desc.vertexShader.reflection;
+	SoftwareRenderPipelineData(RenderPipelineDesc desc, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vertexFn, @send Function<void(SoftwareFragmentInput)>? pixelFn, Function<void(SoftwareMeshContext, SoftwareMeshOutput)>? meshFn = null) {
+		ShaderReflection? first = desc.meshShader != null ? desc.meshShader.reflection : desc.vertexShader.reflection;
 		ShaderReflection? pixel = desc.pixelShader.reflection;
 		Vector<SoftwareAttribute> attributes = Vector<SoftwareAttribute>(desc.vertexAttributes.length);
 		for attribute in desc.vertexAttributes {
@@ -365,14 +368,16 @@ class SoftwareRenderPipelineData {
 		self.topology = desc.topology;
 		self.cullMode = desc.cullMode;
 		self.frontFace = desc.frontFace;
-		self.flatVaryings = (vertex.flatVaryingMask || 0) | (pixel.flatVaryingMask || 0);
-		self.vertexName = vertex.name;
+		self.flatVaryings = (first.flatVaryingMask || 0) | (pixel.flatVaryingMask || 0);
+		self.vertexName = desc.vertexShader.reflection.name;
+		self.meshName = desc.meshShader.reflection.name;
 		self.pixelName = pixel.name;
 		self.vertexFn = vertexFn;
+		self.meshFn = meshFn;
 		self.pixelFn = pixelFn;
-		self.vertSpecs = mergeSpecConstants(vertex.specConstants || [], desc.specializationConstants);
+		self.vertSpecs = mergeSpecConstants(first.specConstants || [], desc.specializationConstants);
 		self.pixSpecs = mergeSpecConstants(pixel.specConstants || [], desc.specializationConstants);
-		self.vertexBound = desc.vertexShader.cpu == null ? null : vertex.bindings;
+		self.vertexBound = desc.vertexShader.cpu == null ? null : desc.vertexShader.reflection.bindings;
 		self.pixelBound = desc.pixelShader.cpu == null ? null : pixel.bindings;
 	}
 }
@@ -386,6 +391,8 @@ class SoftwareRasterizer {
 	SoftwareResourceTable resources;
 	SoftwareVertexInput vertexIn;
 	SoftwareVertexOutput vertexOut;
+	SoftwareMeshContext meshIn;
+	SoftwareMeshOutput meshOut;
 	SoftwareDraw draw;
 	SoftwareRasterWorkers workers;
 	/// Has the worker with a number take bands. It's kept, so that a draw allocates nothing.
@@ -423,6 +430,8 @@ class SoftwareRasterizer {
 		self.resources = resources;
 		self.vertexIn = SoftwareVertexInput(resources);
 		self.vertexOut = SoftwareVertexOutput();
+		self.meshIn = SoftwareMeshContext(resources);
+		self.meshOut = SoftwareMeshOutput();
 		self.draw = draw;
 		self.workers = workers;
 		self.drawBands = (i64 number) => workers.drawBands(number);
@@ -669,6 +678,60 @@ class SoftwareRasterizer {
 				}
 				before = last;
 				last = number;
+			}
+		}
+		self.drawPart(pipe);
+	}
+
+	/// Executes a mesh shader dispatch, rasterizing all triangles emitted by each workgroup.
+	void executeMeshDraw(SoftwareRenderPipelineData pipe, i32 groupsX, i32 groupsY, i32 groupsZ) {
+		Function<void(SoftwareMeshContext, SoftwareMeshOutput)>? meshFn = pipe.meshFn;
+		if (meshFn == null) {
+			throw missingSoftwareShader(pipe.meshName);
+		}
+		if (pipe.pixelFn == null && pipe.pixelName != null) {
+			throw missingSoftwareShader(pipe.pixelName);
+		}
+		self.beginDraw(pipe);
+		i64 nextVertexNumber = 0;
+		for (i32 gz = 0; gz < groupsZ; gz += 1) {
+			for (i32 gy = 0; gy < groupsY; gy += 1) {
+				for (i32 gx = 0; gx < groupsX; gx += 1) {
+					self.meshIn.groupIdX = gx;
+					self.meshIn.groupIdY = gy;
+					self.meshIn.groupIdZ = gz;
+					self.meshOut.clear();
+					meshFn(self.meshIn, self.meshOut);
+					i64 vCount = self.meshOut.vertices.length;
+					i64 tCount = self.meshOut.triangles.length;
+					if (vCount == 0 || tCount == 0) {
+						continue;
+					}
+					if (self.draw.vertices.count + vCount > SW_PART_VERTICES || self.draw.shapes.count + tCount > SW_PART_VERTICES) {
+						self.drawPart(pipe);
+					}
+					i32 baseSlot = i32(self.draw.vertices.count);
+					for (i64 v = 0; v < vCount; v += 1) {
+						SoftwareMeshVertex mv = self.meshOut.vertices[v];
+						self.vertexOut.reset();
+						self.vertexOut.position = mv.position;
+						if ((mv.floatMask & 1) != 0) {
+							self.vertexOut.setVarying(0, mv.v0);
+						}
+						if ((mv.floatMask & 2) != 0) {
+							self.vertexOut.setVarying(1, mv.v1);
+						}
+						self.draw.vertices.add(nextVertexNumber, self.vertexOut);
+						nextVertexNumber += 1;
+					}
+					for (i64 t = 0; t < tCount; t += 1) {
+						SoftwareMeshTriangle tri = self.meshOut.triangles[t];
+						if (tri.a >= 0 && i64(tri.a) < vCount && tri.b >= 0 && i64(tri.b) < vCount && tri.c >= 0 && i64(tri.c) < vCount) {
+							self.draw.shapes.reserve();
+							self.draw.shapes.addTriangle(self.draw.vertices.positions, baseSlot + tri.a, baseSlot + tri.b, baseSlot + tri.c);
+						}
+					}
+				}
 			}
 		}
 		self.drawPart(pipe);

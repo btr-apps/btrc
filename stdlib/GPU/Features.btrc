@@ -3,6 +3,30 @@
 //! A program asks `GPUDevice.features` before it relies on one of these. The device refuses what it lacks with an
 //! `InvalidArgumentError` when the pipeline, the texture or the command buffer is checked, before a driver sees it.
 
+/// Named GPU capability flags checked via `GPUFeatures.has` or `GPUDevice.hasFeature`.
+public enum GPUFeature : u8 {
+	Graphics = 0,
+	MagFilter = 1,
+	ComparisonSamplers = 2,
+	BorderColors = 3,
+	StencilReferencePerFace = 4,
+	MultisampledArrays = 5,
+	SampledMultisampledArrays = 6,
+	SpecializationConstants = 7,
+	DepthBiasClamp = 8,
+	IndependentBlend = 9,
+	VertexStorageWrites = 10,
+	PixelStorageWrites = 11,
+	PreservesNaN = 12,
+	IndirectDraw = 13,
+	TimestampQueries = 14,
+	TimelineSemaphores = 15,
+	BindlessResources = 16,
+	MeshShaders = 17,
+	GeometryShaders = 18,
+	TextureAtomics = 19,
+}
+
 /// What a device can do beyond what every device can. The values here are what every GPU can do that btrc draws with.
 public struct GPUFeatures {
 	/// Render passes, render pipelines and swapchains. A device without them only computes: that's `CUDABackend`.
@@ -33,11 +57,85 @@ public struct GPUFeatures {
 	/// `f32` in a shader that keeps NaN, infinities and the sign of 0. A device without it refuses the shaders that btrc
 	/// compiles, because it would compute other numbers than the program does.
 	public bool preservesNaN = true;
+	/// Hardware indirect draw (`drawIndirect`, `drawIndexedIndirect`, multi-draw count) and `dispatchIndirect`.
+	public bool indirectDraw = true;
+	/// Hardware GPU timestamp query pools (`GPUQueryPool`, `writeTimestamp`, `resolveQueryPool`).
+	public bool timestampQueries = false;
+	/// Explicit 64-bit timeline semaphores (`GPUTimelineSemaphore`) for GPU-to-GPU and host synchronization.
+	public bool timelineSemaphores = false;
+	/// Declarative bindless descriptor tables (`GPUBindlessTable`) / argument buffers / descriptor indexing.
+	public bool bindlessResources = false;
+	/// Hardware task/object and mesh shaders (`GPUShaderStage.Task`, `GPUShaderStage.Mesh`, `drawMeshTasks`).
+	public bool meshShaders = false;
+	/// Hardware geometry shaders (`GPUShaderStage.Geometry`) and tessellation stages.
+	public bool geometryShaders = false;
+	/// Integer atomic operations on storage textures (`R32Uint`, `R32Sint`).
+	public bool textureAtomics = false;
 	/// How many instances can share one element of a vertex buffer: the largest `stepRate`.
 	public i32 maxStepRate = 1;
 
+	/// Whether this feature set includes `feature`.
+	@inline @realtime @noThrow public bool has(GPUFeature feature) {
+		switch (feature) {
+			case GPUFeature.Graphics:
+				return self.graphics;
+			case GPUFeature.MagFilter:
+				return self.magFilter;
+			case GPUFeature.ComparisonSamplers:
+				return self.comparisonSamplers;
+			case GPUFeature.BorderColors:
+				return self.borderColors;
+			case GPUFeature.StencilReferencePerFace:
+				return self.stencilReferencePerFace;
+			case GPUFeature.MultisampledArrays:
+				return self.multisampledArrays;
+			case GPUFeature.SampledMultisampledArrays:
+				return self.sampledMultisampledArrays;
+			case GPUFeature.SpecializationConstants:
+				return self.specializationConstants;
+			case GPUFeature.DepthBiasClamp:
+				return self.depthBiasClamp;
+			case GPUFeature.IndependentBlend:
+				return self.independentBlend;
+			case GPUFeature.VertexStorageWrites:
+				return self.vertexStorageWrites;
+			case GPUFeature.PixelStorageWrites:
+				return self.pixelStorageWrites;
+			case GPUFeature.PreservesNaN:
+				return self.preservesNaN;
+			case GPUFeature.IndirectDraw:
+				return self.indirectDraw;
+			case GPUFeature.TimestampQueries:
+				return self.timestampQueries;
+			case GPUFeature.TimelineSemaphores:
+				return self.timelineSemaphores;
+			case GPUFeature.BindlessResources:
+				return self.bindlessResources;
+			case GPUFeature.MeshShaders:
+				return self.meshShaders;
+			case GPUFeature.GeometryShaders:
+				return self.geometryShaders;
+			case GPUFeature.TextureAtomics:
+				return self.textureAtomics;
+		}
+	}
+
 	/// All of them, which the software device can do.
 	@noThrow static GPUFeatures all() {
-		return GPUFeatures(borderColors = true, stencilReferencePerFace = true, multisampledArrays = true, sampledMultisampledArrays = true, vertexStorageWrites = true, maxStepRate = I32_MAX);
+		return GPUFeatures(
+			borderColors = true,
+			stencilReferencePerFace = true,
+			multisampledArrays = true,
+			sampledMultisampledArrays = true,
+			vertexStorageWrites = true,
+			indirectDraw = true,
+			timestampQueries = true,
+			timelineSemaphores = true,
+			bindlessResources = true,
+			meshShaders = true,
+			geometryShaders = true,
+			textureAtomics = true,
+			maxStepRate = I32_MAX,
+		);
 	}
 }

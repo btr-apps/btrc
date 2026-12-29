@@ -1,0 +1,4 @@
+# Authenticated multi-lane network sessions, hybrid logical clocks, CRDTs, P2P transport, and swappable UI/MCP boundaries.
+[package]
+name = "Library.Net.Session"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Net", "Library.Commands", "Library.Graph"]

@@ -369,7 +369,9 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	bool isInRow = place == ButtonPlace.InRow;
 	bool isOpaque = isOpaqueMaterial(looks.inks);
 	string title = shownTitle(tree, handle, kind);
-	Color? fill = isInRow ? null : tree.backgroundOf(handle);
+	bool isChecked = !isPicker && !isInRow && tree.isChecked(handle) && !tree.isDestructive(handle);
+	Color? ownFill = isInRow ? null : tree.backgroundOf(handle);
+	Color? fill = ownFill || (isChecked ? looks.inks.colorOf(Ink.Accent) as Color? : null);
 	bool isIconOnly = !isPicker && title.isEmpty && tree.iconOf(handle) != IconKind.None;
 	// A color of the app goes before the one that iOS gives such a button.
 	UIButton_setRole(view, tree.isDestructive(handle) ? ROLE_DESTRUCTIVE : ROLE_NORMAL);
@@ -378,7 +380,7 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 		UIButtonConfiguration_setCornerStyle(look, CORNER_CAPSULE);
 	}
 	if (fill != null) {
-		UIButtonConfiguration_setBaseBackgroundColor(look, shownColor(tree.backgroundInkOf(handle), fill));
+		UIButtonConfiguration_setBaseBackgroundColor(look, ownFill != null ? shownColor(tree.backgroundInkOf(handle), ownFill) : looks.inks.shown(Ink.Accent));
 	}
 	TextFont font = tree.fontOf(handle);
 	if (!title.isEmpty) {
@@ -396,6 +398,8 @@ void showButton(ViewTree tree, Handle<View> handle, ControlKind kind, UIView vie
 	Color? own = tree.foregroundOf(handle);
 	if (own != null) {
 		UIButtonConfiguration_setBaseForegroundColor(look, shownColor(tree.foregroundInkOf(handle), own));
+	} else if (isChecked && ownFill == null) {
+		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.AccentForeground));
 	} else if (isInRow && isPicker) {
 		UIButtonConfiguration_setBaseForegroundColor(look, looks.inks.shown(Ink.TextSecondary));
 	} else if (fill == null && tree.isDestructive(handle)) {
@@ -611,7 +615,7 @@ void showProps(ViewTree tree, Handle<View> handle, ControlKind kind, UIView view
 		case ControlKind.ColorField:
 			showColorField(tree, handle, view, dirty);
 		case ControlKind.Button:
-			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_CORNER_RADIUS)) != 0) {
+			if ((dirty & (PROP_BIT_TITLE | PROP_BIT_ICON | PROP_BIT_FONT | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_CORNER_RADIUS | PROP_BIT_CHECKED)) != 0) {
 				showButton(tree, handle, kind, view, look, place);
 			}
 		case ControlKind.Disclosure:

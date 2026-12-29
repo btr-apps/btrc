@@ -7,9 +7,11 @@ import Library.GPU.Device;
 import Library.GPU.DeviceLoss;
 import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
+import Library.GPU.Queue;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanExtras;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanMemory;
 import Library.GPU.VulkanResources;
@@ -22,8 +24,9 @@ const i64 VK_STAGING_CHUNK_BYTES = 1048576;
 const i64 VK_MAX_STAGED_BYTES = 67108864;
 // Vulkan copies from any byte on. This is for the CPU, which writes faster there.
 const i64 VK_STAGED_ALIGNMENT = 16;
-// Swapchain images that one submission can wait for.
+// Swapchain images plus timeline semaphores that one submission can wait for or signal.
 const i64 VK_MAX_ACQUIRE_WAITS = 8;
+const i64 VK_MAX_SUBMIT_SEMAPHORES = 24;
 const i64 VK_TIMESTAMP_BYTES = 8;
 
 /// Where bytes went in an arena: `offset` bytes into a chunk.
@@ -66,8 +69,8 @@ class VkUploadArena {
 		self.used = 0;
 	}
 
-	/// Copies `bytes` into the arena, at a multiple of `alignment`, and keeps `length` bytes for them.
-	VkUploadPlace place(VkMemory memory, const MemoryRange<u8> bytes, i64 length, i64 alignment) {
+	/// Copies `byteLength` bytes from `bytes[srcOffset..]` into the arena at a multiple of `alignment`.
+	VkUploadPlace placeRange(VkMemory memory, const MemoryRange<u8> bytes, i64 srcOffset, i64 byteLength, i64 length, i64 alignment) {
 		i64 at = Math.alignUp(self.used, alignment);
 		while (self.chunk < self.chunks.length && at + length > self.chunks[self.chunk].byteLength) {
 			self.chunk += 1;
@@ -78,9 +81,14 @@ class VkUploadArena {
 			self.chunks.push(createVkBuffer(memory, size, size, self.usage));
 			at = 0;
 		}
-		self.chunks[self.chunk].write(at, bytes);
+		self.chunks[self.chunk].writeRange(at, bytes, srcOffset, byteLength);
 		self.used = at + length;
 		return VkUploadPlace((self.owner << 32) | self.chunk, at, length);
+	}
+
+	/// Copies `bytes` into the arena, at a multiple of `alignment`, and keeps `length` bytes for them.
+	VkUploadPlace place(VkMemory memory, const MemoryRange<u8> bytes, i64 length, i64 alignment) {
+		return self.placeRange(memory, bytes, 0, bytes.length, length, alignment);
 	}
 
 	/// The chunk that `VkUploadPlace.memory` names.
@@ -223,8 +231,14 @@ class VkSubmitQueue implements IGPULossReader {
 	VkRetireQueue retired;
 	VkCommandBufferBeginInfo beginInfo;
 	VkSubmitInfo submitInfo;
+	VkTimelineSemaphoreSubmitInfo timelineInfo;
 	VkSemaphoreArray waits;
+	MemoryRange<u32> waitStages;
 	VkSemaphoreArray signals;
+	MemoryRange<u64> waitValues;
+	MemoryRange<u64> signalValues;
+	const Vector<GPUTimelineOp> pendingWaits;
+	const Vector<GPUTimelineOp> pendingSignals;
 	FinishTimes finishTimes;
 	DeviceClock clock;
 	MemoryRange<u8> timestamps;
@@ -247,17 +261,28 @@ class VkSubmitQueue implements IGPULossReader {
 		VkCommandBufferBeginInfo bi = VkCommandBufferBeginInfo();
 		bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		self.beginInfo = bi;
-		VkSemaphoreArray waitArray = VkSemaphoreArray(VK_MAX_ACQUIRE_WAITS);
-		VkSemaphoreArray signalArray = VkSemaphoreArray(1);
-		MemoryRange<u32> stages = MemoryRange.allocate<u32>(VK_MAX_ACQUIRE_WAITS);
-		stages.fill(VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+		VkSemaphoreArray waitArray = VkSemaphoreArray(VK_MAX_SUBMIT_SEMAPHORES);
+		VkSemaphoreArray signalArray = VkSemaphoreArray(VK_MAX_SUBMIT_SEMAPHORES);
+		MemoryRange<u32> stages = MemoryRange.allocate<u32>(VK_MAX_SUBMIT_SEMAPHORES);
+		stages.fill(VK_STAGE_ALL_COMMANDS_BIT);
+		MemoryRange<u64> waitVals = MemoryRange.allocate<u64>(VK_MAX_SUBMIT_SEMAPHORES);
+		MemoryRange<u64> signalVals = MemoryRange.allocate<u64>(VK_MAX_SUBMIT_SEMAPHORES);
+		VkTimelineSemaphoreSubmitInfo ti = VkTimelineSemaphoreSubmitInfo();
+		ti.pWaitSemaphoreValues = waitVals;
+		ti.pSignalSemaphoreValues = signalVals;
 		VkSubmitInfo si = VkSubmitInfo();
 		si.pWaitSemaphores = waitArray;
 		si.pWaitDstStageMask = stages;
 		si.pSignalSemaphores = signalArray;
 		self.waits = waitArray;
+		self.waitStages = stages;
 		self.signals = signalArray;
+		self.waitValues = waitVals;
+		self.signalValues = signalVals;
+		self.timelineInfo = ti;
 		self.submitInfo = si;
+		self.pendingWaits = Vector<GPUTimelineOp>();
+		self.pendingSignals = Vector<GPUTimelineOp>();
 	}
 
 	/// A call on a lost device can end with another error, as a present does whose surface went with it. So a fence is
@@ -301,24 +326,67 @@ class VkSubmitQueue implements IGPULossReader {
 		return free;
 	}
 
+	/// Copies `byteLength` bytes from `src[srcOffset..]` into upload memory now and into `buffer` at `dstOffset` on next submit.
+	void stageRange(VkBufferEntry buffer, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		requireByteRange(dstOffset, byteLength, buffer.alignedByteLength);
+		if (self.stagedBytes > 0 && self.stagedBytes + byteLength > VK_MAX_STAGED_BYTES) {
+			self.submitStaged();
+		}
+		self.staged.reserve(self.staged.length + 1);
+		VkSubmitSlot slot = self.nextSlot();
+		VkUploadPlace place = slot.staging.placeRange(self.gpu.memory, src, srcOffset, byteLength, byteLength, VK_STAGED_ALIGNMENT);
+		i64 serial = self.lastSerial + 1;
+		self.staged.push(VkStagedWrite(buffer, dstOffset, slot.staging.chunkAt(place.memory).buffer, place.offset, byteLength, buffer.noteStaged(serial, dstOffset, dstOffset + byteLength)));
+		self.stagedBytes += byteLength;
+		buffer.sync.lastSerial = serial;
+		if (byteLength >= buffer.alignedByteLength) {
+			buffer.sync.unfilled = null;
+		}
+	}
+
 	/// Copies `src` into memory that the GPU reads now, and into `buffer` from `at` on in front of the next submission's
 	/// commands.
 	void stage(VkBufferEntry buffer, i64 at, const MemoryRange<u8> src) {
-		requireByteRange(at, src.length, buffer.alignedByteLength);
-		if (self.stagedBytes > 0 && self.stagedBytes + src.length > VK_MAX_STAGED_BYTES) {
-			self.submitStaged();
+		self.stageRange(buffer, at, src, 0, src.length);
+	}
+
+	void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.pendingWaits.clear();
+		self.pendingSignals.clear();
+		for op in waits {
+			self.pendingWaits.push(op);
 		}
-		// The buffer notes the write, so nothing can fail from there on.
-		self.staged.reserve(self.staged.length + 1);
-		VkSubmitSlot slot = self.nextSlot();
-		VkUploadPlace place = slot.staging.place(self.gpu.memory, src, src.length, VK_STAGED_ALIGNMENT);
-		i64 serial = self.lastSerial + 1;
-		self.staged.push(VkStagedWrite(buffer, at, slot.staging.chunkAt(place.memory).buffer, place.offset, src.length, buffer.noteStaged(serial, at, at + src.length)));
-		self.stagedBytes += src.length;
-		buffer.sync.lastSerial = serial;
-		if (src.length >= buffer.alignedByteLength) {
-			buffer.sync.unfilled = null;
+		for op in signals {
+			self.pendingSignals.push(op);
 		}
+	}
+
+	void submitTimelineOnly(VkObjects objects, Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		if (waits.isEmpty && signals.isEmpty) {
+			return;
+		}
+		i64 wc = waits.length;
+		i64 sc = signals.length;
+		if (wc > VK_MAX_SUBMIT_SEMAPHORES || sc > VK_MAX_SUBMIT_SEMAPHORES) {
+			throw InvalidArgumentError(f"one Vulkan submission supports at most {VK_MAX_SUBMIT_SEMAPHORES} timeline semaphores");
+		}
+		for (i64 i = 0; i < wc; i += 1) {
+			self.waits.set(i, objects.semaphore(waits[i].semaphore).handle);
+			self.waitStages[i] = VK_STAGE_ALL_COMMANDS_BIT;
+			self.waitValues[i] = waits[i].value;
+		}
+		for (i64 i = 0; i < sc; i += 1) {
+			self.signals.set(i, objects.semaphore(signals[i].semaphore).handle);
+			self.signalValues[i] = signals[i].value;
+		}
+		self.timelineInfo.waitSemaphoreValueCount = u32(wc);
+		self.timelineInfo.signalSemaphoreValueCount = u32(sc);
+		self.submitInfo.pNext = self.timelineInfo;
+		self.submitInfo.waitSemaphoreCount = u32(wc);
+		self.submitInfo.signalSemaphoreCount = u32(sc);
+		self.submitInfo.commandBufferCount = 0;
+		vkQueueSubmit(self.gpu.queue, self.submitInfo, null);
+		self.submitInfo.pNext = null;
 	}
 
 	/// Submits the staged writes without waiting for more commands.
@@ -365,8 +433,8 @@ class VkSubmitQueue implements IGPULossReader {
 	}
 
 	/// Ends and submits `slot`. It waits for the acquire semaphore of every swapchain image the command
-	/// buffer uses for the first time, and signals `signal`.
-	void submit(VkSubmitSlot slot, i64 ticket, VkSemaphore? signal) {
+	/// buffer uses for the first time, plus any staged timeline semaphores, and signals `signal` and staged timeline signals.
+	void submit(VkSubmitSlot slot, i64 ticket, VkSemaphore? signal, VkObjects? objects = null) {
 		self.sync.finish(slot.commands);
 		VkQueryPool? times = slot.times;
 		if (times != null) {
@@ -381,18 +449,58 @@ class VkSubmitQueue implements IGPULossReader {
 					throw StateError(f"one Vulkan submission can use at most {VK_MAX_ACQUIRE_WAITS} newly acquired swapchain images");
 				}
 				self.waits.set(waitCount, acquired);
+				self.waitStages[waitCount] = VK_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+				self.waitValues[waitCount] = 0;
 				waitCount += 1;
 			}
 		}
-		self.submitInfo.waitSemaphoreCount = u32(waitCount);
-		if (signal != null) {
-			self.signals.set(0, signal);
+		bool hasTimeline = objects != null && (!self.pendingWaits.isEmpty || !self.pendingSignals.isEmpty);
+		if (objects != null) {
+			for op in self.pendingWaits {
+				if (waitCount >= VK_MAX_SUBMIT_SEMAPHORES) {
+					throw StateError(f"one Vulkan submission supports at most {VK_MAX_SUBMIT_SEMAPHORES} wait semaphores");
+				}
+				self.waits.set(waitCount, objects.semaphore(op.semaphore).handle);
+				self.waitStages[waitCount] = VK_STAGE_ALL_COMMANDS_BIT;
+				self.waitValues[waitCount] = op.value;
+				waitCount += 1;
+			}
 		}
-		self.submitInfo.signalSemaphoreCount = signal != null ? 1 : 0;
+		i64 signalCount = 0;
+		if (signal != null) {
+			self.signals.set(signalCount, signal);
+			self.signalValues[signalCount] = 0;
+			signalCount += 1;
+		}
+		if (objects != null) {
+			for op in self.pendingSignals {
+				if (signalCount >= VK_MAX_SUBMIT_SEMAPHORES) {
+					throw StateError(f"one Vulkan submission supports at most {VK_MAX_SUBMIT_SEMAPHORES} signal semaphores");
+				}
+				self.signals.set(signalCount, objects.semaphore(op.semaphore).handle);
+				self.signalValues[signalCount] = op.value;
+				signalCount += 1;
+			}
+		}
+		self.submitInfo.waitSemaphoreCount = u32(waitCount);
+		self.submitInfo.signalSemaphoreCount = u32(signalCount);
+		if (hasTimeline) {
+			self.timelineInfo.waitSemaphoreValueCount = u32(waitCount);
+			self.timelineInfo.signalSemaphoreValueCount = u32(signalCount);
+			self.submitInfo.pNext = self.timelineInfo;
+		} else {
+			self.submitInfo.pNext = null;
+		}
 		self.submitInfo.pCommandBuffers = slot.commandArray;
+		self.submitInfo.commandBufferCount = 1;
 		vkResetFences(self.gpu.device, slot.fenceArray);
 		slot.submittedNs = Clock.monotonicNanos();
 		vkQueueSubmit(self.gpu.queue, self.submitInfo, slot.fence);
+		self.submitInfo.pNext = null;
+		if (objects != null) {
+			self.pendingWaits.clear();
+			self.pendingSignals.clear();
+		}
 		self.lastSerial += 1;
 		self.addedCopies += self.staged.length;
 		self.staged.clear();
@@ -406,6 +514,8 @@ class VkSubmitQueue implements IGPULossReader {
 	/// Drops a command buffer that was not submitted and puts the resource states back. The staged writes stay for the next.
 	void abandon() {
 		self.sync.rollback();
+		self.pendingWaits.clear();
+		self.pendingSignals.clear();
 	}
 
 	private void finish(VkSubmitSlot slot) {

@@ -6,6 +6,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
+import Library.GPU.Bindless;
 import Library.GPU.Device;
 import Library.GPU.Format;
 import Library.GPU.PassUses;
@@ -20,14 +21,19 @@ const string SHADER_TEXTURE = "the shader's texture";
 const i64 GPU_ADDRESS_BYTES = 8;
 const i64 GPU_SPAN_BYTES = 16;
 const u64 EVERY_SLOT = 0xFFFFFFFFFFFFFFFF;
-// The most slots that a stage has on any device, and those of both stages.
+// The most slots that a stage has on any device, and those of all three binding stages (First, Pixel, Task).
 const i64 MOST_SLOTS = 32;
-const i64 STAGE_SLOTS = MOST_SLOTS * 2;
+const i64 STAGE_SLOTS = MOST_SLOTS * 3;
+// Minimum indirect command struct sizes in bytes.
+const i64 DRAW_INDIRECT_BYTES = 16;
+const i64 DRAW_INDEXED_INDIRECT_BYTES = 20;
+const i64 DISPATCH_INDIRECT_BYTES = 12;
 
-/// What is bound to a buffer slot of a stage: a buffer, push constants, or nothing.
+/// What is bound to a buffer slot of a stage: a buffer, push constants, a bindless table, or nothing.
 struct GPUBufferSeen {
 	Handle<GPUBuffer> id = Handle<GPUBuffer>();
-	// How many bytes of push constants the slot has, or -1 for a buffer.
+	Handle<GPUBindlessTable> bindless = Handle<GPUBindlessTable>();
+	// How many bytes of push constants the slot has, or -1 for a buffer or bindless table.
 	i64 pushed = -1;
 	i64 offset = 0;
 	// What the resource table says about the buffer.
@@ -55,6 +61,7 @@ class GPUDrawCheck {
 	const GPUResourceTable table;
 	GPULimits limits;
 	i64 slots;
+	i64 textureSlots;
 	// What is bound, by stage and slot: `stagePlace` says where.
 	GPUBufferSeen[STAGE_SLOTS] buffers = [GPUBufferSeen(); STAGE_SLOTS];
 	Handle<GPUTexture>[STAGE_SLOTS] textures = [Handle<GPUTexture>(); STAGE_SLOTS];
@@ -94,6 +101,7 @@ class GPUDrawCheck {
 		self.none = none;
 		self.pipeline = none;
 		self.slots = Math.min(i64(limits.maxBindGroups), MOST_SLOTS);
+		self.textureSlots = Math.min(Math.max(i64(limits.maxBindGroups), i64(limits.maxSampledTexturesPerStage)), MOST_SLOTS);
 		self.vertexSlots = Math.min(i64(limits.maxVertexBuffers), i64(MAX_VERTEX_BUFFER_SLOTS));
 	}
 
@@ -135,12 +143,18 @@ class GPUDrawCheck {
 		if (!self.settled) {
 			self.settle("Draw");
 		}
+		if (self.pipeline.isMesh) {
+			throw StateError("Draw cannot run with a mesh render pipeline: call drawMeshTasks instead");
+		}
 		self.checkVertices(firstVertex, i64(firstVertex) + i64(vertices), i64(firstInstance), i64(instances));
 	}
 
 	void drawIndexed(i32 indexes, i32 instances, i32 firstIndex, i32 baseVertex, i32 firstInstance) {
 		if (!self.settled) {
 			self.settle("DrawIndexed");
+		}
+		if (self.pipeline.isMesh) {
+			throw StateError("DrawIndexed cannot run with a mesh render pipeline: call drawMeshTasks instead");
 		}
 		if (self.indexCount < 0) {
 			throw StateError("DrawIndexed needs a bound index buffer");
@@ -151,6 +165,85 @@ class GPUDrawCheck {
 		}
 		// Only the index buffer knows which vertices the draw reads.
 		self.checkVertices(baseVertex, 1, i64(firstInstance), i64(instances));
+	}
+
+	private void requireIndirectBuffer(Handle<GPUBuffer> id, i64 offset, i64 minBytes, string what) {
+		if (!self.table.features.indirectDraw) {
+			throw InvalidArgumentError("this device has no indirect draw or dispatch");
+		}
+		GPUBufferFacts facts = self.table.usedBuffer(id, what, BUFFER_USAGE_INDIRECT, "INDIRECT");
+		if (offset < 0 || offset > facts.byteLength || minBytes > facts.byteLength - offset) {
+			throw IndexError(offset, facts.byteLength);
+		}
+		self.useBuffer(id, USED_AS_INDIRECT, what);
+	}
+
+	void drawIndirect(Handle<GPUBuffer> indirectId, i64 offset) {
+		if (!self.settled) {
+			self.settle("DrawIndirect");
+		}
+		if (self.pipeline.isMesh) {
+			throw StateError("DrawIndirect cannot run with a mesh render pipeline: call drawMeshTasksIndirect instead");
+		}
+		self.requireIndirectBuffer(indirectId, offset, DRAW_INDIRECT_BYTES, "the indirect draw buffer");
+	}
+
+	void drawIndexedIndirect(Handle<GPUBuffer> indirectId, i64 offset) {
+		if (!self.settled) {
+			self.settle("DrawIndexedIndirect");
+		}
+		if (self.pipeline.isMesh) {
+			throw StateError("DrawIndexedIndirect cannot run with a mesh render pipeline: call drawMeshTasksIndirect instead");
+		}
+		if (self.indexCount < 0) {
+			throw StateError("DrawIndexedIndirect needs a bound index buffer");
+		}
+		self.requireIndirectBuffer(indirectId, offset, DRAW_INDEXED_INDIRECT_BYTES, "the indirect draw buffer");
+	}
+
+	void drawIndirectCount(Handle<GPUBuffer> indirectId, i64 indirectOffset, Handle<GPUBuffer> countId, i64 countOffset, i32 maxDrawCount, i32 stride, bool indexed) {
+		if (!self.settled) {
+			self.settle(indexed ? "DrawIndexedIndirectCount" : "DrawIndirectCount");
+		}
+		if (self.pipeline.isMesh) {
+			throw StateError("indirect count draws cannot run with a mesh render pipeline");
+		}
+		if (indexed && self.indexCount < 0) {
+			throw StateError("DrawIndexedIndirectCount needs a bound index buffer");
+		}
+		i64 minEntry = indexed ? DRAW_INDEXED_INDIRECT_BYTES : DRAW_INDIRECT_BYTES;
+		i64 need = maxDrawCount > 0 ? i64(maxDrawCount - 1) * i64(stride) + minEntry : 0;
+		self.requireIndirectBuffer(indirectId, indirectOffset, need, "the indirect draw buffer");
+		self.requireIndirectBuffer(countId, countOffset, 4, "the indirect count buffer");
+	}
+
+	void drawMeshTasks(i32 x, i32 y, i32 z) {
+		if (!self.table.features.meshShaders) {
+			throw InvalidArgumentError("this device has no mesh shaders");
+		}
+		if (!self.settled) {
+			self.settle("DrawMeshTasks");
+		}
+		if (!self.pipeline.isMesh) {
+			throw StateError("DrawMeshTasks requires a mesh render pipeline");
+		}
+		i32 most = self.limits.maxComputeWorkgroupsPerDimension;
+		if (x > most || y > most || z > most) {
+			throw InvalidArgumentError(f"DrawMeshTasks of {x}x{y}x{z} groups exceeds the device's {most} per dimension");
+		}
+	}
+
+	void drawMeshTasksIndirect(Handle<GPUBuffer> indirectId, i64 offset) {
+		if (!self.table.features.meshShaders) {
+			throw InvalidArgumentError("this device has no mesh shaders");
+		}
+		if (!self.settled) {
+			self.settle("DrawMeshTasksIndirect");
+		}
+		if (!self.pipeline.isMesh) {
+			throw StateError("DrawMeshTasksIndirect requires a mesh render pipeline");
+		}
+		self.requireIndirectBuffer(indirectId, offset, DISPATCH_INDIRECT_BYTES, "the indirect mesh draw buffer");
 	}
 
 	void dispatch(i32 x, i32 y, i32 z) {
@@ -170,6 +263,21 @@ class GPUDrawCheck {
 			self.checkBindings(self.pipeline);
 			self.settled = true;
 		}
+	}
+
+	void dispatchIndirect(Handle<GPUBuffer> indirectId, i64 offset) {
+		self.requirePipeline("DispatchIndirect", "compute");
+		if (self.settled) {
+			self.table.uses.repeat();
+		} else {
+			self.table.uses.begin();
+			self.pipelinesSet += 1;
+			self.newBuffers = EVERY_SLOT;
+			self.newTextures = EVERY_SLOT;
+			self.checkBindings(self.pipeline);
+			self.settled = true;
+		}
+		self.requireIndirectBuffer(indirectId, offset, DISPATCH_INDIRECT_BYTES, "the indirect dispatch buffer");
 	}
 
 	/// Works out what a draw can have with this pipeline and these bindings. An error names the draw `what`.
@@ -196,6 +304,12 @@ class GPUDrawCheck {
 		}
 	}
 
+	private void requireTextureSlot(i32 slot) {
+		if (i64(slot) >= self.textureSlots) {
+			throw IndexError(i64(slot), self.textureSlots);
+		}
+	}
+
 	/// Notes `bytes` of push constants in `slot` for the stages of the mask.
 	void pushConstants(i32 slot, u32 stages, i64 bytes) {
 		self.requireSlot(slot);
@@ -204,6 +318,9 @@ class GPUDrawCheck {
 		}
 		if (hasPixelStage(stages)) {
 			self.pushStage(BindingStage.Pixel, slot, bytes);
+		}
+		if (hasTaskStage(stages)) {
+			self.pushStage(BindingStage.Task, slot, bytes);
 		}
 	}
 
@@ -215,13 +332,36 @@ class GPUDrawCheck {
 		self.settled = false;
 	}
 
+	void bindBindlessTable(i32 slot, Handle<GPUBindlessTable> id, u32 stages) {
+		if (!self.table.features.bindlessResources) {
+			throw InvalidArgumentError("this device has no bindless descriptor tables");
+		}
+		self.requireSlot(slot);
+		self.table.bindlessTableFacts(id, "the bindless table", slot);
+		GPUBufferSeen seen = GPUBufferSeen();
+		seen.bindless = id;
+		if (hasFirstStage(stages)) {
+			self.buffers[stagePlace(BindingStage.First, slot)] = seen;
+		}
+		if (hasPixelStage(stages)) {
+			self.buffers[stagePlace(BindingStage.Pixel, slot)] = seen;
+		}
+		if (hasTaskStage(stages)) {
+			self.buffers[stagePlace(BindingStage.Task, slot)] = seen;
+		}
+		self.newBuffers |= u64(1) << u64(slot);
+		self.settled = false;
+	}
+
 	void bindBuffer(i32 slot, Handle<GPUBuffer> id, i64 offset, u32 stages) {
 		self.requireSlot(slot);
 		bool first = hasFirstStage(stages);
 		bool pixel = hasPixelStage(stages);
+		bool task = hasTaskStage(stages);
 		i64 firstAt = stagePlace(BindingStage.First, slot);
 		i64 pixelAt = stagePlace(BindingStage.Pixel, slot);
-		if (id.isNone || (first && self.buffers[firstAt].id != id) || (pixel && self.buffers[pixelAt].id != id)) {
+		i64 taskAt = stagePlace(BindingStage.Task, slot);
+		if (id.isNone || (first && self.buffers[firstAt].id != id) || (pixel && self.buffers[pixelAt].id != id) || (task && self.buffers[taskAt].id != id)) {
 			GPUBufferFacts facts = self.table.usedBuffer(id, "the bound buffer", BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE, "UNIFORM or BUFFER_USAGE_STORAGE");
 			GPUBufferSeen seen = GPUBufferSeen();
 			seen.id = id;
@@ -233,9 +373,12 @@ class GPUDrawCheck {
 			if (pixel) {
 				self.buffers[pixelAt] = seen;
 			}
+			if (task) {
+				self.buffers[taskAt] = seen;
+			}
 			self.newBuffers |= u64(1) << u64(slot);
 		}
-		i64 length = self.buffers[first ? firstAt : pixelAt].byteLength;
+		i64 length = self.buffers[first ? firstAt : (pixel ? pixelAt : taskAt)].byteLength;
 		if (offset >= length) {
 			throw IndexError(offset, length);
 		}
@@ -245,17 +388,22 @@ class GPUDrawCheck {
 		if (pixel) {
 			self.buffers[pixelAt].offset = offset;
 		}
+		if (task) {
+			self.buffers[taskAt].offset = offset;
+		}
 		self.movedBuffers |= u64(1) << u64(slot);
 		self.settled = false;
 	}
 
 	void bindTexture(i32 slot, Handle<GPUTexture> id, u32 stages) {
-		self.requireSlot(slot);
+		self.requireTextureSlot(slot);
 		bool first = hasFirstStage(stages);
 		bool pixel = hasPixelStage(stages);
+		bool task = hasTaskStage(stages);
 		i64 firstAt = stagePlace(BindingStage.First, slot);
 		i64 pixelAt = stagePlace(BindingStage.Pixel, slot);
-		if (!id.isNone && (!first || self.textures[firstAt] == id) && (!pixel || self.textures[pixelAt] == id)) {
+		i64 taskAt = stagePlace(BindingStage.Task, slot);
+		if (!id.isNone && (!first || self.textures[firstAt] == id) && (!pixel || self.textures[pixelAt] == id) && (!task || self.textures[taskAt] == id)) {
 			return;
 		}
 		i64 place = id.slot;
@@ -273,6 +421,9 @@ class GPUDrawCheck {
 		if (pixel) {
 			self.textures[pixelAt] = id;
 		}
+		if (task) {
+			self.textures[taskAt] = id;
+		}
 		self.newTextures |= u64(1) << u64(slot);
 		self.settled = false;
 	}
@@ -281,9 +432,11 @@ class GPUDrawCheck {
 		self.requireSlot(slot);
 		bool first = hasFirstStage(stages);
 		bool pixel = hasPixelStage(stages);
+		bool task = hasTaskStage(stages);
 		i64 firstAt = stagePlace(BindingStage.First, slot);
 		i64 pixelAt = stagePlace(BindingStage.Pixel, slot);
-		if (!id.isNone && (!first || self.samplers[firstAt] == id) && (!pixel || self.samplers[pixelAt] == id)) {
+		i64 taskAt = stagePlace(BindingStage.Task, slot);
+		if (!id.isNone && (!first || self.samplers[firstAt] == id) && (!pixel || self.samplers[pixelAt] == id) && (!task || self.samplers[taskAt] == id)) {
 			return;
 		}
 		if (self.table.samplerIds.slotOf(id) < 0) {
@@ -294,6 +447,9 @@ class GPUDrawCheck {
 		}
 		if (pixel) {
 			self.samplers[pixelAt] = id;
+		}
+		if (task) {
+			self.samplers[taskAt] = id;
 		}
 		self.newSamplers |= u64(1) << u64(slot);
 		self.settled = false;
@@ -317,11 +473,13 @@ class GPUDrawCheck {
 		bool samples = false;
 		for (i64 i = 0; i < count; i += 1) {
 			GPUBindingNeed need = needs[i];
-			if (i64(need.slot) >= self.slots) {
-				throw StateError(f"the shader names slot {need.slot}, and this device has {self.slots}");
+			SlotKind kind = slotKindOf(need.kind);
+			i64 maxForKind = kind == SlotKind.Texture ? self.textureSlots : self.slots;
+			if (i64(need.slot) >= maxForKind) {
+				throw StateError(f"the shader names slot {need.slot}, and this device has {maxForKind}");
 			}
 			u64 bit = u64(1) << u64(need.slot);
-			switch (slotKindOf(need.kind)) {
+			switch (kind) {
 				case SlotKind.Buffer:
 					if ((buffers & bit) != 0) {
 						self.checkBuffer(need, (self.newBuffers & bit) == 0);
@@ -409,6 +567,9 @@ class GPUDrawCheck {
 	/// Checks the buffer in the slot of `need`. If it has only `moved`, the pass knows its use already.
 	private void checkBuffer(GPUBindingNeed need, bool moved) {
 		GPUBufferSeen seen = self.buffers[stagePlace(need.stage, need.slot)];
+		if (!seen.bindless.isNone) {
+			return;
+		}
 		bool isPushed = seen.pushed >= 0;
 		if (seen.id.isNone && !isPushed) {
 			throw StateError(f"the shader's buffer {need.slot} isn't bound");
@@ -461,7 +622,7 @@ class GPUDrawCheck {
 		if (self.texturesSeen[id.slot].fits == purpose) {
 			return;
 		}
-		u32 usage = (need.kind == ShaderBindingKind.StorageTexture ? 0 : TEXTURE_USAGE_SAMPLED) | (need.kind == ShaderBindingKind.SampledTexture ? 0 : TEXTURE_USAGE_STORAGE);
+		u32 usage = (need.kind == ShaderBindingKind.StorageTexture ? 0 : TEXTURE_USAGE_SAMPLED) | (need.kind == ShaderBindingKind.SampledTexture ? 0 : (TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_STORAGE_ATOMIC));
 		GPUTextureFacts facts = self.table.usedTexture(id, SHADER_TEXTURE, usage, need.slot);
 		ShaderTextureShape? shape = need.texture;
 		if (shape != null) {
@@ -602,7 +763,7 @@ void requireShape(GPUTextureFacts facts, ShaderTextureShape shape, i32 slot) {
 
 /// Where the list of a check has what is bound to `slot` of a stage.
 @inline @realtime @noThrow i64 stagePlace(BindingStage stage, i32 slot) {
-	return (i64(stage) * MOST_SLOTS + i64(slot)) & (STAGE_SLOTS - 1);
+	return i64(stage) * MOST_SLOTS + i64(slot);
 }
 
 @inline u32 stageUse(BindingStage stage) {

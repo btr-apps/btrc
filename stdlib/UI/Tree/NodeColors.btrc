@@ -4,11 +4,30 @@ import Library.Core.Collections.Handle;
 import Library.Image.Color;
 import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
 import Library.UI.MaterialCatalog;
 import Library.UI.Services.Links;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
 import Library.UI.View.View;
+
+/// Whether `handle` is a quiet/borderless button (toolbar button or icon-only button without an explicit background) rather than a solid accent button.
+bool isQuietButton(ViewTree tree, Handle<View> handle) {
+	if (tree.kindOf(handle) != ControlKind.Button || tree.isChecked(handle)) {
+		return false;
+	}
+	if (tree.iconOf(handle) != IconKind.None && tree.titleOf(handle).isEmpty && tree.textOf(handle).isEmpty) {
+		return true;
+	}
+	Handle<View> cur = tree.parentOf(handle);
+	while (!cur.isNone && tree.isValid(cur)) {
+		if (tree.kindOf(cur) == ControlKind.Toolbar) {
+			return true;
+		}
+		cur = tree.parentOf(cur);
+	}
+	return false;
+}
 
 /// The colour that `handle` itself paints behind its content, or `null` when what is behind it shows through.
 Color? paintedBackground(ViewTree tree, IUIBackend system, ThemeMode theme, Handle<View> handle) {
@@ -21,6 +40,12 @@ Color? paintedBackground(ViewTree tree, IUIBackend system, ThemeMode theme, Hand
 	if (kind == ControlKind.Window) {
 		return system.colorOf(Ink.Canvas);
 	} else if (kind == ControlKind.Button && addressOf(tree, handle).isEmpty) {
+		if (isQuietButton(tree, handle)) {
+			return null;
+		}
+		if (system.backendKind == UIBackendKind.AppKit && !tree.isChecked(handle)) {
+			return system.colorOf(Ink.Elevated);
+		}
 		return system.colorOf(Ink.Accent);
 	} else if (material != MaterialKind.None && controlIsContainer(kind)) {
 		return materialTint(theme, material);
@@ -44,6 +69,7 @@ Color backgroundBehind(ViewTree tree, IUIBackend system, ThemeMode theme, Handle
 }
 
 Color foregroundShown(ViewTree tree, IUIBackend system, Handle<View> handle) {
-	Ink usual = tree.kindOf(handle) != ControlKind.Button ? Ink.TextPrimary : addressOf(tree, handle).isEmpty ? Ink.AccentForeground : Ink.Accent;
+	bool isNativeNeutralButton = tree.kindOf(handle) == ControlKind.Button && addressOf(tree, handle).isEmpty && system.backendKind == UIBackendKind.AppKit && tree.backgroundOf(handle) == null && !tree.isChecked(handle);
+	Ink usual = tree.kindOf(handle) != ControlKind.Button ? Ink.TextPrimary : addressOf(tree, handle).isEmpty ? (isQuietButton(tree, handle) || isNativeNeutralButton ? Ink.TextPrimary : Ink.AccentForeground) : Ink.Accent;
 	return tree.foregroundOf(handle) || system.colorOf(usual);
 }

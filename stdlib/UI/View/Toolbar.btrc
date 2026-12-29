@@ -91,6 +91,8 @@ class ToolbarOverflow {
 	const State<bool> hasOverflow;
 	const string customId;
 	Vector<f64> naturalWidths = [];
+	Vector<bool> overflowHidden = [];
+	Vector<bool> keepScratch = [];
 	f64 lastWidth = -1.0;
 
 	ToolbarOverflow(Vector<View> items, View overflowButton, State<Vector<Command>> overflowCommands, State<bool> hasOverflow, string customId) {
@@ -101,6 +103,8 @@ class ToolbarOverflow {
 		self.customId = customId;
 		for (i64 i = 0; i < items.length; i += 1) {
 			self.naturalWidths.push(0.0);
+			self.overflowHidden.push(false);
+			self.keepScratch.push(true);
 		}
 	}
 
@@ -138,48 +142,43 @@ class ToolbarOverflow {
 		f64 gap = barSlot >= 0 ? host.tree.storage.gaps[barSlot] : 0.0;
 		f64 padSides = barSlot >= 0 ? host.tree.storage.padL[barSlot] + host.tree.storage.padR[barSlot] : 0.0;
 		f64 innerWidth = Math.max(0.0, availableWidth - padSides);
-		Vector<bool> keep = Vector<bool>(self.items.length);
 		f64 used = 0.0;
 		i64 shownCount = 0;
 		for (i64 i = 0; i < self.items.length; i += 1) {
 			View item = self.items[i];
 			bool customHidden = custom != null && custom.isHidden(item.tag);
-			keep.push(!customHidden);
-			if (!customHidden && !item.isToolbarSpace && self.naturalWidths[i] > 0.0) {
+			bool appHidden = host.tree.isValid(item.handle) && !host.tree.isVisible(item.handle) && !self.overflowHidden[i];
+			bool want = !customHidden && !appHidden;
+			self.keepScratch[i] = want;
+			if (want && !item.isToolbarSpace && self.naturalWidths[i] > 0.0) {
 				used += self.naturalWidths[i] + (shownCount > 0 ? gap : 0.0);
 				shownCount += 1;
 			}
 		}
 		bool needsOverflow = used > innerWidth + 0.5;
-		Vector<Command> hiddenCommands = [];
 		i64 overflowed = 0;
 		if (needsOverflow) {
 			f64 limit = Math.max(0.0, innerWidth - OVERFLOW_BUTTON_WIDTH - gap);
 			f64 cur = used;
 			// Hide non-spacer items from last to first until the remaining items plus overflow button fit.
 			for (i64 i = self.items.length - 1; i >= 0 && cur > limit + 0.5; i -= 1) {
-				if (!keep[i] || self.items[i].isToolbarSpace || self.naturalWidths[i] <= 0.0) {
+				if (!self.keepScratch[i] || self.items[i].isToolbarSpace || self.naturalWidths[i] <= 0.0) {
 					continue;
 				}
-				keep[i] = false;
+				self.keepScratch[i] = false;
 				overflowed += 1;
 				shownCount -= 1;
 				cur -= self.naturalWidths[i] + (shownCount > 0 ? gap : 0.0);
 			}
 		}
-		// Also hide trailing spacers when overflowing so the overflow menu stays cleanly at the end.
-		for (i64 i = 0; i < self.items.length; i += 1) {
-			if (!keep[i]) {
-				for cmd in self.items[i].toolbarCommands {
-					hiddenCommands.push(cmd);
-				}
-			}
-		}
 		bool changed = false;
 		for (i64 i = 0; i < self.items.length; i += 1) {
 			Handle<View> h = self.items[i].handle;
-			if (host.tree.isValid(h) && host.tree.isVisible(h) != keep[i]) {
-				host.tree.setVisible(h, keep[i]);
+			bool customHidden = custom != null && custom.isHidden(self.items[i].tag);
+			bool nowHiddenByOverflow = !self.keepScratch[i] && !customHidden && (self.overflowHidden[i] || (host.tree.isValid(h) && host.tree.isVisible(h)));
+			if (host.tree.isValid(h) && (nowHiddenByOverflow != self.overflowHidden[i] || (customHidden && host.tree.isVisible(h)))) {
+				host.tree.setVisible(h, self.keepScratch[i]);
+				self.overflowHidden[i] = nowHiddenByOverflow;
 				changed = true;
 			}
 		}
@@ -188,7 +187,15 @@ class ToolbarOverflow {
 			self.hasOverflow.value = showOverflow;
 			changed = true;
 		}
-		if (self.overflowCommands.peek().length != hiddenCommands.length || changed) {
+		if (changed) {
+			Vector<Command> hiddenCommands = [];
+			for (i64 i = 0; i < self.items.length; i += 1) {
+				if (!self.keepScratch[i]) {
+					for cmd in self.items[i].toolbarCommands {
+						hiddenCommands.push(cmd);
+					}
+				}
+			}
 			self.overflowCommands.value = hiddenCommands;
 		}
 		self.lastWidth = availableWidth;
@@ -200,7 +207,7 @@ class ToolbarOverflow {
 View buildToolbar(Vector<View> tools, string customId = "") {
 	State<Vector<Command>> overflowCommands = State<Vector<Command>>([]);
 	State<bool> hasOverflow = State(false);
-	View overflowButton = UI.menuButton("", () => overflowCommands.value, icon = IconKind.ChevronRight).id("toolbar.overflow").visible(hasOverflow.value);
+	View overflowButton = UI.menuButton("", () => overflowCommands.value, icon = IconKind.ChevronRight).describe("More tools").id("toolbar.overflow").visible(hasOverflow.value);
 	Vector<View> children = [];
 	for tool in tools {
 		children.push(tool);
@@ -215,12 +222,16 @@ View buildToolbar(Vector<View> tools, string customId = "") {
 		leaveRoom(live, node, null);
 		live.bind(node, (bound) => {
 			Handle<View> root = bound.root;
-			if (bound.backend.backendKind == UIBackendKind.AppKit && !root.isNone && bound.tree.isValid(root)) {
+			if (bound.isApple && bound.backend.backendKind == UIBackendKind.AppKit && !root.isNone && bound.tree.isValid(root)) {
 				i64 rootSlot = bound.tree.requireSlot(root);
 				bool isUnified = (bound.tree.storage.flags[rootSlot] & NODE_FLAG_TITLE_BAR) == 2 * NODE_FLAG_SMALL_TITLE;
 				if (isUnified) {
 					Insets room = bound.look.view.toolbarInsets;
-					bound.tree.setPadding(node, Math.max(room.left, MACOS_TRAFFIC_LIGHT_LEAD), room.top, room.right, room.bottom);
+					// Keep macOS traffic-light clearance locked to the physical left edge even in RTL.
+					i64 barSlot = bound.tree.requireSlot(node);
+					bound.tree.storage.flags[barSlot] = bound.tree.storage.flags[barSlot] | NODE_FLAG_PHYSICAL_PAD;
+					bound.tree.setPadding(node, Math.max(room.left, MACOS_TRAFFIC_LIGHT_LEAD), Math.max(room.top, 10.0), room.right, Math.max(room.bottom, 10.0));
+					bound.tree.setPadding(root, bound.safeArea.left, 0.0, bound.safeArea.right, bound.safeArea.bottom);
 				}
 			}
 		});

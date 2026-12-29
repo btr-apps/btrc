@@ -8,6 +8,7 @@ import Library.GPU.Format;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.FrameClock;
+import Library.GPU.Queries;
 import Library.GPU.RawWebGPU;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.Settings;
@@ -15,6 +16,19 @@ import Library.GPU.WebGPUFormats;
 import Library.GPU.WebGPUShaders;
 
 const i64 WEBGPU_PUSH_ALIGN = 256;
+
+/// Native WebGPU query set for hardware timestamp queries.
+class WebGPUQueryPoolData {
+	const WGPUQuerySet raw;
+	const QueryKind kind;
+	const i32 count;
+
+	WebGPUQueryPoolData(WGPUQuerySet raw, QueryKind kind, i32 count) {
+		self.raw = raw;
+		self.kind = kind;
+		self.count = count;
+	}
+}
 
 /// Native WebGPU buffer and size bookkeeping.
 class WebGPUBufferData {

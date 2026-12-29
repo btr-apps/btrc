@@ -3,17 +3,21 @@
 
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.GPU.BindingSets;
+import Library.GPU.Bindless;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Format;
 import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
 import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanExtras;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanMemory;
 import Library.GPU.VulkanSets;
@@ -77,10 +81,22 @@ class VkBufferEntry {
 		self.reached().writeBytesAt(self.place.offset + at, src);
 	}
 
+	/// Copies `byteLength` bytes from `src[srcOffset..]` into the buffer at `dstOffset`.
+	void writeRange(i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		requireByteRange(dstOffset, byteLength, self.alignedByteLength);
+		self.reached().writeBytesRangeAt(self.place.offset + dstOffset, src, srcOffset, byteLength);
+	}
+
 	/// Fills `dst` with the bytes from `at` on.
 	void read(i64 at, MemoryRange<u8> dst) {
 		requireByteRange(at, dst.length, self.alignedByteLength);
 		self.reached().copyBytesRangeAt(self.place.offset + at, dst, 0, dst.length);
+	}
+
+	/// Copies `byteLength` bytes from the buffer at `srcOffset` into `dst[dstOffset..]`.
+	void readRange(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
+		requireByteRange(srcOffset, byteLength, self.alignedByteLength);
+		self.reached().copyBytesRangeAt(self.place.offset + srcOffset, dst, dstOffset, byteLength);
 	}
 
 	/// Notes a write from `start` to `end` in front of the submission `serial`, and returns whether it needs a barrier:
@@ -282,6 +298,7 @@ GPUFormatSupport vkFormatSupport(VkOpenDevice gpu, GPUFormat format) {
 	usages |= (features & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != 0 ? TEXTURE_USAGE_COPY_DST : 0;
 	usages |= (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0 ? TEXTURE_USAGE_SAMPLED : 0;
 	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0 ? TEXTURE_USAGE_STORAGE : 0;
+	usages |= (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT) != 0 ? TEXTURE_USAGE_STORAGE_ATOMIC : 0;
 	u32 samples = 0;
 	if ((features & (deep ? VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) != 0) {
 		usages |= TEXTURE_USAGE_RENDER_TARGET;
@@ -444,6 +461,9 @@ class VkObjects {
 	const HandleMap<GPUSampler, VkSampler> samplers;
 	const HandleMap<GPURenderPipeline, VkRenderPipelineEntry> renderPipelines;
 	const HandleMap<GPUComputePipeline, VkComputePipelineEntry> computePipelines;
+	const HandleMap<GPUQueryPool, VkUserQueryPool> queryPools;
+	const HandleMap<GPUTimelineSemaphore, VkTimelineSemaphoreEntry> semaphores;
+	const HandleMap<GPUBindlessTable, VkBindlessTableEntry> bindlessTables;
 	// The swapchain that a texture belongs to, if it's one's.
 	const HandleMap<GPUTexture, VulkanSwapchainState> swapchains;
 	bool closed = false;
@@ -454,6 +474,9 @@ class VkObjects {
 		self.samplers = HandleMap<GPUSampler, VkSampler>();
 		self.renderPipelines = HandleMap<GPURenderPipeline, VkRenderPipelineEntry>();
 		self.computePipelines = HandleMap<GPUComputePipeline, VkComputePipelineEntry>();
+		self.queryPools = HandleMap<GPUQueryPool, VkUserQueryPool>();
+		self.semaphores = HandleMap<GPUTimelineSemaphore, VkTimelineSemaphoreEntry>();
+		self.bindlessTables = HandleMap<GPUBindlessTable, VkBindlessTableEntry>();
 		self.swapchains = HandleMap<GPUTexture, VulkanSwapchainState>();
 	}
 
@@ -473,9 +496,42 @@ class VkObjects {
 		return entry;
 	}
 
+	VkUserQueryPool queryPool(Handle<GPUQueryPool> id) {
+		VkUserQueryPool? entry = self.queryPools[id];
+		if (entry == null) {
+			throw StateError("the query pool is closed");
+		}
+		return entry;
+	}
+
+	VkTimelineSemaphoreEntry semaphore(Handle<GPUTimelineSemaphore> id) {
+		VkTimelineSemaphoreEntry? entry = self.semaphores[id];
+		if (entry == null) {
+			throw StateError("the timeline semaphore is closed");
+		}
+		return entry;
+	}
+
+	VkBindlessTableEntry bindlessTable(Handle<GPUBindlessTable> id) {
+		VkBindlessTableEntry? entry = self.bindlessTables[id];
+		if (entry == null) {
+			throw StateError("the bindless table is closed");
+		}
+		return entry;
+	}
+
 	/// Destroys everything. The device must be idle.
 	void destroyAll(VkMemory memory) {
 		VkDevice dev = memory.device;
+		for q in self.queryPools.slots {
+			q?.destroy(dev);
+		}
+		for s in self.semaphores.slots {
+			s?.destroy(dev);
+		}
+		for b in self.bindlessTables.slots {
+			b?.destroy(dev);
+		}
 		for p in self.renderPipelines.slots {
 			if (p != null) {
 				vkDestroyPipeline(dev, p.pipeline);
@@ -501,6 +557,9 @@ class VkObjects {
 				VkRetired.ofBuffer(0, b).destroy(memory);
 			}
 		}
+		self.queryPools.clear();
+		self.semaphores.clear();
+		self.bindlessTables.clear();
 		self.renderPipelines.clear();
 		self.computePipelines.clear();
 		self.samplers.clear();

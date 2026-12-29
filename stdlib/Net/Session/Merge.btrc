@@ -1,0 +1,576 @@
+//! Merge: replicated state primitives (`NetLww<T>`, `NetLease`, `NetOrdered<T>`, `NetText`, and `NetPredicted<TState, TInput>`).
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Text.UTF8;
+import Library.Net.Session.Clock;
+
+const u8 TEXT_OP_INSERT = 1;
+const u8 TEXT_OP_DELETE = 2;
+
+/// Last-writer-wins replicated scalar ordered by `HlcTimestamp`, with ephemeral unlogged local preview.
+public class NetLww<T> {
+	private T committed;
+	private HlcTimestamp timestamp;
+	private bool previewActive = false;
+	private T? previewed = null;
+
+	/// Initializes a `NetLww<T>` with `initial` value and optional initial `timestamp`.
+	public NetLww(T initial, HlcTimestamp? timestamp = null) {
+		self.committed = initial;
+		self.timestamp = timestamp || HlcTimestamp.zero();
+	}
+
+	/// Whether an ephemeral preview value is currently displayed instead of the committed value.
+	@inline @realtime public bool isPreviewing { get => self.previewActive; }
+
+	/// The last committed value accepted by `commit` (or the initial value).
+	public T committedValue { get => self.committed; }
+
+	/// The `HlcTimestamp` of `committedValue`.
+	public HlcTimestamp committedTimestamp { get => self.timestamp; }
+
+	/// The currently displayed value: the ephemeral preview while previewing, otherwise `committedValue`.
+	public T displayValue {
+		get {
+			T? p = self.previewed;
+			if (self.previewActive && p != null) {
+				return p;
+			}
+			return self.committed;
+		}
+	}
+
+	/// Sets an ephemeral preview value without mutating `committedValue`, `committedTimestamp`, or undo history.
+	public void preview(T value) {
+		self.previewed = value;
+		self.previewActive = true;
+	}
+
+	/// Discards any active ephemeral preview so `displayValue` reverts to `committedValue`.
+	public void clearPreview() {
+		self.previewed = null;
+		self.previewActive = false;
+	}
+
+	/// Applies `value` at `ts` if `ts` strictly follows `committedTimestamp` in total HLC order, clearing any active preview.
+	/// Returns `true` when `value` won and updated committed state, or `false` when stale.
+	public bool commit(T value, HlcTimestamp ts) {
+		if (!ts.isAfter(self.timestamp)) {
+			return false;
+		}
+		self.committed = value;
+		self.timestamp = ts;
+		self.clearPreview();
+		return true;
+	}
+}
+
+/// TTL-guarded single-writer exclusive lease (for example DAW track recording arming or lockable handles).
+public class NetLease {
+	private string? holderId = null;
+	private i64 expiryMs = 0;
+
+	/// Creates an unheld lease.
+	public NetLease() {}
+
+	/// Last recorded holder identifier, or `null` if released (use `activeHolder(nowMs)` to account for TTL expiration).
+	public string? holder { get => self.holderId; }
+
+	/// Expiration timestamp in milliseconds.
+	@inline @realtime public i64 expiresAtMs { get => self.expiryMs; }
+
+	/// Returns the active holder at `nowMs`, or `null` if unheld or expired.
+	public string? activeHolder(i64 nowMs) {
+		string? h = self.holderId;
+		if (h != null && nowMs < self.expiryMs) {
+			return h;
+		}
+		return null;
+	}
+
+	/// Acquires or re-acquires the lease for `actorId` for `ttlMs` milliseconds when free, expired, or already held by `actorId`.
+	public bool acquire(string actorId, i64 nowMs, i64 ttlMs) {
+		if (actorId.isEmpty || ttlMs <= 0) {
+			throw InvalidArgumentError("NetLease.acquire requires non-empty actorId and positive ttlMs");
+		}
+		string? current = self.activeHolder(nowMs);
+		if (current != null && current != actorId) {
+			return false;
+		}
+		self.holderId = actorId;
+		self.expiryMs = nowMs + ttlMs;
+		return true;
+	}
+
+	/// Extends an active lease currently held by `actorId` to `nowMs + ttlMs`.
+	public bool renew(string actorId, i64 nowMs, i64 ttlMs) {
+		if (ttlMs <= 0) {
+			throw InvalidArgumentError("NetLease.renew requires positive ttlMs");
+		}
+		string? current = self.activeHolder(nowMs);
+		if (current == null || current != actorId) {
+			return false;
+		}
+		self.expiryMs = nowMs + ttlMs;
+		return true;
+	}
+
+	/// Releases the lease if held by `actorId`, returning `true` when released.
+	public bool release(string actorId) {
+		if (self.holderId != actorId) {
+			return false;
+		}
+		self.holderId = null;
+		self.expiryMs = 0;
+		return true;
+	}
+}
+
+/// Discriminant of an `OrderedOp<T>`.
+public enum OrderedOpKind : u8 {
+	/// Inserts `value` identified by `id` immediately after `afterId` (or at the head when `afterId == null`).
+	Insert = 0,
+	/// Tombstones the item identified by `id`.
+	Delete = 1,
+}
+
+/// Replicated operation for `NetOrdered<T>`.
+public struct OrderedOp<T> {
+	/// Operation kind (`Insert` or `Delete`).
+	public const OrderedOpKind kind;
+	/// Unique item `HlcTimestamp` (new element ID for `Insert`, target element ID for `Delete`).
+	public const HlcTimestamp id;
+	/// Predecessor anchor ID for `Insert`, or `null` for head insertion or `Delete`.
+	public const HlcTimestamp? afterId;
+	/// Inserted element value for `Insert`, or `null` for `Delete`.
+	public const T? value;
+
+	/// Creates an `Insert` operation.
+	public static OrderedOp<T> insert(HlcTimestamp id, HlcTimestamp? afterId, T value) {
+		return OrderedOp<T>(OrderedOpKind.Insert, id, afterId, value);
+	}
+
+	/// Creates a `Delete` operation targeting `targetId`.
+	public static OrderedOp<T> remove(HlcTimestamp targetId) {
+		return OrderedOp<T>(OrderedOpKind.Delete, targetId, null, null);
+	}
+}
+
+struct OrderedNode<T> {
+	HlcTimestamp id;
+	T value;
+	bool deleted;
+
+	OrderedNode(HlcTimestamp id, T value, bool deleted) {
+		self.id = id;
+		self.value = value;
+		self.deleted = deleted;
+	}
+}
+
+/// Replicated Growable Array (RGA) sequence CRDT with unique `HlcTimestamp` item IDs and tombstones.
+///
+/// Converges deterministically under arbitrary permutation, out-of-order parent delivery, pre-insert deletes, and duplicates.
+public class NetOrdered<T> {
+	private Vector<OrderedNode<T>> nodes = [];
+	private Set<HlcTimestamp> seenIds = Set<HlcTimestamp>();
+	private Set<HlcTimestamp> pendingDeletes = Set<HlcTimestamp>();
+	private Vector<OrderedOp<T>> pendingInserts = [];
+
+	/// Creates an empty RGA sequence.
+	public NetOrdered() {}
+
+	/// Number of visible (non-tombstoned) items currently in the sequence.
+	public i64 length {
+		get {
+			i64 count = 0;
+			for node in self.nodes {
+				if (!node.deleted) {
+					count += 1;
+				}
+			}
+			return count;
+		}
+	}
+
+	private i64 indexOfId(HlcTimestamp id) {
+		for (i64 i = 0; i < self.nodes.length; i += 1) {
+			if (self.nodes[i].id == id) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Returns the `HlcTimestamp` of the visible item at `visibleIndex` (`0..length-1`), or throws `IndexError`.
+	public HlcTimestamp idAt(i64 visibleIndex) {
+		if (visibleIndex < 0) {
+			throw IndexError(visibleIndex, self.length);
+		}
+		i64 seen = 0;
+		for node in self.nodes {
+			if (!node.deleted) {
+				if (seen == visibleIndex) {
+					return node.id;
+				}
+				seen += 1;
+			}
+		}
+		throw IndexError(visibleIndex, seen);
+	}
+
+	/// Inserts `value` after `afterId` (or at the start when `afterId == null`), ticking `clock`, applying locally, and returning the op.
+	public OrderedOp<T> insertAfter(HlcTimestamp? afterId, T value, HybridLogicalClock clock, i64 nowMs = 0) {
+		HlcTimestamp id = clock.tick(nowMs);
+		OrderedOp<T> op = OrderedOp.insert<T>(id, afterId, value);
+		self.apply(op);
+		return op;
+	}
+
+	/// Inserts `value` at visible position `visibleIndex` (`0..length`), returning the generated `OrderedOp<T>`.
+	public OrderedOp<T> insertAt(i64 visibleIndex, T value, HybridLogicalClock clock, i64 nowMs = 0) {
+		i64 visLen = self.length;
+		if (visibleIndex < 0 || visibleIndex > visLen) {
+			throw IndexError(visibleIndex, visLen);
+		}
+		HlcTimestamp? afterId = visibleIndex == 0 ? null : self.idAt(visibleIndex - 1);
+		return self.insertAfter(afterId, value, clock, nowMs);
+	}
+
+	/// Marks `id` as deleted locally and returns the delete `OrderedOp<T>` to broadcast.
+	public OrderedOp<T> delete(HlcTimestamp id) {
+		OrderedOp<T> op = OrderedOp.remove<T>(id);
+		self.apply(op);
+		return op;
+	}
+
+	/// Marks the visible element at `visibleIndex` as deleted and returns the `OrderedOp.Delete`.
+	public OrderedOp<T> deleteAt(i64 visibleIndex) {
+		return self.delete(self.idAt(visibleIndex));
+	}
+
+	private bool tryIntegrateInsert(HlcTimestamp id, HlcTimestamp? afterId, T value) {
+		if (self.seenIds.has(id)) {
+			return true;
+		}
+		i64 startPos = 0;
+		if (afterId != null) {
+			i64 parentIdx = self.indexOfId(afterId);
+			if (parentIdx < 0) {
+				return false;
+			}
+			startPos = parentIdx + 1;
+		}
+		i64 pos = startPos;
+		while (pos < self.nodes.length && self.nodes[pos].id.isAfter(id)) {
+			pos += 1;
+		}
+		bool alreadyDeleted = self.pendingDeletes.remove(id);
+		self.nodes.insert(pos, OrderedNode<T>(id, value, alreadyDeleted));
+		self.seenIds.add(id);
+		return true;
+	}
+
+	private void drainPendingInserts() {
+		bool progressed = true;
+		while (progressed && !self.pendingInserts.isEmpty) {
+			progressed = false;
+			Vector<OrderedOp<T>> stillPending = [];
+			for pending in self.pendingInserts {
+				T? val = pending.value;
+				if (pending.kind == OrderedOpKind.Insert && val != null) {
+					if (self.tryIntegrateInsert(pending.id, pending.afterId, val)) {
+						progressed = true;
+					} else {
+						stillPending.push(pending);
+					}
+				}
+			}
+			self.pendingInserts = stillPending;
+		}
+	}
+
+	/// Applies a local or remote `OrderedOp<T>` idempotently regardless of arrival order.
+	public void apply(OrderedOp<T> op) {
+		if (op.kind == OrderedOpKind.Insert) {
+			T? val = op.value;
+			if (val == null || self.seenIds.has(op.id)) {
+				return;
+			}
+			if (self.tryIntegrateInsert(op.id, op.afterId, val)) {
+				self.drainPendingInserts();
+			} else {
+				self.pendingInserts.push(op);
+			}
+			return;
+		}
+		i64 idx = self.indexOfId(op.id);
+		if (idx >= 0) {
+			OrderedNode<T> node = self.nodes[idx];
+			self.nodes[idx] = OrderedNode<T>(node.id, node.value, true);
+		} else {
+			self.pendingDeletes.add(op.id);
+		}
+	}
+
+	/// Returns all visible (non-deleted) items in linearized RGA order.
+	public Vector<T> items() {
+		Vector<T> out = [];
+		for node in self.nodes {
+			if (!node.deleted) {
+				out.push(node.value);
+			}
+		}
+		return out;
+	}
+
+	/// Returns the `HlcTimestamp` IDs of all visible items in linearized RGA order.
+	public Vector<HlcTimestamp> ids() {
+		Vector<HlcTimestamp> out = [];
+		for node in self.nodes {
+			if (!node.deleted) {
+				out.push(node.id);
+			}
+		}
+		return out;
+	}
+}
+
+/// Binary-serializable operation for `NetText`.
+public enum TextOp {
+	/// Inserts the Unicode code points of `text` as a contiguous causal chain starting at `firstId` after `afterId`.
+	Insert(HlcTimestamp firstId, HlcTimestamp? afterId, string text),
+	/// Deletes the exact character IDs in `targetIds`.
+	Delete(Vector<HlcTimestamp> targetIds),
+}
+
+/// Replicated RGA text CRDT supporting concurrent offline character edits, deterministic convergence, and binary op codecs.
+public class NetText {
+	private NetOrdered<i32> chars = NetOrdered<i32>();
+
+	/// Creates an empty replicated text document.
+	public NetText() {}
+
+	/// Number of visible Unicode code points in the document.
+	public i64 length { get => self.chars.length; }
+
+	/// Returns the current UTF-8 text of the document.
+	public string text() {
+		return UTF8.fromCodePoints(self.chars.items());
+	}
+
+	/// Inserts `content` after anchor `afterId` (or at the start when `null`), advancing `clock` and applying locally.
+	public TextOp insertAfterId(HlcTimestamp? afterId, string content, HybridLogicalClock clock, i64 nowMs = 0) {
+		Vector<i32> cps = UTF8.toCodePoints(content);
+		HlcTimestamp firstId = clock.tick(nowMs);
+		for (i64 i = 1; i < cps.length; i += 1) {
+			clock.tick(firstId.wallMs);
+		}
+		TextOp op = TextOp.Insert(firstId, afterId, content);
+		self.apply(op);
+		return op;
+	}
+
+	/// Inserts `content` at visible code-point index `index`, returning the generated `TextOp`.
+	public TextOp insertAt(i64 index, string content, HybridLogicalClock clock, i64 nowMs = 0) {
+		i64 visLen = self.chars.length;
+		if (index < 0 || index > visLen) {
+			throw IndexError(index, visLen);
+		}
+		HlcTimestamp? afterId = index == 0 ? null : self.chars.idAt(index - 1);
+		return self.insertAfterId(afterId, content, clock, nowMs);
+	}
+
+	/// Deletes `count` visible code points starting at `index`, returning the generated `TextOp`.
+	public TextOp deleteAt(i64 index, i64 count) {
+		i64 visLen = self.chars.length;
+		if (index < 0 || count < 0 || index + count > visLen) {
+			throw RangeError(index, count, visLen);
+		}
+		Vector<HlcTimestamp> targetIds = Vector<HlcTimestamp>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			targetIds.push(self.chars.idAt(index + i));
+		}
+		return self.deleteByIds(targetIds);
+	}
+
+	/// Deletes the exact character IDs in `targetIds` (ideal for per-actor collaborative undo without touching other actors' edits).
+	public TextOp deleteByIds(Vector<HlcTimestamp> targetIds) {
+		TextOp op = TextOp.Delete(targetIds.clone());
+		self.apply(op);
+		return op;
+	}
+
+	/// Applies a local or remote `TextOp` idempotently.
+	public void apply(TextOp op) {
+		switch (op) {
+			case TextOp.Insert(firstId, afterId, content):
+				Vector<i32> cps = UTF8.toCodePoints(content);
+				HlcTimestamp? prev = afterId;
+				for (i64 i = 0; i < cps.length; i += 1) {
+					HlcTimestamp charId = HlcTimestamp(firstId.wallMs, firstId.logical + i32(i), firstId.actorId);
+					self.chars.apply(OrderedOp.insert<i32>(charId, prev, cps[i]));
+					prev = charId;
+				}
+			case TextOp.Delete(targetIds):
+				for id in targetIds {
+					self.chars.apply(OrderedOp.remove<i32>(id));
+				}
+		}
+	}
+
+	/// Returns all character `HlcTimestamp` IDs created by `op` (empty for `TextOp.Delete`).
+	public static Vector<HlcTimestamp> insertedIds(TextOp op) {
+		Vector<HlcTimestamp> ids = [];
+		switch (op) {
+			case TextOp.Insert(firstId, _, content):
+				i64 count = UTF8.codePointCount(content);
+				for (i64 i = 0; i < count; i += 1) {
+					ids.push(HlcTimestamp(firstId.wallMs, firstId.logical + i32(i), firstId.actorId));
+				}
+			case TextOp.Delete(_):
+				break;
+		}
+		return ids;
+	}
+
+	/// Encodes `op` into `writer`.
+	public static void encodeOp(TextOp op, ByteWriter writer) {
+		switch (op) {
+			case TextOp.Insert(firstId, afterId, content):
+				writer.writeU8(TEXT_OP_INSERT);
+				firstId.encode(writer);
+				if (afterId != null) {
+					writer.writeU8(1);
+					afterId.encode(writer);
+				} else {
+					writer.writeU8(0);
+				}
+				writer.writeU32BE(u32(content.length));
+				writer.writeString(content);
+			case TextOp.Delete(targetIds):
+				writer.writeU8(TEXT_OP_DELETE);
+				writer.writeU32BE(u32(targetIds.length));
+				for id in targetIds {
+					id.encode(writer);
+				}
+		}
+	}
+
+	/// Encodes `op` to a standalone byte buffer.
+	public static MemoryRange<u8> encodeOpBytes(TextOp op) {
+		ByteWriter writer = ByteWriter();
+		NetText.encodeOp(op, writer);
+		return writer.take();
+	}
+
+	/// Decodes a `TextOp` written by `encodeOp` from `reader`.
+	public static TextOp decodeOp(ByteReader reader) {
+		u8 tag = reader.readU8();
+		switch (tag) {
+			case TEXT_OP_INSERT:
+				HlcTimestamp firstId = HlcTimestamp.decode(reader);
+				u8 hasAfter = reader.readU8();
+				if (hasAfter > 1) {
+					throw FormatError("invalid TextOp afterId flag");
+				}
+				HlcTimestamp? afterId = hasAfter == 1 ? HlcTimestamp.decode(reader) : null;
+				i64 len = i64(reader.readU32BE());
+				string content = reader.readString(len);
+				return TextOp.Insert(firstId, afterId, content);
+			case TEXT_OP_DELETE:
+				i64 count = i64(reader.readU32BE());
+				if (count > reader.remaining / 16) {
+					throw FormatError("TextOp delete count exceeds remaining bytes");
+				}
+				Vector<HlcTimestamp> ids = Vector<HlcTimestamp>(count);
+				for (i64 i = 0; i < count; i += 1) {
+					ids.push(HlcTimestamp.decode(reader));
+				}
+				return TextOp.Delete(ids);
+			default:
+				throw FormatError(f"unknown TextOp tag {tag}");
+		}
+	}
+
+	/// Decodes a `TextOp` from `data`, rejecting trailing bytes.
+	public static TextOp decodeOpBytes(const MemoryRange<u8> data) {
+		ByteReader reader = ByteReader(data);
+		TextOp op = NetText.decodeOp(reader);
+		if (!reader.isEOF) {
+			throw FormatError("unexpected trailing bytes after TextOp");
+		}
+		return op;
+	}
+}
+
+struct PendingInput<TInput> {
+	u64 seq;
+	TInput input;
+
+	PendingInput(u64 seq, TInput input) {
+		self.seq = seq;
+		self.input = input;
+	}
+}
+
+/// Client-side prediction buffer with server-authoritative reconciliation and deterministic input replay.
+public class NetPredicted<TState, TInput> {
+	private TState predicted;
+	private TState authoritative;
+	private Vector<PendingInput<TInput>> unacked = [];
+
+	/// Sequence number last acknowledged by the authoritative server.
+	@realtime public u64 lastAckedSeq { get; private set; } = 0;
+
+	/// Number of times server reconciliation detected divergence and snapped + replayed local inputs.
+	@realtime public i64 reconciliationCount { get; private set; } = 0;
+
+	/// Creates a prediction buffer initialized to `initial`.
+	public NetPredicted(TState initial) {
+		self.predicted = initial;
+		self.authoritative = initial;
+	}
+
+	/// Current client-predicted state.
+	public TState currentState { get => self.predicted; }
+
+	/// Most recent server-authoritative snapshot.
+	public TState authoritativeState { get => self.authoritative; }
+
+	/// Number of unacknowledged local inputs waiting for server confirmation.
+	@inline @realtime public i64 pendingCount { get => self.unacked.length; }
+
+	/// Buffers `input` at `seq`, applies `predictFn` immediately for zero-latency local feedback, and returns the predicted state.
+	public TState pushInput(u64 seq, TInput input, Function<TState(TState, TInput)> predictFn) {
+		self.unacked.push(PendingInput<TInput>(seq, input));
+		self.predicted = predictFn(self.predicted, input);
+		return self.predicted;
+	}
+
+	/// Reconciles against an authoritative snapshot at `serverAckSeq`, dropping acknowledged inputs and replaying remaining ones.
+	/// Returns `true` if prediction diverged and a forced correction/replay occurred.
+	public bool reconcile(u64 serverAckSeq, TState authoritativeState, Function<bool(TState, TState)> matchesFn, Function<TState(TState, TInput)> predictFn) {
+		self.authoritative = authoritativeState;
+		if (serverAckSeq > self.lastAckedSeq) {
+			self.lastAckedSeq = serverAckSeq;
+		}
+		Vector<PendingInput<TInput>> remaining = [];
+		for entry in self.unacked {
+			if (entry.seq > self.lastAckedSeq) {
+				remaining.push(entry);
+			}
+		}
+		self.unacked = remaining;
+		TState replayed = authoritativeState;
+		for entry in self.unacked {
+			replayed = predictFn(replayed, entry.input);
+		}
+		bool corrected = !matchesFn(self.predicted, replayed);
+		self.predicted = replayed;
+		if (corrected) {
+			self.reconciliationCount += 1;
+		}
+		return corrected;
+	}
+}

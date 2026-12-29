@@ -5,17 +5,27 @@ import Library.Core.Collections.Handle;
 import Library.Core.GPU.GPUArguments;
 import Library.Testing.Test;
 
-public class Stored { public Stored() {} }
+public class Stored {
+	public Stored() {}
+}
 
 class Host {
 	string name;
 	Vector<i32> all = [];
-	Host(string name) { self.name = name; }
-	string shown() { return f"{self.name} {self.all.length}"; }
-	i32 count() { return i32(self.all.length); }
+	Host(string name) {
+		self.name = name;
+	}
+	string shown() {
+		return f"{self.name} {self.all.length}";
+	}
+	i32 count() {
+		return i32(self.all.length);
+	}
 }
 
-@gpu(compute) public void fill(ReadWriteBuffer<f32> output) { output[GPU.globalId().x] = twice(3.0); }
+@gpu(compute) public void fill(ReadWriteBuffer<f32> output) {
+	output[GPU.globalId().x] = twice(3.0);
+}
 
 @test void theHostProgramRuns() {
 	Test.prints(["host 0 true 4"]);

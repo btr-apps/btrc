@@ -11,7 +11,7 @@ import Library.UI.Layout.ViewLook;
 import Library.UI.Qt.{Classes, Raw};
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
-import Library.UI.View.{Canvas, ImageFit, View};
+import Library.UI.View.{Canvas, ImageFit, Paint, View};
 
 const f64 HALF_TURN = 180.0;
 
@@ -211,7 +211,7 @@ class QtPictures {
 				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				Color ink = shape.colorWith((i) => self.colors.of(i));
+				Color ink = shape.paint.kind == PaintKind.Ink ? self.colors.of(shape.ink) : shape.paint.from;
 				switch (shape.kind) {
 					case ShapeKind.Box:
 						self.fill(painter, area, shape.radius, ink);
@@ -220,7 +220,7 @@ class QtPictures {
 					case ShapeKind.Line:
 						self.line(painter, shape.from, shape.to, shape.width, ink);
 					case ShapeKind.Text:
-						self.text(painter, canvas.texts[shape.content], shape.font, area, ink);
+						self.text(painter, canvas.texts[shape.content], shape.customFont || TextFont.of(shape.font), shape.textAlign, area, ink);
 					case ShapeKind.Picture:
 						self.picture(painter, canvas.pictures[shape.content], area, true);
 					case ShapeKind.Wave:
@@ -303,14 +303,15 @@ class QtPictures {
 		painter.restore();
 	}
 
-	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void text(QPainter painter, string text, Font font, Rect area, Color ink) {
+	/// Writes `text` in the middle of the height of `area`, aligned horizontally by `align`, which cuts it off.
+	private void text(QPainter painter, string text, TextFont font, TextAlign align, Rect area, Color ink) {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
+		i32 horiz = align == TextAlign.Center ? i32(QtAlignmentFlag.AlignHCenter) : align == TextAlign.End ? i32(QtAlignmentFlag.AlignRight) : i32(QtAlignmentFlag.AlignLeft);
 		painter.setPen(makeQPen(self.qt, self.colors.brushOf(ink), 1.0, QtPenStyle.SolidLine, QtPenCapStyle.SquareCap, QtPenJoinStyle.MiterJoin));
-		painter.setFont(self.fonts.of(TextFont.of(font)).font);
-		painter.drawText(qRectFOf(area), i32(QtAlignmentFlag.AlignVCenter) | i32(QtTextFlag.TextSingleLine), text);
+		painter.setFont(self.fonts.of(font).font);
+		painter.drawText(qRectFOf(area), horiz | i32(QtAlignmentFlag.AlignVCenter) | i32(QtTextFlag.TextSingleLine), text);
 	}
 
 	/// Draws the loudest of the peaks of each column of pixels, up and down from the middle of `area`.

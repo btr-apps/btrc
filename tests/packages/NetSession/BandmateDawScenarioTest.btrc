@@ -1,0 +1,251 @@
+//! Serverless P2P Bandmate DAW scenario test: HostPeer over P2PTransport (direct UDP + forced-NAT EncryptedRelay fallback),
+//! blind relay ciphertext verification & single-bit tamper AuthenticationError, InviteCapability URI scoping,
+//! NetLease track arming + timeout takeover, 120 Hz NetLww fader preview + single undoable commit, and lazy BulkStream blob sync + RealtimeMedia.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Time.Clock;
+import Library.Crypto.{Ed25519Keys, Errors};
+import Library.Graph.{BlobStore, GraphValue};
+import Library.Net.Session.{Access, Clock, Identity, Merge, MultiTransport, P2P, Session};
+import Library.Testing.{Expect, Test};
+
+void completeP2PHandshake(P2PTransport a, P2PTransport b) {
+	for (i64 step = 0; step < 50 && (!a.isConnected || !b.isConnected); step += 1) {
+		bool aDone = a.stepHandshake();
+		bool bDone = b.stepHandshake();
+		if (!aDone || !bDone) {
+			Clock.sleepMillis(1);
+		}
+	}
+	Expect.isTrue(a.isConnected, "peer A handshake completed");
+	Expect.isTrue(b.isConnected, "peer B handshake completed");
+}
+
+@test(timeoutMs = 30000) void bandmateDawServerlessP2pDirectAndRelayFallback() {
+	Test.needs(TestNeed.Sockets);
+
+	Ed25519SigningKey hostKey = Ed25519SigningKey.generate();
+	Ed25519SigningKey bandmateKey = Ed25519SigningKey.generate();
+	Ed25519SigningKey rogueHostKey = Ed25519SigningKey.generate();
+	i64 nowSec = 1700001000;
+
+	// 1. Host mints signed InviteCapability URI strictly scoped to `track:lead-guitar:write`.
+	InviteCapability invite = InviteCapability.sign(hostKey, "jam-session-42", "lan+relay", ["bandmate"], ["track:lead-guitar:write"], nowSec + 600);
+	string uri = invite.toUri();
+	Expect.isTrue(uri.startsWith("btr://join/"));
+
+	CapabilityAuthenticator capAuth = CapabilityAuthenticator(hostKey.publicKey(), "jam-session-42", "slash");
+	Principal bandmate = capAuth.authenticate(uri.toBytes(), nowSec);
+	Expect.equal(bandmate.actorId, "slash");
+	Expect.isTrue(bandmate.hasScope("track:lead-guitar:write"));
+	Expect.isFalse(bandmate.hasScope("track:drums:write"));
+
+	// Expired invite rejected.
+	InviteCapability expired = InviteCapability.sign(hostKey, "jam-session-42", "lan+relay", ["bandmate"], ["track:lead-guitar:write"], nowSec - 5);
+	Expect.throws(() => {
+		capAuth.authenticate(expired.toUri().toBytes(), nowSec);
+	}, "expired");
+
+	// Tampered invite URI rejected.
+	MemoryRange<u8> tamperedInvite = invite.toBytes();
+	tamperedInvite[tamperedInvite.length - 2] = tamperedInvite[tamperedInvite.length - 2] ^ u8(0x04);
+	Expect.throws(() => {
+		capAuth.authenticate(tamperedInvite, nowSec);
+	}, "signature");
+
+	// Invite signed by an untrusted rogue host key rejected when host key is pinned.
+	InviteCapability rogueInvite = InviteCapability.sign(rogueHostKey, "jam-session-42", "lan", ["bandmate"], ["track:drums:write"], nowSec + 600);
+	Expect.throws(() => {
+		capAuth.authenticate(rogueInvite.toUri().toBytes(), nowSec);
+	}, "host key");
+
+	// 2. Direct P2P path over real loopback UDPSocket + ChannelHandshake + SecureChannel!
+	TrustedKeys hostTrusts = TrustedKeys();
+	hostTrusts.trust(bandmateKey.publicKey(), "slash");
+	TrustedKeys bandmateTrusts = TrustedKeys();
+	bandmateTrusts.trust(hostKey.publicKey(), "host-daw");
+
+	MemoryRendezvous directRendezvous = MemoryRendezvous();
+	BlindRelay unusedRelay = BlindRelay();
+	P2PTransport hostDirect = P2PTransport("jam-direct", "host-daw", "slash", hostKey, hostTrusts, false, directRendezvous, unusedRelay, true);
+	P2PTransport mateDirect = P2PTransport("jam-direct", "slash", "host-daw", bandmateKey, bandmateTrusts, true, directRendezvous, unusedRelay, true);
+	try {
+		completeP2PHandshake(mateDirect, hostDirect);
+		Expect.equal(mateDirect.activePath, PeerCandidateKind.LanDirect);
+		Expect.equal(hostDirect.activePath, PeerCandidateKind.LanDirect);
+		Expect.equal(unusedRelay.observedFrames.length, 0);
+
+		mateDirect.send(ChannelKind.ReliableOrdered, "direct-riff-ready".toBytes());
+		NetPacket? directOpt = null;
+		for (i64 i = 0; i < 50 && directOpt == null; i += 1) {
+			directOpt = hostDirect.poll();
+			if (directOpt == null) {
+				Clock.sleepMillis(1);
+			}
+		}
+		NetPacket directPkt = Expect.notNull(directOpt);
+		Expect.equal(string.fromBytes(directPkt.payload), "direct-riff-ready");
+	} finally {
+		mateDirect.close();
+		hostDirect.close();
+	}
+
+	// 3. Forced-NAT EncryptedRelay fallback via BlindRelay (ciphertext-only + tamper rejection!).
+	MemoryRendezvous natRendezvous = MemoryRendezvous();
+	BlindRelay blindRelay = BlindRelay();
+	P2PTransport hostRelay = P2PTransport("jam-session-42", "host-daw", "slash", hostKey, hostTrusts, false, natRendezvous, blindRelay, false);
+	P2PTransport mateRelay = P2PTransport("jam-session-42", "slash", "host-daw", bandmateKey, bandmateTrusts, true, natRendezvous, blindRelay, false);
+	try {
+		completeP2PHandshake(mateRelay, hostRelay);
+		Expect.equal(hostRelay.activePath, PeerCandidateKind.EncryptedRelay);
+		Expect.equal(mateRelay.activePath, PeerCandidateKind.EncryptedRelay);
+		Expect.greaterThan(blindRelay.observedFrames.length, 0);
+
+		// 4. HostPeer NetSession: scope enforcement, NetLease arming, 120 Hz NetLww fader preview + single undoable commit, lazy BlobStore + RealtimeMedia.
+		BlobStore hostBlobs = BlobStore(1048576);
+		BlobStore mateBlobs = BlobStore(1048576);
+		NetSession hostSession = NetSession(Topology.HostPeer, capAuth, "host-daw", hostBlobs);
+		NetSession mateSession = NetSession(Topology.HostPeer, capAuth, "slash", mateBlobs);
+
+		Principal hostPrincipal = Principal.fromLists("host-daw", ["host"], ["track:lead-guitar:write", "track:drums:write"]);
+		hostSession.setAuthorizer((principal, env) => {
+			if (env.commandName == "track.setGain") {
+				string track = GraphValues.asText(env.args["track"]) || "";
+				return principal.hasScope(f"track:{track}:write");
+			}
+			return false;
+		});
+
+		// NetLease track arming: bandmate arms Lead Guitar, host cannot steal until TTL expires after disconnect.
+		NetLease leadGuitarArm = NetLease();
+		Expect.isTrue(leadGuitarArm.acquire("slash", 1000, 5000));
+		Expect.equal(Expect.notNull(leadGuitarArm.activeHolder(3000)), "slash");
+		Expect.isFalse(leadGuitarArm.acquire("host-daw", 3000, 5000));
+		// Bandmate disconnects (stops renewing); after t=6000 lease expires and host arms cleanly!
+		Expect.isNull(leadGuitarArm.activeHolder(6500));
+		Expect.isTrue(leadGuitarArm.acquire("host-daw", 6500, 5000));
+		Expect.equal(Expect.notNull(leadGuitarArm.activeHolder(7000)), "host-daw");
+
+		// 120 Hz NetLww<f64> fader preview over UnreliableLatest + single undoable commit on pointer-up!
+		NetLww<f64> leadFader = NetLww<f64>(0.5, HlcTimestamp(100, 0, "host-daw"));
+		i64 previewCallbacks = 0;
+		hostSession.onPreview = (_actor, key, payload) => {
+			if (key == "fader:lead-guitar" && payload.length == 8) {
+				leadFader.preview(Bytes.readF64BE(payload, 0));
+				previewCallbacks += 1;
+			}
+		};
+
+		hostSession.registerHandler("track.setGain", (principal, env, history) => {
+			f64 nextGain = GraphValues.asFloat(env.args["gain"]) || 0.0;
+			f64 prevGain = leadFader.committedValue;
+			HlcTimestamp prevTs = leadFader.committedTimestamp;
+			leadFader.commit(nextGain, env.clock);
+			history.record(
+				principal.actorId,
+				"set-lead-gain",
+				() => {
+					leadFader.commit(prevGain, HlcTimestamp(env.clock.wallMs + 1, 0, principal.actorId));
+				},
+				() => {
+					leadFader.commit(nextGain, HlcTimestamp(env.clock.wallMs + 2, 0, principal.actorId));
+				},
+			);
+			return GraphValue.Float(leadFader.committedValue);
+		});
+
+		// Send 120 preview frames at 120 Hz through encrypted relay!
+		for (i64 frame = 1; frame <= 120; frame += 1) {
+			MemoryRange<u8> valBytes = MemoryRange.allocate<u8>(8);
+			Bytes.writeF64BE(valBytes, 0, 0.5 + f64(frame) * 0.0025);
+			mateSession.sendPreview(mateRelay, "fader:lead-guitar", valBytes);
+			NetPacket pkt = Expect.notNull(hostRelay.poll());
+			Expect.isTrue(hostSession.handleTransportPacket(hostRelay, pkt));
+		}
+		Expect.equal(previewCallbacks, 120);
+		Expect.isTrue(leadFader.isPreviewing);
+		Expect.near(leadFader.displayValue, 0.8, 1e-4);
+		Expect.near(leadFader.committedValue, 0.5);
+		Expect.equal(hostSession.revision, 0);
+		Expect.equal(hostSession.history.undoCount("slash"), 0);
+
+		// Pointer-up commits ONE undoable step!
+		HybridLogicalClock mateClock = HybridLogicalClock("slash", 2000);
+		switch (hostSession.submit(bandmate, CommandEnvelope("fader-up", "slash", mateClock.tick(2000), "track.setGain", {"track": GraphValue.Text("lead-guitar"), "gain": GraphValue.Float(0.8)}))) {
+			case CommandDecision.Accepted(v):
+				Expect.near(Expect.notNull(GraphValues.asFloat(v)), 0.8);
+			case CommandDecision.Rejected(r):
+				Expect.fail(r);
+		}
+		Expect.isFalse(leadFader.isPreviewing);
+		Expect.near(leadFader.committedValue, 0.8);
+		Expect.equal(hostSession.revision, 1);
+		Expect.equal(hostSession.history.undoCount("slash"), 1);
+
+		// Bandmate denied on locked Drums track (lacks `track:drums:write`).
+		switch (hostSession.submit(bandmate, CommandEnvelope("drum-hack", "slash", mateClock.tick(2005), "track.setGain", {"track": GraphValue.Text("drums"), "gain": GraphValue.Float(0.0)}))) {
+			case CommandDecision.Accepted(_):
+				Expect.fail("bandmate must be denied on locked drums track");
+			case CommandDecision.Rejected(reason):
+				Expect.contains(reason, "unauthorized");
+		}
+		// Host has drums scope and succeeds.
+		HybridLogicalClock hostClock = HybridLogicalClock("host-daw", 2005);
+		switch (hostSession.submit(hostPrincipal, CommandEnvelope("drum-ok", "host-daw", hostClock.tick(2006), "track.setGain", {"track": GraphValue.Text("drums"), "gain": GraphValue.Float(0.75)}))) {
+			case CommandDecision.Accepted(_):
+				break;
+			case CommandDecision.Rejected(r):
+				Expect.fail(r);
+		}
+
+		// 5. Lazy audio stem sync over BulkStream + live monitor over RealtimeMedia!
+		MemoryRange<u8> pcmStem = "SECRET-RIFF-TAKE-PCM-AUDIO-48KHZ-STEREO".toBytes();
+		BlobHash stemHash = hostBlobs.put(pcmStem);
+		Expect.isFalse(mateBlobs.has(stemHash));
+
+		Vector<BlobHash> syncedHashes = [];
+		mateSession.onBlobReceived = (h) => {
+			syncedHashes.push(h);
+		};
+		Vector<string> monitorFrames = [];
+		mateSession.onMediaFrame = (sender, frame) => {
+			monitorFrames.push(f"{sender}:{string.fromBytes(frame)}");
+		};
+
+		// Bandmate requests missing stem hash over BulkStream.
+		mateSession.requestMissingBlobs(mateRelay, [stemHash]);
+		Expect.isTrue(hostSession.handleTransportPacket(hostRelay, Expect.notNull(hostRelay.poll())));
+		Expect.isTrue(mateSession.handleTransportPacket(mateRelay, Expect.notNull(mateRelay.poll())));
+		Expect.isTrue(mateBlobs.has(stemHash));
+		Expect.equal(Expect.notNull(mateBlobs.get(stemHash)), pcmStem);
+		Expect.equalItems(syncedHashes, [stemHash]);
+
+		// Host sends live monitor frame over RealtimeMedia.
+		hostSession.sendMediaFrame(hostRelay, "LIVE-MONITOR-BUFFER-01".toBytes());
+		Expect.isTrue(mateSession.handleTransportPacket(mateRelay, Expect.notNull(mateRelay.poll())));
+		Expect.equalItems(monitorFrames, ["host-daw:LIVE-MONITOR-BUFFER-01"]);
+
+		// Prove BlindRelay NEVER saw ANY plaintext (neither stem audio, monitor frame, nor fader key)!
+		Expect.isFalse(blindRelay.observedContainsText("SECRET-RIFF-TAKE"));
+		Expect.isFalse(blindRelay.observedContainsText("LIVE-MONITOR-BUFFER"));
+		Expect.isFalse(blindRelay.observedContainsText("fader:lead-guitar"));
+
+		// Prove tampering with a SINGLE relayed byte throws AuthenticationError and closes the channel!
+		mateRelay.send(ChannelKind.ReliableOrdered, "clean-transport-message".toBytes());
+		Expect.isTrue(blindRelay.tamperNext("jam-session-42", "host-daw", 5, u8(0x01)));
+		bool tamperRejected = false;
+		try {
+			hostRelay.poll();
+		} catch (AuthenticationError _e) {
+			tamperRejected = true;
+		}
+		Expect.isTrue(tamperRejected, "single-bit relay tamper must throw AuthenticationError");
+		Expect.isTrue(hostRelay.isClosed);
+
+		hostSession.history.clear();
+		mateSession.history.clear();
+	} finally {
+		mateRelay.close();
+		hostRelay.close();
+	}
+}

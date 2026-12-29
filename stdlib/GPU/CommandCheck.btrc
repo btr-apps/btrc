@@ -31,6 +31,7 @@ import Library.GPU.Format;
 import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineCheck;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
@@ -104,6 +105,9 @@ class GPUCommandCheck {
 				self.beginRenderPass(cmdBuf.passDescAt(index));
 			case GPUCommand.BeginComputePass:
 				self.beginPass();
+			case GPUCommand.BeginComputePassWithTimestamps(index):
+				self.checkPassTimestamps(cmdBuf.computeTimestampsAt(index));
+				self.beginPass();
 			case GPUCommand.EndRenderPass, GPUCommand.EndComputePass:
 				self.draws.setPipeline(null);
 			case GPUCommand.SetRenderPipeline(id):
@@ -116,6 +120,8 @@ class GPUCommandCheck {
 				self.draws.setPipeline(self.table.computePipelines[slot]);
 			case GPUCommand.BindBuffer(slot, id, offset, stages):
 				self.draws.bindBuffer(slot, id, offset, stages);
+			case GPUCommand.BindBindlessTable(slot, id, stages):
+				self.draws.bindBindlessTable(slot, id, stages);
 			case GPUCommand.SetPushConstants(slot, stages, index):
 				self.draws.pushConstants(slot, stages, cmdBuf.pushConstantsAt(index).length);
 			case GPUCommand.BindTexture(slot, id, stages):
@@ -145,8 +151,26 @@ class GPUCommandCheck {
 				self.draws.draw(vertices, instances, firstVertex, firstInstance);
 			case GPUCommand.DrawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance):
 				self.draws.drawIndexed(indexes, instances, firstIndex, baseVertex, firstInstance);
+			case GPUCommand.DrawIndirect(indirectId, offset):
+				self.draws.drawIndirect(indirectId, offset);
+			case GPUCommand.DrawIndexedIndirect(indirectId, offset):
+				self.draws.drawIndexedIndirect(indirectId, offset);
+			case GPUCommand.DrawIndirectCount(indirectId, indirectOffset, countId, countOffset, maxDrawCount, stride):
+				self.draws.drawIndirectCount(indirectId, indirectOffset, countId, countOffset, maxDrawCount, stride, false);
+			case GPUCommand.DrawIndexedIndirectCount(indirectId, indirectOffset, countId, countOffset, maxDrawCount, stride):
+				self.draws.drawIndirectCount(indirectId, indirectOffset, countId, countOffset, maxDrawCount, stride, true);
+			case GPUCommand.DrawMeshTasks(x, y, z):
+				self.draws.drawMeshTasks(x, y, z);
+			case GPUCommand.DrawMeshTasksIndirect(indirectId, offset):
+				self.draws.drawMeshTasksIndirect(indirectId, offset);
 			case GPUCommand.Dispatch(x, y, z):
 				self.draws.dispatch(x, y, z);
+			case GPUCommand.DispatchIndirect(indirectId, offset):
+				self.draws.dispatchIndirect(indirectId, offset);
+			case GPUCommand.WriteTimestamp(poolId, queryIndex):
+				self.checkTimestamp(poolId, queryIndex);
+			case GPUCommand.ResolveQueryPool(poolId, firstQuery, queryCount, dstId, dstOffset):
+				self.resolveQueryPool(poolId, firstQuery, queryCount, dstId, dstOffset);
 			case GPUCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 				self.copyBuffer(src, srcOffset, dst, dstOffset, count);
 			case GPUCommand.CopyBufferToTexture(source, target):
@@ -175,6 +199,10 @@ class GPUCommandCheck {
 	// Render passes
 
 	private void beginRenderPass(RenderPassDesc desc) {
+		GPUPassTimestampWrites? ts = desc.timestampWrites;
+		if (ts != null) {
+			self.checkPassTimestamps(ts);
+		}
 		self.beginPass();
 		self.table.uses.begin();
 		for color in desc.colorAttachments {
@@ -387,6 +415,43 @@ class GPUCommandCheck {
 		}
 		self.table.contents.read(from.texture, source, from.mipLevel, from.layer, COLOR_OR_DEPTH, "the copy's source");
 		self.table.contents.writeRegion(target, to, "the copy's destination");
+	}
+
+	private void checkTimestamp(Handle<GPUQueryPool> poolId, i32 queryIndex) {
+		if (!self.table.features.timestampQueries) {
+			throw InvalidArgumentError("this device has no GPU timestamp queries");
+		}
+		GPUQueryPoolFacts facts = self.table.queryPoolFacts(poolId, "the query pool");
+		if (queryIndex < 0 || queryIndex >= facts.count) {
+			throw IndexError(i64(queryIndex), i64(facts.count));
+		}
+	}
+
+	private void checkPassTimestamps(GPUPassTimestampWrites ts) {
+		if (!self.table.features.timestampQueries) {
+			throw InvalidArgumentError("this device has no GPU timestamp queries");
+		}
+		GPUQueryPoolFacts facts = self.table.queryPoolFacts(ts.queryPool, "the pass timestamp query pool");
+		i32? beginIdx = ts.beginningOfPassWriteIndex;
+		if (beginIdx != null && (beginIdx < 0 || beginIdx >= facts.count)) {
+			throw IndexError(i64(beginIdx), i64(facts.count));
+		}
+		i32? endIdx = ts.endOfPassWriteIndex;
+		if (endIdx != null && (endIdx < 0 || endIdx >= facts.count)) {
+			throw IndexError(i64(endIdx), i64(facts.count));
+		}
+	}
+
+	private void resolveQueryPool(Handle<GPUQueryPool> poolId, i32 firstQuery, i32 queryCount, Handle<GPUBuffer> dstId, i64 dstOffset) {
+		if (!self.table.features.timestampQueries) {
+			throw InvalidArgumentError("this device has no GPU timestamp queries");
+		}
+		GPUQueryPoolFacts pool = self.table.queryPoolFacts(poolId, "the query pool");
+		if (firstQuery < 0 || queryCount < 1 || firstQuery > pool.count - queryCount) {
+			throw IndexError(i64(firstQuery + queryCount - 1), i64(pool.count));
+		}
+		GPUBufferFacts dst = self.table.usedBuffer(dstId, "the query resolve buffer", BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_DST, "QUERY_RESOLVE or BUFFER_USAGE_COPY_DST");
+		requireByteRange(dstOffset, i64(queryCount) * 8, dst.byteLength);
 	}
 
 	private void generateMipmaps(Handle<GPUTexture> id) {

@@ -84,6 +84,91 @@ public class GPUFence {
 	}
 }
 
+/// A timeline semaphore paired with a target 64-bit counter value for `GPUQueue.submit`.
+public struct GPUTimelinePoint {
+	public const GPUTimelineSemaphore semaphore;
+	public const u64 value;
+}
+
+/// Internal handle-level timeline wait or signal passed to `IGPUBackend`.
+/// Internal queue wait/signal operation staged for the next GPU submission.
+public struct GPUTimelineOp {
+	public Handle<GPUTimelineSemaphore> semaphore;
+	public u64 value;
+}
+
+/// An explicit 64-bit monotonic GPU timeline semaphore supporting GPU-to-GPU ordering and host wait/signal.
+public class GPUTimelineSemaphore {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUTimelineSemaphore> id;
+	public const string label;
+	bool closedFlag = false;
+
+	GPUTimelineSemaphore(IGPUBackend backend, Handle<GPUTimelineSemaphore> id, string label) {
+		self.ownerBackend = backend;
+		self.id = id;
+		self.label = label;
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
+
+	private void requireOpen() {
+		if (self.isClosed) {
+			throw closed("the timeline semaphore", self.label);
+		}
+	}
+
+	/// Current completed 64-bit value of this timeline semaphore (non-blocking).
+	public u64 completedValue {
+		get {
+			self.requireOpen();
+			GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+			loss.requireDevice();
+			try {
+				return self.ownerBackend.timelineSemaphoreCompletedValue(self.id);
+			} catch (PlatformError failure) {
+				throw loss.named(failure);
+			}
+		}
+	}
+
+	/// Signals this timeline semaphore from the CPU host to `value`.
+	public void signalHost(u64 value) {
+		self.requireOpen();
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			self.ownerBackend.signalTimelineSemaphoreHost(self.id, value);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
+	}
+
+	/// Blocks the calling thread until this timeline semaphore reaches at least `value` or `timeoutNanos` elapses.
+	/// Pass `timeoutNanos < 0` (the default) to wait indefinitely. Returns `true` if signaled, `false` on timeout.
+	public bool waitHost(u64 value, i64 timeoutNanos = -1) {
+		self.requireOpen();
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			return self.ownerBackend.waitTimelineSemaphoreHost(self.id, value, timeoutNanos);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			self.ownerBackend.destroyTimelineSemaphore(self.id);
+		}
+	}
+
+	~GPUTimelineSemaphore() {
+		self.close();
+	}
+}
+
 /// Takes the command buffers of a device in order, and gives each a ticket.
 public class GPUQueue implements IFrameClock {
 	/// How far the device is with the submitted work.
@@ -97,6 +182,10 @@ public class GPUQueue implements IFrameClock {
 	GPUCommandEncoder encoder = GPUCommandEncoder("frame");
 	GPUCommandBuffer frameCommands = GPUCommandBuffer.empty("frame");
 	bool isDrawing = false;
+	// Preallocated scratch lists for timeline waits/signals so pipelined frames allocate nothing.
+	const Vector<GPUTimelineOp> pendingWaits = [];
+	const Vector<GPUTimelineOp> stagedWaits = [];
+	const Vector<GPUTimelineOp> stagedSignals = [];
 
 	GPUQueue(IGPUBackend backend, GPULimits limits) {
 		self.gpuImpl = backend;
@@ -165,20 +254,103 @@ public class GPUQueue implements IFrameClock {
 		}
 	}
 
+	/// Queues a GPU-side wait on `semaphore` for `value` before the next submission or signal on this queue.
+	public void wait(GPUTimelineSemaphore semaphore, u64 value) {
+		if (self.gpuImpl.isClosed) {
+			throw closed("the GPUDevice", self.gpuImpl.adapterInfo.name);
+		}
+		if (!self.gpuImpl.resources.features.timelineSemaphores) {
+			throw InvalidArgumentError("this device has no timeline semaphores");
+		}
+		if (semaphore.isClosed) {
+			throw closed("the timeline semaphore", semaphore.label);
+		}
+		self.gpuImpl.resources.requireTimelineSemaphore(semaphore.id, "the wait semaphore");
+		self.pendingWaits.push(GPUTimelineOp(semaphore.id, value));
+	}
+
+	/// Enqueues a GPU-side signal of `semaphore` to `value` after all work previously submitted on this queue
+	/// (and any queued `wait` calls).
+	public void signal(GPUTimelineSemaphore semaphore, u64 value) {
+		if (self.gpuImpl.isClosed) {
+			throw closed("the GPUDevice", self.gpuImpl.adapterInfo.name);
+		}
+		if (!self.gpuImpl.resources.features.timelineSemaphores) {
+			throw InvalidArgumentError("this device has no timeline semaphores");
+		}
+		if (semaphore.isClosed) {
+			throw closed("the timeline semaphore", semaphore.label);
+		}
+		self.gpuImpl.resources.requireTimelineSemaphore(semaphore.id, "the signal semaphore");
+		self.stagedWaits.clear();
+		for op in self.pendingWaits {
+			self.stagedWaits.push(op);
+		}
+		self.stagedSignals.clear();
+		self.stagedSignals.push(GPUTimelineOp(semaphore.id, value));
+		GPUDeviceLoss loss = self.gpuImpl.resources.loss;
+		loss.requireDevice();
+		try {
+			self.gpuImpl.submitTimelineOps(self.stagedWaits, self.stagedSignals);
+		} catch (PlatformError failure) {
+			self.stagedWaits.clear();
+			self.stagedSignals.clear();
+			throw loss.named(failure);
+		}
+		self.pendingWaits.clear();
+		self.stagedWaits.clear();
+		self.stagedSignals.clear();
+	}
+
 	/// Checks and submits `cmdBuf`, and returns the ticket that `completedFence` reaches when the device is done.
+	/// Optional `waits` and `signals` attach timeline semaphore synchronization directly to the same GPU submission.
 	/// If this throws, none of its commands runs.
 	///
 	/// The same commands can be submitted as often as you like, until they are cleared or recorded again. Commands that use
 	/// memory of an `UploadRing`, a `ReadbackRing` or a `TileStore` can be submitted once. They give that memory back with
 	/// this, also if it throws. A ring gives its memory out in order, so commands that kept a part of it would hold up all
 	/// uploads after it.
-	public i64 submit(GPUCommandBuffer cmdBuf) {
+	public i64 submit(GPUCommandBuffer cmdBuf, Vector<GPUTimelinePoint>? waits = null, Vector<GPUTimelinePoint>? signals = null) {
 		if (self.gpuImpl.isClosed) {
 			throw closed("the GPUDevice", self.gpuImpl.adapterInfo.name);
 		}
+		self.collectSync(waits, signals);
 		i64 ticket = self.run(cmdBuf, null);
 		self.advance();
 		return ticket;
+	}
+
+	/// Collects any queued `wait()` operations together with explicit `waits` and `signals` for the next submission.
+	private void collectSync(Vector<GPUTimelinePoint>? waits, Vector<GPUTimelinePoint>? signals) {
+		self.stagedWaits.clear();
+		self.stagedSignals.clear();
+		for op in self.pendingWaits {
+			self.stagedWaits.push(op);
+		}
+		if (waits != null) {
+			if (!waits.isEmpty && !self.gpuImpl.resources.features.timelineSemaphores) {
+				throw InvalidArgumentError("this device has no timeline semaphores");
+			}
+			for pt in waits {
+				if (pt.semaphore.isClosed) {
+					throw closed("the wait semaphore", pt.semaphore.label);
+				}
+				self.gpuImpl.resources.requireTimelineSemaphore(pt.semaphore.id, "the wait semaphore");
+				self.stagedWaits.push(GPUTimelineOp(pt.semaphore.id, pt.value));
+			}
+		}
+		if (signals != null) {
+			if (!signals.isEmpty && !self.gpuImpl.resources.features.timelineSemaphores) {
+				throw InvalidArgumentError("this device has no timeline semaphores");
+			}
+			for pt in signals {
+				if (pt.semaphore.isClosed) {
+					throw closed("the signal semaphore", pt.semaphore.label);
+				}
+				self.gpuImpl.resources.requireTimelineSemaphore(pt.semaphore.id, "the signal semaphore");
+				self.stagedSignals.push(GPUTimelineOp(pt.semaphore.id, pt.value));
+			}
+		}
 	}
 
 	/// Submits `cmdBuf`, which draws `frame`, and presents that on `swapchain`, without blocking.
@@ -199,6 +371,7 @@ public class GPUQueue implements IFrameClock {
 			if (!open.isValid(frame.textureId)) {
 				throw refused(open, frame.textureId, "the frame");
 			}
+			self.collectSync(null, null);
 			ticket = self.run(cmdBuf, frame);
 		} catch (IError err) {
 			cmdBuf.list.releaseParts(0);
@@ -271,10 +444,31 @@ public class GPUQueue implements IFrameClock {
 	private i64 hand(GPUCommandBuffer cmdBuf, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		GPUDeviceLoss loss = self.gpuImpl.resources.loss;
 		loss.requireDevice();
+		bool hasSync = !self.stagedWaits.isEmpty || !self.stagedSignals.isEmpty;
+		if (hasSync) {
+			self.gpuImpl.stageTimelineOps(self.stagedWaits, self.stagedSignals);
+		}
 		try {
 			self.gpuImpl.submitCommandBuffer(cmdBuf, self.fence.submittedValue + 1, frame, zeros);
 		} catch (PlatformError failure) {
+			if (hasSync) {
+				self.stagedWaits.clear();
+				self.stagedSignals.clear();
+				self.gpuImpl.stageTimelineOps(self.stagedWaits, self.stagedSignals);
+			}
 			throw loss.named(failure);
+		} catch (IError err) {
+			if (hasSync) {
+				self.stagedWaits.clear();
+				self.stagedSignals.clear();
+				self.gpuImpl.stageTimelineOps(self.stagedWaits, self.stagedSignals);
+			}
+			throw err;
+		}
+		if (hasSync) {
+			self.pendingWaits.clear();
+			self.stagedWaits.clear();
+			self.stagedSignals.clear();
 		}
 		i64 ticket = self.fence.nextTicket();
 		cmdBuf.markSubmitted(ticket);

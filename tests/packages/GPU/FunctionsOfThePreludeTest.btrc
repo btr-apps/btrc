@@ -4,10 +4,14 @@ import Library.Core.Collections.Handle;
 import Library.Core.GPU.GPUArguments;
 import Library.Testing.Test;
 
-public class Numbers { public Numbers() {} }
+public class Numbers {
+	public Numbers() {}
+}
 
 /// `sin` of an `f32` is a function of `Math32`, which only the prelude names.
-@gpu(compute) public void sines(ReadWriteBuffer<f32> output) { output[GPU.localId().x] = sin(output[0]); }
+@gpu(compute) public void sines(ReadWriteBuffer<f32> output) {
+	output[GPU.localId().x] = sin(output[0]);
+}
 
 @test void aShaderUsesAFunctionOfThePrelude() {
 	Test.prints(["64 1 1"]);

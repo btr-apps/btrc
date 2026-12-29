@@ -3,12 +3,42 @@
 //! The layer of the view draws itself with `CALayer.renderInContext:` into a bitmap context that lies over the frame's own
 //! memory, so nothing is copied.
 
+import Library.Geometry.Rect;
 import Library.Image.Color;
-import Library.UI.Backends.AppKitControls;
+import Library.UI.Backends.{AppKitControls, AppKitLook, AppKitQuestion, AppKitWindow};
 import Library.UI.FrameBuffer;
 import Library.UI.RawAppKit;
+import Library.UI.RawApplePool;
 
 const u32 CG_ALPHA_PREMULTIPLIED_LAST = 1;
+
+/// Draws authentic macOS unified-titlebar window controls (Close, Minimize, Zoom) inside the 78pt leading inset, vertically centered at `centerY`.
+void drawTrafficLights(CGContext context, bool isDark, f64 centerY = 24.0) {
+	f64 r = 6.0;
+	f64 cy = centerY;
+	for (i64 i = 0; i < 3; i += 1) {
+		Color fill = i == 0 ? Color(255, 95, 87, 255) : i == 1 ? Color(254, 188, 46, 255) : Color(40, 200, 64, 255);
+		Color rim = isDark ? Color(0, 0, 0, 64) : i == 0 ? Color(224, 68, 62, 255) : i == 1 ? Color(222, 161, 35, 255) : Color(26, 171, 41, 255);
+		f64 cx = 20.0 + f64(i) * 20.0;
+		CGContextMoveToPoint(context, cx, cy - r);
+		CGContextAddArcToPoint(context, cx + r, cy - r, cx + r, cy, r);
+		CGContextAddArcToPoint(context, cx + r, cy + r, cx, cy + r, r);
+		CGContextAddArcToPoint(context, cx - r, cy + r, cx - r, cy, r);
+		CGContextAddArcToPoint(context, cx - r, cy - r, cx, cy - r, r);
+		CGContextClosePath(context);
+		CGContextSetFillColorWithColor(context, cgColorOf(fill));
+		CGContextFillPath(context);
+		CGContextMoveToPoint(context, cx, cy - r);
+		CGContextAddArcToPoint(context, cx + r, cy - r, cx + r, cy, r);
+		CGContextAddArcToPoint(context, cx + r, cy + r, cx, cy + r, r);
+		CGContextAddArcToPoint(context, cx - r, cy + r, cx - r, cy, r);
+		CGContextAddArcToPoint(context, cx - r, cy - r, cx, cy - r, r);
+		CGContextClosePath(context);
+		CGContextSetStrokeColorWithColor(context, cgColorOf(rim));
+		CGContextSetLineWidth(context, 0.5);
+		CGContextStrokePath(context);
+	}
+}
 
 /// Draws the window `sheet` where AppKit shows it over `window`, whose content is `height` points high, on the color `ground` and with a line
 /// around it. AppKit draws no glass and no shadow into a context, so the picture has none.
@@ -45,9 +75,21 @@ void drawSheet(CGContext context, NSView sheet, NSView window, f64 height, CGCol
 	CGContextRestoreGState(context);
 }
 
-/// Draws the live AppKit view `rootView` into `into`, at logical `(logW, logH)` and `backingScale`. What the view leaves free
-/// has the color `behind`, so every pixel is opaque. When `hasGlass` is true, uses `cacheDisplayInRect` so `NSGlassEffectView` subtrees render.
-void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, @ui Function<void(CGContext)>? above = null, bool hasGlass = false) {
+/// Draws the live AppKit view `rootView` into `into` inside a scoped autorelease pool so all transient Objective-C/CoreGraphics
+/// objects drop before the pool drains. When `glassRect` is non-null, overlays that dirty glass sub-rect via `cacheDisplayInRect` + `NSBitmapImageRep.CGImage`.
+void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, Rect? glassRect = null, bool showTrafficLights = false, bool isDark = false, f64 lightCy = 14.0, AppKitQuestion? alert = null, AppKitColors? colors = null, AppKitWindow? window = null) {
+	PoolRef? pool = NSAutoreleasePool_new();
+	try {
+		window?.displayIfNeeded();
+		captureNativeViewInner(rootView, logW, logH, backingScale, behind, into, glassRect, showTrafficLights, isDark, lightCy, alert, colors);
+	} finally {
+		if (pool != null) {
+			NSAutoreleasePool_drain(pool);
+		}
+	}
+}
+
+void captureNativeViewInner(NSView rootView, f64 logW, f64 logH, f64 backingScale, CGColor? behind, FrameBuffer into, Rect? glassRect, bool showTrafficLights, bool isDark, f64 lightCy, AppKitQuestion? alert, AppKitColors? colors) {
 	if (!Math.isFinite(logW) || !Math.isFinite(logH) || logW < 1.0 || logH < 1.0) {
 		throw StateError("AppKitBackend.captureFrame requires a non-empty root view frame");
 	}
@@ -68,7 +110,6 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	i64 width = i64(Math.clamp(Math.ceil(scaledW), 1.0, UI_MAX_SURFACE_DIM));
 	i64 height = i64(Math.clamp(Math.ceil(scaledH), 1.0, UI_MAX_SURFACE_DIM));
 	into.resize(width, height, scale);
-	// The context writes here until it's flushed, so the memory is kept for as long.
 	MemoryRange<u8> pixels = into.surface.bytes;
 	CGContext? context = CGBitmapContextCreate(pixels, width, height, RGBA_BITS_PER_COMPONENT, into.surface.strideBytes, CGColorSpaceCreateDeviceRGB(), CG_ALPHA_PREMULTIPLIED_LAST);
 	if (context == null) {
@@ -76,53 +117,58 @@ void captureNativeView(NSView rootView, f64 logW, f64 logH, f64 backingScale, CG
 	}
 	CGContextSetFillColorWithColor(context, behind);
 	CGContextFillRect(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))));
-	bool drewGlass = false;
-	if (hasGlass) {
-		CGRect bounds = CGRect(CGPoint(0.0, 0.0), CGSize(logW, logH));
-		NSAppearance? eff = NSAppearanceCustomization_effectiveAppearance(rootView);
-		NSImageRep? rep = null;
-		if (eff != null) {
-			UIWithAppearance drawInAppearance = UIWithAppearance(() => {
-				try {
-					NSImageRep? drawn = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
-					if (drawn != null) {
-						NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, drawn);
-						rep = drawn;
-					}
-				} catch (IError ignored) {}
-			});
-			try {
-				NSAppearance_performAsCurrentDrawingAppearance(eff, drawInAppearance);
-			} finally {
-				drawInAppearance.close();
-			}
-		} else {
-			NSImageRep? drawn = NSView_bitmapImageRepForCachingDisplayInRect(rootView, bounds);
-			if (drawn != null) {
-				NSView_cacheDisplayInRect_toBitmapImageRep(rootView, bounds, drawn);
-				rep = drawn;
-			}
-		}
-		NSImageRep? finalRep = rep;
-		NSImage? empty = NSImage_alloc();
-		NSImage? img = empty != null ? NSImage_initWithSize(empty, bounds.size) : null;
-		if (finalRep != null && img != null) {
-			NSImage_addRepresentation(img, finalRep);
-			CGImage? cg = NSImage_CGImageForProposedRect_context_hints(img, null, null, null);
-			if (cg != null) {
-				CGContextDrawImage(context, CGRect(CGPoint(0.0, 0.0), CGSize(f64(width), f64(height))), cg);
-				drewGlass = true;
-			}
-		}
-	}
-	// A layer's y goes down, and a bitmap's goes up.
+	// Base pass: fast CALayer render covering the entire window.
+	CGContextSaveGState(context);
 	CGContextTranslateCTM(context, 0.0, f64(height));
 	CGContextScaleCTM(context, scale, -scale);
-	if (!drewGlass) {
-		CALayer_renderInContext(rootLayer, context);
+	CALayer_renderInContext(rootLayer, context);
+	CGContextRestoreGState(context);
+	// Overlay pass: only rasterize the bounded union of visible NSGlassEffectView subtrees.
+	if (glassRect != null && glassRect.width >= 1.0 && glassRect.height >= 1.0) {
+		f64 gx = Math.clamp(Math.floor(glassRect.x), 0.0, logW);
+		f64 gy = Math.clamp(Math.floor(glassRect.y), 0.0, logH);
+		f64 gw = Math.clamp(Math.ceil(glassRect.x + glassRect.width) - gx, 0.0, logW - gx);
+		f64 gh = Math.clamp(Math.ceil(glassRect.y + glassRect.height) - gy, 0.0, logH - gy);
+		if (gw >= 1.0 && gh >= 1.0) {
+			CGRect sub = CGRect(CGPoint(gx, gy), CGSize(gw, gh));
+			NSAppearance? eff = NSAppearanceCustomization_effectiveAppearance(rootView);
+			NSImageRep? rep = null;
+			if (eff != null) {
+				UIWithAppearance drawInAppearance = UIWithAppearance(() => {
+					try {
+						NSImageRep? drawn = NSView_bitmapImageRepForCachingDisplayInRect(rootView, sub);
+						if (drawn != null) {
+							NSView_cacheDisplayInRect_toBitmapImageRep(rootView, sub, drawn);
+							rep = drawn;
+						}
+					} catch (IError ignored) {}
+				});
+				try {
+					NSAppearance_performAsCurrentDrawingAppearance(eff, drawInAppearance);
+				} finally {
+					drawInAppearance.close();
+				}
+			} else {
+				NSImageRep? drawn = NSView_bitmapImageRepForCachingDisplayInRect(rootView, sub);
+				if (drawn != null) {
+					NSView_cacheDisplayInRect_toBitmapImageRep(rootView, sub, drawn);
+					rep = drawn;
+				}
+			}
+			NSImageRep? finalRep = rep;
+			CGImage? cg = finalRep != null ? NSBitmapImageRep_CGImage(finalRep) : null;
+			if (cg != null) {
+				CGContextDrawImage(context, CGRect(CGPoint(gx * scale, (logH - gy - gh) * scale), CGSize(gw * scale, gh * scale)), cg);
+			}
+		}
 	}
-	if (above != null) {
-		above(context);
+	CGContextTranslateCTM(context, 0.0, f64(height));
+	CGContextScaleCTM(context, scale, -scale);
+	if (showTrafficLights) {
+		drawTrafficLights(context, isDark, lightCy);
+	}
+	if (alert != null && colors != null) {
+		alert.draw(context, logH, colors);
 	}
 	CGContextFlush(context);
 }

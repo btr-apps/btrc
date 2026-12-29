@@ -107,10 +107,12 @@ i64 countNonBackground(Image img, Color bg) {
 				Expect.isTrue(be.typeText(numField.handle, "75"));
 				Expect.equal(count.value, 75.0, "NumberField native NSTextField typing updates State");
 
-				// 4. Unified TitleBar.None reports macOS titlebar clearance and insets Toolbar for traffic lights.
+				// 4. Unified TitleBar.None reports macOS titlebar clearance, seats Toolbar flush at y=0, and insets items for traffic lights.
 				Expect.isTrue(win.chromeClearance.top >= 20.0, f"TitleBar.None reports titlebar clearance (got {win.chromeClearance.top})");
 				Handle<View> tbNode = ses.tree.firstChildOf(ses.host.root);
 				Expect.equal(ses.tree.kindOf(tbNode), ControlKind.Toolbar);
+				Rect tbRect = ses.host.layout.frame.rectOf(ses.tree, tbNode) || Rect();
+				Expect.equal(tbRect.y, 0.0, f"Unified toolbar sits flush at window top edge (y={tbRect.y})");
 				Expect.isTrue(iconRect.x >= 78.0, f"Toolbar in TitleBar.None window clears macOS traffic lights (x={iconRect.x})");
 
 				// 5. Native IUIWindowProperties on live AppKitWindow.
@@ -258,7 +260,7 @@ i64 countNonBackground(Image img, Color bg) {
 					exportDialog,
 				]);
 
-				Window window = UI.window("Studio Craft", w, h).toolbar([
+				Window window = UI.window("Studio Craft", w, h, TitleBar.None).toolbar([
 					UI.iconButton(newItem, IconKind.Add),
 					UI.iconButton(shareCmd, IconKind.Export),
 					UI.divider(Axis.Vertical),

@@ -47,7 +47,7 @@ const f64 ICON_SIDE = 24.0;
 const f64 ICON_GAP = 8.0;
 const f64 ICON_ROOM = 12.0;
 /// What the colors of a button depend on.
-const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_TEXT | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED;
+const u64 BUTTON_COLOR_BITS = PROP_BIT_CHILDREN | PROP_BIT_TITLE | PROP_BIT_TEXT | PROP_BIT_ICON | PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_DESTRUCTIVE | PROP_BIT_ENABLED | PROP_BIT_CHECKED;
 /// The room behind the arrow of the system's picker and behind the line of its field, and how wide the arrow is, by Material.
 const f64 ARROW_ROOM = 19.0;
 const f64 FIELD_ROOM = 4.0;
@@ -287,9 +287,10 @@ void showButton(ViewTree tree, Handle<View> handle, AndroidView view, AndroidLoo
 	if ((dirty & BUTTON_COLOR_BITS) != 0) {
 		// What can't be pressed is paler.
 		u8 share = tree.isEnabled(handle) ? 0xFF : DISABLED_ALPHA;
-		Color? customFill = isPlain ? null : tree.backgroundOf(handle);
+		bool isChecked = tree.isChecked(handle) && !tree.isDestructive(handle);
+		Color? customFill = isPlain ? null : (tree.backgroundOf(handle) || (isChecked ? look.colorOf(Ink.Accent) as Color? : null));
 		Color ground = customFill || look.buttonGround;
-		Color fallbackInk = customFill != null ? look.colorOf(Ink.AccentForeground) : look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain ? Ink.Accent : Ink.TextPrimary);
+		Color fallbackInk = customFill != null ? look.colorOf(Ink.AccentForeground) : look.colorOf(tree.isDestructive(handle) ? Ink.Danger : isPlain || isChecked ? Ink.Accent : Ink.TextPrimary);
 		Color ink = tree.foregroundOf(handle) || fallbackInk;
 		Color shown = isPlain ? ink : look.readable(ink, ground);
 		TextView_setTextColor(view, argbOf(share == 0xFF ? shown : shown.withAlpha(share)));

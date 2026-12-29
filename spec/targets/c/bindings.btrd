@@ -635,6 +635,36 @@ irreducible externCopyBytesRangeAt;
 @include("stddef.h", "stdint.h", "string.h")
 irreducible externWriteBytesRangeAt;
 
+@emit("btrc__exec_call0__(({base}), ({entryOffset}))",
+	helpers = "static inline uint64_t btrc__exec_call0__(const uint8_t *base__, int64_t off__) {{\n\tif (base__ == NULL || off__ < 0) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tunion {{\n\t\tuintptr_t addr;\n\t\tuint64_t (*fn)(void);\n\t}} entry__;\n\tentry__.addr = (uintptr_t)(base__ + (size_t)off__);\n\treturn entry__.fn();\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externExecCall0;
+
+@emit("btrc__exec_call1__(({base}), ({entryOffset}), ({a0}))",
+	helpers = "static inline uint64_t btrc__exec_call1__(const uint8_t *base__, int64_t off__, uint64_t a0__) {{\n\tif (base__ == NULL || off__ < 0) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tunion {{\n\t\tuintptr_t addr;\n\t\tuint64_t (*fn)(uint64_t);\n\t}} entry__;\n\tentry__.addr = (uintptr_t)(base__ + (size_t)off__);\n\treturn entry__.fn(a0__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externExecCall1;
+
+@emit("btrc__exec_call2__(({base}), ({entryOffset}), ({a0}), ({a1}))",
+	helpers = "static inline uint64_t btrc__exec_call2__(const uint8_t *base__, int64_t off__, uint64_t a0__, uint64_t a1__) {{\n\tif (base__ == NULL || off__ < 0) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tunion {{\n\t\tuintptr_t addr;\n\t\tuint64_t (*fn)(uint64_t, uint64_t);\n\t}} entry__;\n\tentry__.addr = (uintptr_t)(base__ + (size_t)off__);\n\treturn entry__.fn(a0__, a1__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externExecCall2;
+
+@emit("btrc__exec_call3__(({base}), ({entryOffset}), ({a0}), ({a1}), ({a2}))",
+	helpers = "static inline uint64_t btrc__exec_call3__(const uint8_t *base__, int64_t off__, uint64_t a0__, uint64_t a1__, uint64_t a2__) {{\n\tif (base__ == NULL || off__ < 0) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tunion {{\n\t\tuintptr_t addr;\n\t\tuint64_t (*fn)(uint64_t, uint64_t, uint64_t);\n\t}} entry__;\n\tentry__.addr = (uintptr_t)(base__ + (size_t)off__);\n\treturn entry__.fn(a0__, a1__, a2__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externExecCall3;
+
+@emit("btrc__exec_call4__(({base}), ({entryOffset}), ({a0}), ({a1}), ({a2}), ({a3}))",
+	helpers = "static inline uint64_t btrc__exec_call4__(const uint8_t *base__, int64_t off__, uint64_t a0__, uint64_t a1__, uint64_t a2__, uint64_t a3__) {{\n\tif (base__ == NULL || off__ < 0) {{\n\t\treturn UINT64_C(0);\n\t}}\n\tunion {{\n\t\tuintptr_t addr;\n\t\tuint64_t (*fn)(uint64_t, uint64_t, uint64_t, uint64_t);\n\t}} entry__;\n\tentry__.addr = (uintptr_t)(base__ + (size_t)off__);\n\treturn entry__.fn(a0__, a1__, a2__, a3__);\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externExecCall4;
+
+@emit("btrc__flush_icache__(({base}), ({byteOffset}), ({count}));",
+	helpers = "static inline void btrc__flush_icache__(uint8_t *base__, int64_t off__, int64_t count__) {{\n\tif (base__ == NULL || off__ < 0 || count__ <= 0) {{\n\t\treturn;\n\t}}\n#if defined(__GNUC__) || defined(__clang__)\n\t__builtin___clear_cache((char *)(base__ + (size_t)off__), (char *)(base__ + (size_t)off__ + (size_t)count__));\n#else\n\t(void)base__; (void)off__; (void)count__;\n#endif\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externFlushIcache;
+
 @emit("btrc__cstr_len_at__(({src}), ({byteOffset}), ({maxBytes}))",
 	helpers = "static inline int64_t btrc__cstr_len_at__(const uint8_t *src__, int64_t off__, int64_t max__) {{\n\tif (src__ == NULL || off__ < 0 || max__ <= 0 || (uint64_t)off__ > (uint64_t)SIZE_MAX) {{\n\t\treturn 0;\n\t}}\n\tsize_t rem__ = SIZE_MAX - (size_t)off__;\n\tsize_t cap__ = (uint64_t)max__ > (uint64_t)rem__ ? rem__ : (size_t)max__;\n\treturn {helper.cstrLen}(src__ + (size_t)off__, cap__);\n}}")
 @include("stddef.h", "stdint.h")

@@ -118,7 +118,10 @@ class PaneFit {
 				}
 			}
 		}
-		self.filling.isCovered.value = self.alone != null;
+		bool covered = self.alone != null;
+		if (self.filling.isCovered.peek() != covered) {
+			self.filling.isCovered.value = covered;
+		}
 	}
 
 	/// Places the divider directly over `self.hinge` when a foldable hinge intersects this split cleanly between two open panes.
@@ -145,12 +148,23 @@ class PaneFit {
 		}
 		other.isFitted = true;
 		other.waits = false;
-		other.lineSize.value = Math.max(DIVIDER_SIZE, hingeSpan);
-		other.shown.value = otherExtent;
-		other.hasLine.value = true;
-		other.open.value = true;
+		f64 nextLineSize = Math.max(DIVIDER_SIZE, hingeSpan);
+		if (other.lineSize.peek() != nextLineSize) {
+			other.lineSize.value = nextLineSize;
+		}
+		if (other.shown.peek() != otherExtent) {
+			other.shown.value = otherExtent;
+		}
+		if (!other.hasLine.peek()) {
+			other.hasLine.value = true;
+		}
+		if (!other.open.peek()) {
+			other.open.value = true;
+		}
 		self.alone = null;
-		self.filling.isCovered.value = false;
+		if (self.filling.isCovered.peek()) {
+			self.filling.isCovered.value = false;
+		}
 		return true;
 	}
 
@@ -158,9 +172,17 @@ class PaneFit {
 	private f64 give(Pane pane, f64 spare) {
 		f64 more = pane.isFitted ? Math.min(pane.size.peek() - pane.least, spare) : 0.0;
 		pane.waits = pane.waits && !pane.isFitted;
-		pane.shown.value = !pane.isFitted ? 0.0 : pane === self.alone ? self.room : pane.least + more;
-		pane.hasLine.value = pane.isFitted && pane !== self.alone;
-		pane.open.value = pane.isFitted;
+		f64 nextShown = !pane.isFitted ? 0.0 : pane === self.alone ? self.room : pane.least + more;
+		bool nextLine = pane.isFitted && pane !== self.alone;
+		if (pane.shown.peek() != nextShown) {
+			pane.shown.value = nextShown;
+		}
+		if (pane.hasLine.peek() != nextLine) {
+			pane.hasLine.value = nextLine;
+		}
+		if (pane.open.peek() != pane.isFitted) {
+			pane.open.value = pane.isFitted;
+		}
 		return spare - more;
 	}
 

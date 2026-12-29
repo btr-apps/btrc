@@ -1,0 +1,234 @@
+//! VulkanExtras: Vulkan 1.2/1.3 user query pools, timeline semaphores, and descriptor-indexing bindless tables.
+
+import Library.GPU.Bindless;
+import Library.GPU.Queries;
+import Library.GPU.RawVulkan;
+import Library.GPU.VulkanHelpers;
+
+/// A user-managed `VkQueryPool` for hardware GPU timestamps.
+class VkUserQueryPool {
+	const VkQueryPool handle;
+	const QueryKind kind;
+	const i32 count;
+	bool needsReset = true;
+
+	VkUserQueryPool(VkQueryPool handle, QueryKind kind, i32 count) {
+		self.handle = handle;
+		self.kind = kind;
+		self.count = count;
+	}
+
+	static VkUserQueryPool create(VkDevice dev, QueryKind kind, i32 count) {
+		VkQueryPoolCreateInfo ci = VkQueryPoolCreateInfo();
+		ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+		ci.queryCount = u32(count);
+		VkQueryPool? made = vkCreateQueryPool(dev, ci);
+		if (made == null) {
+			throw StateError("vkCreateQueryPool returned null");
+		}
+		return VkUserQueryPool(made, kind, count);
+	}
+
+	void destroy(VkDevice dev) {
+		vkDestroyQueryPool(dev, self.handle);
+	}
+}
+
+/// A Vulkan 1.2 64-bit timeline semaphore (`VK_SEMAPHORE_TYPE_TIMELINE`).
+class VkTimelineSemaphoreEntry {
+	const VkSemaphore handle;
+	const VkSemaphoreArray waitArray;
+	MemoryRange<u64> waitValue;
+
+	VkTimelineSemaphoreEntry(VkSemaphore handle) {
+		self.handle = handle;
+		VkSemaphoreArray arr = VkSemaphoreArray(1);
+		arr.set(0, handle);
+		self.waitArray = arr;
+		self.waitValue = MemoryRange.allocate<u64>(1);
+	}
+
+	static VkTimelineSemaphoreEntry create(VkDevice dev, u64 initialValue) {
+		VkSemaphoreTypeCreateInfo tci = VkSemaphoreTypeCreateInfo();
+		tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+		tci.initialValue = initialValue;
+		VkSemaphoreCreateInfo ci = VkSemaphoreCreateInfo();
+		ci.pNext = tci;
+		VkSemaphore? made = vkCreateSemaphore(dev, ci);
+		if (made == null) {
+			throw StateError("vkCreateSemaphore (timeline) returned null");
+		}
+		return VkTimelineSemaphoreEntry(made);
+	}
+
+	u64 completedValue(VkDevice dev) {
+		return vkGetSemaphoreCounterValue(dev, self.handle);
+	}
+
+	void signalHost(VkDevice dev, u64 value) {
+		VkSemaphoreSignalInfo si = VkSemaphoreSignalInfo();
+		si.semaphore = self.handle;
+		si.value = value;
+		vkSignalSemaphore(dev, si);
+	}
+
+	bool waitHost(VkDevice dev, u64 value, i64 timeoutNanos) {
+		self.waitValue[0] = value;
+		VkSemaphoreWaitInfo wi = VkSemaphoreWaitInfo();
+		wi.pSemaphores = self.waitArray;
+		wi.pValues = self.waitValue;
+		u64 timeout = timeoutNanos < 0 ? VK_WAIT_FOREVER : u64(timeoutNanos);
+		i32 status = vkWaitSemaphores(dev, wi, timeout);
+		if (status == VK_SUCCESS) {
+			return true;
+		}
+		if (status == VK_TIMEOUT) {
+			return false;
+		}
+		throw vulkanFailure("vkWaitSemaphores", status);
+	}
+
+	void destroy(VkDevice dev) {
+		vkDestroySemaphore(dev, self.handle);
+	}
+}
+
+/// Maps `GPUBindlessKind` to the Vulkan descriptor type for a descriptor-indexed array.
+i32 vkBindlessDescriptorType(GPUBindlessKind kind) {
+	switch (kind) {
+		case GPUBindlessKind.SampledTextures:
+			return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+		case GPUBindlessKind.StorageTextures:
+			return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+		case GPUBindlessKind.Buffers:
+			return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		case GPUBindlessKind.Samplers:
+			return VK_DESCRIPTOR_TYPE_SAMPLER;
+	}
+}
+
+/// A Vulkan 1.2 descriptor-indexing (`UPDATE_AFTER_BIND` + `PARTIALLY_BOUND`) bindless descriptor table.
+class VkBindlessTableEntry {
+	const GPUBindlessTableDesc desc;
+	const i32 descriptorType;
+	const VkDescriptorSetLayout layout;
+	const VkDescriptorPool pool;
+	const VkDescriptorSet descriptorSet;
+	const VkDescriptorSetArray setArray;
+
+	VkBindlessTableEntry(GPUBindlessTableDesc desc, i32 descriptorType, VkDescriptorSetLayout layout, VkDescriptorPool pool, VkDescriptorSet descriptorSet) {
+		self.desc = desc;
+		self.descriptorType = descriptorType;
+		self.layout = layout;
+		self.pool = pool;
+		self.descriptorSet = descriptorSet;
+		VkDescriptorSetArray arr = VkDescriptorSetArray(1);
+		arr.set(0, descriptorSet);
+		self.setArray = arr;
+	}
+
+	static VkBindlessTableEntry create(VkDevice dev, GPUBindlessTableDesc desc) {
+		i32 dtype = vkBindlessDescriptorType(desc.kind);
+		MemoryRange<u32> flags = MemoryRange.allocate<u32>(1);
+		flags[0] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+		VkDescriptorSetLayoutBindingFlagsCreateInfo bfci = VkDescriptorSetLayoutBindingFlagsCreateInfo();
+		bfci.pBindingFlags = flags;
+		VkDescriptorSetLayoutBinding binding = VkDescriptorSetLayoutBinding(1);
+		binding[0].binding = 0;
+		binding[0].descriptorType = dtype;
+		binding[0].descriptorCount = u32(desc.capacity);
+		binding[0].stageFlags = VK_SHADER_STAGES_USED;
+		VkDescriptorSetLayoutCreateInfo lci = VkDescriptorSetLayoutCreateInfo();
+		lci.pNext = bfci;
+		lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+		lci.pBindings = binding;
+		VkDescriptorSetLayout? layout = vkCreateDescriptorSetLayout(dev, lci);
+		if (layout == null) {
+			throw StateError("vkCreateDescriptorSetLayout (bindless) returned null");
+		}
+		VkDescriptorPool? pool = null;
+		try {
+			MemoryRange<VkDescriptorPoolSize> ps = MemoryRange.allocate<VkDescriptorPoolSize>(1);
+			ps[0] = VkDescriptorPoolSize(type = dtype, descriptorCount = u32(desc.capacity));
+			VkDescriptorPoolCreateInfo pci = VkDescriptorPoolCreateInfo();
+			pci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+			pci.maxSets = 1;
+			pci.pPoolSizes = ps;
+			pool = vkCreateDescriptorPool(dev, pci);
+			if (pool == null) {
+				throw StateError("vkCreateDescriptorPool (bindless) returned null");
+			}
+			VkDescriptorSetLayoutArray layouts = VkDescriptorSetLayoutArray(1);
+			layouts.set(0, layout);
+			VkDescriptorSetAllocateInfo ai = VkDescriptorSetAllocateInfo();
+			ai.descriptorPool = pool;
+			ai.pSetLayouts = layouts;
+			VkDescriptorSetArray sets = VkDescriptorSetArray(1);
+			vkAllocateDescriptorSets(dev, ai, sets);
+			VkDescriptorSet? set = sets.at(0);
+			if (set == null) {
+				throw StateError("vkAllocateDescriptorSets (bindless) returned null");
+			}
+			return VkBindlessTableEntry(desc, dtype, layout, pool, set);
+		} catch (IError err) {
+			if (pool != null) {
+				vkDestroyDescriptorPool(dev, pool);
+			}
+			vkDestroyDescriptorSetLayout(dev, layout);
+			throw err;
+		}
+	}
+
+	void setTexture(VkDevice dev, i32 index, VkImageView? view) {
+		if (view == null) {
+			return;
+		}
+		VkDescriptorImageInfo info = VkDescriptorImageInfo();
+		info.imageView = view;
+		info.imageLayout = self.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		VkWriteDescriptorSet w = VkWriteDescriptorSet(1);
+		w[0].dstSet = self.descriptorSet;
+		w[0].dstBinding = 0;
+		w[0].dstArrayElement = u32(index);
+		w[0].descriptorType = self.descriptorType;
+		w[0].pImageInfo = info;
+		vkUpdateDescriptorSets(dev, w, 0);
+	}
+
+	void setBuffer(VkDevice dev, i32 index, VkBuffer? buf, i64 offset, i64 range) {
+		if (buf == null) {
+			return;
+		}
+		VkDescriptorBufferInfo info = VkDescriptorBufferInfo();
+		info.buffer = buf;
+		info.offset = u64(offset);
+		info.range = u64(range);
+		VkWriteDescriptorSet w = VkWriteDescriptorSet(1);
+		w[0].dstSet = self.descriptorSet;
+		w[0].dstBinding = 0;
+		w[0].dstArrayElement = u32(index);
+		w[0].descriptorType = self.descriptorType;
+		w[0].pBufferInfo = info;
+		vkUpdateDescriptorSets(dev, w, 0);
+	}
+
+	void setSampler(VkDevice dev, i32 index, VkSampler? sampler) {
+		if (sampler == null) {
+			return;
+		}
+		VkDescriptorImageInfo info = VkDescriptorImageInfo();
+		info.sampler = sampler;
+		VkWriteDescriptorSet w = VkWriteDescriptorSet(1);
+		w[0].dstSet = self.descriptorSet;
+		w[0].dstBinding = 0;
+		w[0].dstArrayElement = u32(index);
+		w[0].descriptorType = self.descriptorType;
+		w[0].pImageInfo = info;
+		vkUpdateDescriptorSets(dev, w, 0);
+	}
+
+	void destroy(VkDevice dev) {
+		vkDestroyDescriptorPool(dev, self.pool);
+		vkDestroyDescriptorSetLayout(dev, self.layout);
+	}
+}

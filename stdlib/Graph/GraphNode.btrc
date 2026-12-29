@@ -1,0 +1,196 @@
+//! GraphNode: generational `NodeId` handles, `NodeKind`, `IGraphOperator`, user closures, and built-in operators.
+
+import Library.Core.Bytes.Hash;
+import Library.Graph.BlobStore;
+import Library.Graph.GraphValue;
+
+/// Generational handle identifying a node slot inside a `DataGraph`.
+public struct NodeId implements IFormattable, IHashable {
+	/// Zero-based slot index inside the graph, or `-1` for `NodeId.none()`.
+	public const i32 index;
+	/// Monotonic slot reuse generation starting at `1`, or `0` for `NodeId.none()`.
+	public const i32 generation;
+
+	/// Constructs a `NodeId` with slot `index` and `generation`.
+	@noThrow @realtime public NodeId(i32 index = -1, i32 generation = 0) {
+		self.index = index;
+		self.generation = generation;
+	}
+
+	/// Sentinel handle representing no node.
+	@inline @noThrow @realtime public static NodeId none() {
+		return NodeId(-1, 0);
+	}
+
+	/// Whether this handle represents no node.
+	@inline @realtime public bool isNone { get => self.index < 0 || self.generation <= 0; }
+
+	/// Equality on both slot index and generation.
+	@inline @realtime public bool operator ==(NodeId other) {
+		return self.index == other.index && self.generation == other.generation;
+	}
+
+	/// Deterministic 64-bit hash code consistent with `operator ==`.
+	@inline @realtime public u64 hashCode() {
+		return Hash.combine(u64(u32(self.index)), u64(u32(self.generation)));
+	}
+
+	/// Formats this handle as `"index:generation"` or `"none"`.
+	public string toString() {
+		return self.isNone ? "none" : f"{self.index}:{self.generation}";
+	}
+}
+
+/// Role of a node inside a `DataGraph`.
+public enum NodeKind : u8 {
+	/// Constant or mutable input value (or content-addressed blob reference) with no upstream inputs.
+	Leaf = 0,
+	/// Single- or multi-input deterministic transformation operator.
+	Transform = 1,
+	/// Reduction or mixing operator aggregating multiple upstream branches.
+	Aggregate = 2,
+}
+
+/// Pure evaluation contract for transform and aggregate nodes inside a `DataGraph`.
+public interface IGraphOperator {
+	/// Human-readable operator identifier.
+	string name { get; }
+
+	/// Computes the node's output from evaluated `inputs`, node `params`, and content-addressed `blobs`.
+	GraphValue evaluate(Vector<GraphValue> inputs, Map<string, GraphValue> params, BlobStore blobs);
+}
+
+/// Wraps a user-supplied closure as an `IGraphOperator` so custom transforms and aggregations can be defined or swapped at runtime.
+public class FunctionOperator implements IGraphOperator {
+	private const string opName;
+	private Function<GraphValue(Vector<GraphValue>, Map<string, GraphValue>, BlobStore)> fn;
+
+	/// Creates an operator named `name` backed by `fn`.
+	public FunctionOperator(string name, Function<GraphValue(Vector<GraphValue>, Map<string, GraphValue>, BlobStore)> fn) {
+		self.opName = name;
+		self.fn = fn;
+	}
+
+	/// Operator identifier.
+	public string name { get => self.opName; }
+
+	/// Evaluates the wrapped closure.
+	public GraphValue evaluate(Vector<GraphValue> inputs, Map<string, GraphValue> params, BlobStore blobs) {
+		return self.fn(inputs, params, blobs);
+	}
+}
+
+/// Passes through its first input unchanged, or `GraphValue.Empty` when given no inputs.
+public class IdentityOperator implements IGraphOperator {
+	/// Creates an identity operator.
+	public IdentityOperator() {}
+
+	/// Operator identifier (`"identity"`).
+	public string name { get => "identity"; }
+
+	/// Returns `inputs[0]` if present, otherwise `GraphValue.Empty`.
+	public GraphValue evaluate(Vector<GraphValue> inputs, Map<string, GraphValue> params, BlobStore blobs) {
+		return inputs.isEmpty ? GraphValue.Empty : inputs[0];
+	}
+}
+
+/// Sums numeric (`Float` or `Int`) inputs with an optional `"bias"` parameter and optional `"scale"` parameter.
+public class SumFloatOperator implements IGraphOperator {
+	/// Creates a floating-point sum operator.
+	public SumFloatOperator() {}
+
+	/// Operator identifier (`"sum_float"`).
+	public string name { get => "sum_float"; }
+
+	/// Computes `(sum(inputs) * scale) + bias`.
+	public GraphValue evaluate(Vector<GraphValue> inputs, Map<string, GraphValue> params, BlobStore blobs) {
+		f64 total = 0.0;
+		for item in inputs {
+			f64? v = GraphValues.asFloat(item);
+			if (v != null) {
+				total += v;
+			}
+		}
+		f64 scale = GraphValues.asFloat(params["scale"]) || 1.0;
+		f64 bias = GraphValues.asFloat(params["bias"]) || 0.0;
+		return GraphValue.Float(total * scale + bias);
+	}
+}
+
+/// Averages numeric scalar inputs or equal-length float sample lists, scaled by an optional `"gain"` parameter.
+public class MixAudioAverageOperator implements IGraphOperator {
+	/// Creates an audio averaging mix operator.
+	public MixAudioAverageOperator() {}
+
+	/// Operator identifier (`"mix_audio_average"`).
+	public string name { get => "mix_audio_average"; }
+
+	/// Mixes scalar numbers into `GraphValue.Float` or float sample vectors into `GraphValue.List`.
+	public GraphValue evaluate(Vector<GraphValue> inputs, Map<string, GraphValue> params, BlobStore blobs) {
+		if (inputs.isEmpty) {
+			return GraphValue.Empty;
+		}
+		f64 gain = GraphValues.asFloat(params["gain"]) || 1.0;
+		Vector<GraphValue>? firstList = GraphValues.asList(inputs[0]);
+		if (firstList != null) {
+			i64 frames = firstList.length;
+			Vector<f64> accum = Vector<f64>(frames);
+			for (i64 i = 0; i < frames; i += 1) {
+				accum.push(0.0);
+			}
+			i64 active = 0;
+			for input in inputs {
+				Vector<GraphValue>? samples = GraphValues.asList(input);
+				if (samples == null) {
+					continue;
+				}
+				active += 1;
+				i64 limit = Math.min(frames, samples.length);
+				for (i64 i = 0; i < limit; i += 1) {
+					f64? sample = GraphValues.asFloat(samples[i]);
+					if (sample != null) {
+						accum[i] = accum[i] + sample;
+					}
+				}
+			}
+			f64 norm = active > 0 ? gain / f64(active) : 0.0;
+			Vector<GraphValue> mixed = Vector<GraphValue>(frames);
+			for (i64 i = 0; i < frames; i += 1) {
+				mixed.push(GraphValue.Float(accum[i] * norm));
+			}
+			return GraphValue.List(mixed);
+		}
+		f64 sum = 0.0;
+		i64 count = 0;
+		for input in inputs {
+			f64? sample = GraphValues.asFloat(input);
+			if (sample != null) {
+				sum += sample;
+				count += 1;
+			}
+		}
+		return count == 0 ? GraphValue.Empty : GraphValue.Float((sum / f64(count)) * gain);
+	}
+}
+
+/// Concatenates text inputs joined by an optional `"separator"` parameter.
+public class ConcatTextOperator implements IGraphOperator {
+	/// Creates a text concatenation operator.
+	public ConcatTextOperator() {}
+
+	/// Operator identifier (`"concat_text"`).
+	public string name { get => "concat_text"; }
+
+	/// Joins all `GraphValue.Text` inputs with `params["separator"]` (default `""`).
+	public GraphValue evaluate(Vector<GraphValue> inputs, Map<string, GraphValue> params, BlobStore blobs) {
+		string sep = GraphValues.asText(params["separator"]) || "";
+		Vector<string> parts = [];
+		for input in inputs {
+			string? text = GraphValues.asText(input);
+			if (text != null) {
+				parts.push(text);
+			}
+		}
+		return GraphValue.Text(string.join(parts, sep));
+	}
+}

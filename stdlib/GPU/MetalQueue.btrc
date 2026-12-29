@@ -9,6 +9,7 @@ import Library.GPU.FormatMath;
 import Library.GPU.FrameClock;
 import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
+import Library.GPU.MetalSync;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
 
@@ -254,6 +255,28 @@ class MetalCommandBatch {
 	MTLObject beginRenderEncoder(MTLObject renderPassDescriptor) {
 		self.endActiveEncoder();
 		return self.opened(MTLCommandBuffer_renderCommandEncoderWithDescriptor(self.ensureCommandBuffer(), renderPassDescriptor), MetalEncoderKind.Render, "a render pass");
+	}
+
+	MTLObject beginComputeEncoderWithDescriptor(MTLObject computePassDescriptor) {
+		self.endActiveEncoder();
+		return self.opened(MTLCommandBuffer_computeCommandEncoderWithDescriptor(self.ensureCommandBuffer(), computePassDescriptor), MetalEncoderKind.Compute, "a compute pass");
+	}
+
+	MTLObject beginBlitEncoderWithDescriptor(MTLObject blitPassDescriptor) {
+		self.endActiveEncoder();
+		return self.opened(MTLCommandBuffer_blitCommandEncoderWithDescriptor(self.ensureCommandBuffer(), blitPassDescriptor), MetalEncoderKind.Blit, "a blit timestamp pass");
+	}
+
+	/// Encodes a GPU wait on `event` for `value` before any subsequent encoders in this command buffer execute.
+	void encodeWaitEvent(MTLObject event, u64 value) {
+		self.endActiveEncoder();
+		MTLCommandBuffer_encodeWaitForEvent_value(self.ensureCommandBuffer(), event, value);
+	}
+
+	/// Encodes a GPU signal of `event` to `value` after all prior encoders in this command buffer complete.
+	void encodeSignalEvent(MTLObject event, u64 value) {
+		self.endActiveEncoder();
+		MTLCommandBuffer_encodeSignalEvent_value(self.ensureCommandBuffer(), event, value);
 	}
 
 	MTLObject computeEncoder() {

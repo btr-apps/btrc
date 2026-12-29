@@ -1,7 +1,7 @@
 //! A thread can give a text that it makes to a queue.
 
-import Library.Core.Concurrency.BlockingQueue;
-import Library.Testing.Test;
+import Library.Core.Concurrency.{BlockingQueue, MainQueue};
+import Library.Testing.{Expect, Measure, Test};
 
 string text(i64 i) {
 	return f"{i + 1}";
@@ -24,4 +24,47 @@ string text(i64 i) {
 	while (q.length > 0) {
 		Console.print(q.pop() || "none");
 	}
+}
+
+@test void steadyStateBlockingQueueAndMainQueueAllocateNothing() {
+	BlockingQueue<i64> q = BlockingQueue<i64>();
+	for (i64 i = 0; i < 8; i += 1) {
+		q.push(i);
+	}
+	for (i64 i = 0; i < 8; i += 1) {
+		Expect.equal(q.tryPop() || -1, i);
+	}
+
+	i64 beforeQueue = Measure.allocations();
+	i64 sum = 0;
+	for (i64 i = 0; i < 1000; i += 1) {
+		Expect.isTrue(q.push(i));
+		Expect.isTrue(q.tryPush(i + 1));
+		Expect.isFalse(q.isClosed);
+		sum += q.tryPop() || 0;
+		sum += q.tryPop() || 0;
+	}
+	Expect.equal(Measure.allocations() - beforeQueue, 0);
+	Expect.equal(sum, 1000000);
+
+	i64 received = 0;
+	MainQueue<i64> mainQ = MainQueue<i64>((v) => {
+		received += v;
+	});
+	MainSender<i64> sender = mainQ.sender;
+	// Warm the underlying ring buffers in MainPosts and MainValues.
+	for (i64 i = 0; i < 8; i += 1) {
+		Expect.isTrue(sender.send(1));
+	}
+	Expect.equal(MainThread.takeAtOnce(), 8);
+	Expect.equal(received, 8);
+
+	i64 beforeMain = Measure.allocations();
+	for (i64 i = 0; i < 500; i += 1) {
+		Expect.isTrue(sender.send(1));
+		Expect.equal(MainThread.takeAtOnce(), 1);
+	}
+	Expect.equal(Measure.allocations() - beforeMain, 0);
+	Expect.equal(received, 508);
+	mainQ.close();
 }

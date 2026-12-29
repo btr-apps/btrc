@@ -7,7 +7,7 @@ import Library.Image.{Color, Image};
 import Library.UI.Backends.{RoundedBox, SoftwarePath};
 import Library.UI.BitmapFont;
 import Library.UI.Layout.{TextLines, TextMeasurer};
-import Library.UI.ThemeCatalog;
+import Library.UI.{Theme, ThemeCatalog};
 import Library.UI.View.{Canvas, ImageFit, Paint};
 
 const f64 ALPHA_EPS = 0.001;
@@ -234,11 +234,20 @@ public class SoftwarePainter {
 
 	/// Draws the shapes of a canvas in the view at `view`, which cuts them off.
 	void shapes(Canvas canvas, Rect view, ThemeMode theme, f64 opacity) {
-		self.shapesWith(canvas, view, (ink) => themeColor(theme, ink), opacity);
+		self.shapesResolved(canvas, view, theme, null, null, opacity);
+	}
+
+	/// Draws the shapes of `canvas` inside `view` using `mode` and optional app `ownTheme` without closure allocations.
+	public void shapesIn(Canvas canvas, Rect view, ThemeMode mode, Theme? ownTheme, f64 opacity) {
+		self.shapesResolved(canvas, view, mode, ownTheme, null, opacity);
 	}
 
 	/// Draws the shapes of `canvas` inside `view` using `colorOf` to resolve theme inks.
 	public void shapesWith(Canvas canvas, Rect view, @ui Function<Color(Ink)> colorOf, f64 opacity) {
+		self.shapesResolved(canvas, view, ThemeMode.Dark, null, colorOf, opacity);
+	}
+
+	private void shapesResolved(Canvas canvas, Rect view, ThemeMode mode, Theme? ownTheme, @ui Function<Color(Ink)>? colorOf, f64 opacity) {
 		PixelClip around = self.clip;
 		self.clip = around.within(view, self.scale);
 		self.clipStack.clear();
@@ -270,7 +279,7 @@ public class SoftwarePainter {
 				}
 				continue;
 			}
-			Color ink = shape.colorWith(colorOf);
+			Color ink = shape.paint.kind != PaintKind.Ink ? shape.paint.from : colorOf != null ? colorOf(shape.ink) : (ownTheme?.colorOf(shape.ink, mode) || themeColor(mode, shape.ink));
 			Point shift = Point(view.x + offset.x, view.y + offset.y);
 			Point from = Point(shift.x + shape.from.x, shift.y + shape.from.y);
 			Point to = Point(shift.x + shape.to.x, shift.y + shape.to.y);
@@ -297,7 +306,10 @@ public class SoftwarePainter {
 				case ShapeKind.Text:
 					PixelClip cut = self.clip;
 					self.clip = cut.within(area, self.scale);
-					self.text(canvas.texts[shape.content], area.x, area.y + (area.height - f64(BITMAP_FONT_HEIGHT)) * 0.5, area.width, ink, opacity);
+					string label = canvas.texts[shape.content];
+					f64 textW = f64(label.length * BITMAP_FONT_ADVANCE);
+					f64 x = area.x + SoftwarePainter.shareBefore(shape.textAlign) * Math.max(0.0, area.width - textW);
+					self.text(label, x, area.y + (area.height - f64(BITMAP_FONT_HEIGHT)) * 0.5, area.right - x, ink, opacity);
 					self.clip = cut;
 				case ShapeKind.Picture:
 					self.picture(canvas.pictures[shape.content], area, ImageFit.Stretch, 0.0, ink.withAlpha(0), ink, 0.0, opacity);

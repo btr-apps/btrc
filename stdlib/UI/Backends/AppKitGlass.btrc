@@ -1,6 +1,7 @@
 //! AppKitGlass: macOS 26+ Liquid Glass containers, capsule control shapes, and corner clamping helpers.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.Geometry.Rect;
 import Library.Image.Color;
 import Library.UI.Backends.{AppKitControls, AppKitLook, AppKitPeers};
 import Library.UI.ControlCatalog;
@@ -108,33 +109,35 @@ void applyGlassSegments(NSView view, bool tabs, f64 wantedH) {
 	}
 }
 
-/// Configures capsule Liquid Glass border shape and control sizing on an `NSSearchField`.
+/// Configures native control sizing on an `NSSearchField` while keeping its dark-mode background transparent.
 void applyGlassSearchField(NSView view, f64 wantedH) {
+	NSTextField_setDrawsBackground(view, false);
 	if (hasAppKitGlass()) {
-		// `NSTextField.borderShape` was introduced in macOS 26.1 (not in the macOS 26.4 SDK headers), so guard at runtime and pass 64-bit `NSInteger`.
-		if (respondsTo(view, "setBorderShape:")) {
-			NSView_setValue_forKey(view, NSNumber_numberWithInteger(NSControlBorderShapeCapsule()), makeAppKitString("borderShape"));
-		}
 		NSControl_setControlSize(view, wantedH >= 34.0 ? NSControlSizeExtraLarge() : wantedH >= 27.0 ? NSControlSizeLarge() : NSControlSizeRegular());
 	} else if (wantedH >= 27.0) {
 		NSControl_setControlSize(view, NSControlSizeLarge());
 	}
 }
 
-/// Keeps glass corner radii and `Corner.Full` pill radii clamped to live arranged dimensions.
-void syncArrangedCorners(ViewTree? tree, Handle<View> handle, ControlKind kind, NSView view, f64 width, f64 height, NSView? content = null) {
+/// Keeps glass corner radii and `Corner.Full` pill radii clamped to live arranged dimensions without redundant layer lookups.
+void syncArrangedCorners(ViewTree? tree, Handle<View> handle, ControlKind kind, NSView view, f64 width, f64 height, NSView? content = null, Rect? prevRect = null) {
 	if (tree == null || !tree.isValid(handle)) {
+		return;
+	}
+	if (prevRect != null && prevRect.width == width && prevRect.height == height) {
 		return;
 	}
 	f64 rawRadius = tree.cornerRadiusOf(handle);
 	if (isGlassView(kind)) {
 		f64 clamped = clampCornerRadius(rawRadius, width, height);
-		NSGlassEffectView_setCornerRadius(view, clamped);
-		if (content != null) {
-			CALayer? contentLayer = NSView_layer(content);
-			if (contentLayer != null) {
-				CALayer_setCornerRadius(contentLayer, clamped);
-				CALayer_setMasksToBounds(contentLayer, clamped > 0.0);
+		if (rawRadius > 0.0 || prevRect == null) {
+			NSGlassEffectView_setCornerRadius(view, clamped);
+			if (content != null && clamped > 0.0) {
+				CALayer? contentLayer = NSView_layer(content);
+				if (contentLayer != null) {
+					CALayer_setCornerRadius(contentLayer, clamped);
+					CALayer_setMasksToBounds(contentLayer, true);
+				}
 			}
 		}
 	} else if (rawRadius >= FULL_CORNER * 0.5) {
@@ -145,15 +148,51 @@ void syncArrangedCorners(ViewTree? tree, Handle<View> handle, ControlKind kind, 
 	}
 }
 
-/// Whether any live peer in `peers` uses an `NSGlassEffectView` that requires `cacheDisplayInRect` capture.
-bool windowHasGlass(HandleMap<View, NodePeer> peers) {
-	if (!hasAppKitGlass()) {
-		return false;
-	}
-	for peer in peers.slots {
-		if (peer != null && isGlassView(peer.kind)) {
-			return true;
+/// Whether `node` and all of its ancestors in `tree` are currently visible.
+bool isPeerShown(ViewTree tree, Handle<View> node) {
+	Handle<View> cur = node;
+	while (!cur.isNone && tree.isValid(cur)) {
+		if (!tree.isVisible(cur)) {
+			return false;
 		}
+		cur = tree.parentOf(cur);
 	}
-	return false;
+	return true;
+}
+
+/// Union bounding rect of every effectively visible `NSGlassEffectView` peer in `peers`, expanded for elevation shadows and clamped to `(logW, logH)`.
+/// Returns `null` when no visible glass peer exists so capture can stay on the fast `CALayer.renderInContext:` path.
+Rect? visibleGlassBounds(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlace> places, ViewTree? tree, f64 logW, f64 logH) {
+	if (!hasAppKitGlass()) {
+		return null;
+	}
+	bool found = false;
+	f64 minX = logW;
+	f64 minY = logH;
+	f64 maxX = 0.0;
+	f64 maxY = 0.0;
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		Handle<View> node = peers.handleAt(slot);
+		NodePeer? peer = node.isNone ? null : peers[node];
+		if (peer == null || !isGlassView(peer.kind)) {
+			continue;
+		}
+		if (tree != null && tree.isValid(node) && !isPeerShown(tree, node)) {
+			continue;
+		}
+		Rect? r = places[node].rect;
+		if (r == null || r.width < 1.0 || r.height < 1.0) {
+			return Rect(0.0, 0.0, logW, logH);
+		}
+		f64 margin = peer.kind == ControlKind.Dialog || peer.kind == ControlKind.Popover ? 28.0 : 4.0;
+		minX = Math.min(minX, Math.max(0.0, r.x - margin));
+		minY = Math.min(minY, Math.max(0.0, r.y - margin));
+		maxX = Math.max(maxX, Math.min(logW, r.x + r.width + margin));
+		maxY = Math.max(maxY, Math.min(logH, r.y + r.height + margin));
+		found = true;
+	}
+	if (!found || maxX <= minX || maxY <= minY) {
+		return null;
+	}
+	return Rect(minX, minY, maxX - minX, maxY - minY);
 }

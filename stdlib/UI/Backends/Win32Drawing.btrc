@@ -471,7 +471,7 @@ class Win32Painter {
 					case ShapeKind.Line:
 						self.line(place.origin, Point(shift.x + shape.to.x, shift.y + shape.to.y), shape.width, ink, opacity);
 					case ShapeKind.Text:
-						self.canvasText(content.textOf(canvas.texts[shape.content], colors.fontOf(shape.font)), place, ink, opacity);
+						self.canvasText(content.textOf(canvas.texts[shape.content], shape.customFont || colors.fontOf(shape.font)), shape.textAlign, place, ink, opacity);
 					case ShapeKind.Picture:
 						self.picture(content.pictureOf(canvas.pictures[shape.content]), place, false, opacity);
 					case ShapeKind.Wave:
@@ -525,13 +525,14 @@ class Win32Painter {
 		}
 	}
 
-	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void canvasText(SetText text, Rect area, Color ink, f64 opacity) {
+	/// Writes `text` in the middle of the height of `area`, aligned horizontally by `align`, which cuts it off.
+	private void canvasText(SetText text, TextAlign align, Rect area, Color ink, f64 opacity) {
 		if (area.isEmpty || text.text.isEmpty) {
 			return;
 		}
+		f64 x = align == TextAlign.Center ? area.x + (area.width - text.naturalWidth) * 0.5 : align == TextAlign.End ? area.right - text.naturalWidth : area.x;
 		self.clip(area);
-		self.text(text, Point(area.x, area.y + (area.height - text.font.lineHeight) * 0.5), ink, opacity);
+		self.text(text, Point(x, area.y + (area.height - text.font.lineHeight) * 0.5), ink, opacity);
 		self.unclip();
 	}
 

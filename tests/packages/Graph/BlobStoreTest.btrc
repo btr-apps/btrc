@@ -1,0 +1,108 @@
+//! Tests for `BlobHash`, `BlobStore`, and `GraphValue` serialization and deep equality.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Graph.{BlobStore, GraphValue};
+import Library.Testing.Expect;
+
+@test void blobHashAndDedupStore() {
+	BlobStore store = BlobStore(1024);
+	MemoryRange<u8> a = "hello-audio-stem".toBytes();
+	MemoryRange<u8> b = "hello-audio-stem".toBytes();
+	MemoryRange<u8> c = "different-stem".toBytes();
+
+	BlobHash h1 = store.put(a);
+	BlobHash h2 = store.put(b);
+	BlobHash h3 = store.put(c);
+
+	Expect.equal(h1, h2);
+	Expect.notEqual(h1, h3);
+	Expect.equal(h1.toHex().length, 64);
+	Expect.equal(BlobHash.fromHex(h1.toHex()), h1);
+	Expect.equal(h1.bytes().length, 32);
+	Expect.equal(store.length, 2);
+	Expect.equal(store.usedBytes, a.length + c.length);
+	Expect.isTrue(store.has(h1));
+
+	// Returned bytes are defensive copies; mutating caller slice does not corrupt stored blob.
+	MemoryRange<u8> got = Expect.notNull(store.get(h1));
+	Expect.equal(got, a);
+	got[0] = u8('X');
+	MemoryRange<u8> gotAgain = Expect.notNull(store.get(h1));
+	Expect.equal(gotAgain, a);
+}
+
+@test void blobStoreVerifiedPutRejectsCorruption() {
+	BlobStore store = BlobStore(1024);
+	MemoryRange<u8> good = "clean-pcm-frame-data".toBytes();
+	BlobHash expected = BlobHash.fromBytes(good);
+
+	MemoryRange<u8> tampered = good.clone();
+	tampered[4] = tampered[4] ^ u8(1);
+
+	Expect.throws(() => {
+		store.putVerified(expected, tampered);
+	}, "integrity");
+	Expect.isFalse(store.has(expected));
+
+	store.putVerified(expected, good);
+	Expect.isTrue(store.has(expected));
+	Expect.equal(Expect.notNull(store.get(expected)), good);
+}
+
+@test void blobStoreLruEvictionAndMissingDiff() {
+	BlobStore store = BlobStore(20);
+	MemoryRange<u8> b1 = "1234567890".toBytes();
+	MemoryRange<u8> b2 = "abcdefghij".toBytes();
+	MemoryRange<u8> b3 = "ABCDEFGHIJ".toBytes();
+
+	BlobHash h1 = store.put(b1);
+	BlobHash h2 = store.put(b2);
+	Expect.equal(store.usedBytes, 20);
+	Expect.equal(store.evictions, 0);
+
+	// Touch h1 so h2 becomes least recently used.
+	Expect.notNull(store.get(h1));
+	BlobHash h3 = store.put(b3);
+
+	Expect.isTrue(store.has(h1));
+	Expect.isFalse(store.has(h2));
+	Expect.isTrue(store.has(h3));
+	Expect.equal(store.evictions, 1);
+	Expect.equal(store.usedBytes, 20);
+
+	// Missing diff deduplicates requested hashes and preserves order.
+	BlobHash h4 = BlobHash.fromBytes("unfetched-blob".toBytes());
+	Vector<BlobHash> missing = store.missing([h1, h2, h4, h2, h3, h4]);
+	Expect.equalItems(missing, [h2, h4]);
+
+	// Oversized blob throws cleanly without corrupting budget.
+	Expect.throws(() => {
+		store.put(MemoryRange.allocate<u8>(25));
+	}, "budget");
+}
+
+@test void graphValueBinaryRoundTripAndDeepEquals() {
+	BlobHash h = BlobHash.fromBytes("blob-payload".toBytes());
+	Map<string, GraphValue> rec = Map<string, GraphValue>();
+	rec["empty"] = GraphValue.Empty;
+	rec["flag"] = GraphValue.Bool(true);
+	rec["count"] = GraphValue.Int(-42);
+	rec["gain"] = GraphValue.Float(0.75);
+	rec["title"] = GraphValue.Text("Lead Guitar");
+	rec["blob"] = GraphValue.Blob(h);
+	rec["raw"] = GraphValue.Bytes("xyz".toBytes());
+	rec["items"] = GraphValue.List([GraphValue.Int(1), GraphValue.Text("two"), GraphValue.Bool(false)]);
+
+	GraphValue original = GraphValue.Record(rec);
+	ByteWriter writer = ByteWriter();
+	GraphValues.encode(original, writer);
+	ByteReader reader = ByteReader(writer.toMemoryRange());
+	GraphValue decoded = GraphValues.decode(reader);
+
+	Expect.isTrue(reader.isEOF);
+	Expect.isTrue(GraphValues.equals(original, decoded));
+
+	Map<string, GraphValue> different = Map<string, GraphValue>();
+	different["count"] = GraphValue.Int(99);
+	Expect.isFalse(GraphValues.equals(original, GraphValue.Record(different)));
+}

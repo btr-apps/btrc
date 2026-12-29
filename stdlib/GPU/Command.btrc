@@ -2,8 +2,10 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.TransientMemory;
@@ -35,6 +37,8 @@ public enum GPUCommand {
 	EndRenderPass,
 	/// Starts a compute pass.
 	BeginComputePass,
+	/// Starts a compute pass with pass-level timestamp writes at `index` in the command buffer's list.
+	BeginComputePassWithTimestamps(i32 index),
 	/// Ends the compute pass.
 	EndComputePass,
 	/// Draws with this pipeline from here on.
@@ -43,6 +47,8 @@ public enum GPUCommand {
 	SetComputePipeline(Handle<GPUComputePipeline> pipelineId),
 	/// Gives the shaders of `stages` this buffer at `slot`, from `offset` on.
 	BindBuffer(i32 slot, Handle<GPUBuffer> bufferId, i64 offset, u32 stages),
+	/// Gives the shaders of `stages` this bindless descriptor table at `slot`.
+	BindBindlessTable(i32 slot, Handle<GPUBindlessTable> tableId, u32 stages),
 	/// Gives the shaders of `stages` this texture at `slot`.
 	BindTexture(i32 slot, Handle<GPUTexture> textureId, u32 stages),
 	/// Gives the shaders of `stages` this sampler at `slot`.
@@ -67,8 +73,26 @@ public enum GPUCommand {
 	Draw(i32 vertexCount, i32 instanceCount, i32 firstVertex, i32 firstInstance),
 	/// Draws the vertices that the index buffer names, each number plus `baseVertex`.
 	DrawIndexed(i32 indexCount, i32 instanceCount, i32 firstIndex, i32 baseVertex, i32 firstInstance),
+	/// Draws vertices whose arguments are read by the GPU from `indirectBufferId` at `indirectOffset`.
+	DrawIndirect(Handle<GPUBuffer> indirectBufferId, i64 indirectOffset),
+	/// Draws indexed vertices whose arguments are read by the GPU from `indirectBufferId` at `indirectOffset`.
+	DrawIndexedIndirect(Handle<GPUBuffer> indirectBufferId, i64 indirectOffset),
+	/// Executes up to `maxDrawCount` indirect draws whose count comes from `countBufferId` at `countOffset`.
+	DrawIndirectCount(Handle<GPUBuffer> indirectBufferId, i64 indirectOffset, Handle<GPUBuffer> countBufferId, i64 countOffset, i32 maxDrawCount, i32 stride),
+	/// Executes up to `maxDrawCount` indexed indirect draws whose count comes from `countBufferId` at `countOffset`.
+	DrawIndexedIndirectCount(Handle<GPUBuffer> indirectBufferId, i64 indirectOffset, Handle<GPUBuffer> countBufferId, i64 countOffset, i32 maxDrawCount, i32 stride),
+	/// Executes a mesh (and optional task/object) shader grid of `groupsX` by `groupsY` by `groupsZ`.
+	DrawMeshTasks(i32 groupsX, i32 groupsY, i32 groupsZ),
+	/// Executes a mesh (and optional task/object) shader grid read from `indirectBufferId` at `indirectOffset`.
+	DrawMeshTasksIndirect(Handle<GPUBuffer> indirectBufferId, i64 indirectOffset),
 	/// Runs the compute pipeline for this many groups in each direction.
 	Dispatch(i32 groupsX, i32 groupsY, i32 groupsZ),
+	/// Runs the compute pipeline for group counts read by the GPU from `indirectBufferId` at `indirectOffset`.
+	DispatchIndirect(Handle<GPUBuffer> indirectBufferId, i64 indirectOffset),
+	/// Writes a hardware GPU timestamp into `queryPoolId` at `queryIndex`.
+	WriteTimestamp(Handle<GPUQueryPool> queryPoolId, i32 queryIndex),
+	/// Resolves `queryCount` 64-bit query values starting at `firstQuery` into `dstBufferId` at `dstOffset`.
+	ResolveQueryPool(Handle<GPUQueryPool> queryPoolId, i32 firstQuery, i32 queryCount, Handle<GPUBuffer> dstBufferId, i64 dstOffset),
 	/// Copies bytes.
 	CopyBufferToBuffer(Handle<GPUBuffer> srcBufferId, i64 srcOffset, Handle<GPUBuffer> dstBufferId, i64 dstOffset, i64 byteCount),
 	/// Copies rows of pixels into a texture.
@@ -90,6 +114,8 @@ public enum GPUCommand {
 			return "endRenderPass";
 		case GPUCommand.BeginComputePass:
 			return "beginComputePass";
+		case GPUCommand.BeginComputePassWithTimestamps(_):
+			return "beginComputePass";
 		case GPUCommand.EndComputePass:
 			return "endComputePass";
 		case GPUCommand.SetRenderPipeline(_):
@@ -98,6 +124,8 @@ public enum GPUCommand {
 			return "setComputePipeline";
 		case GPUCommand.BindBuffer(_, _, _, _):
 			return "bindBuffer";
+		case GPUCommand.BindBindlessTable(_, _, _):
+			return "bindBindlessTable";
 		case GPUCommand.BindTexture(_, _, _):
 			return "bindTexture";
 		case GPUCommand.BindSampler(_, _, _):
@@ -122,8 +150,26 @@ public enum GPUCommand {
 			return "draw";
 		case GPUCommand.DrawIndexed(_, _, _, _, _):
 			return "drawIndexed";
+		case GPUCommand.DrawIndirect(_, _):
+			return "drawIndirect";
+		case GPUCommand.DrawIndexedIndirect(_, _):
+			return "drawIndexedIndirect";
+		case GPUCommand.DrawIndirectCount(_, _, _, _, _, _):
+			return "drawIndirectCount";
+		case GPUCommand.DrawIndexedIndirectCount(_, _, _, _, _, _):
+			return "drawIndexedIndirectCount";
+		case GPUCommand.DrawMeshTasks(_, _, _):
+			return "drawMeshTasks";
+		case GPUCommand.DrawMeshTasksIndirect(_, _):
+			return "drawMeshTasksIndirect";
 		case GPUCommand.Dispatch(_, _, _):
 			return "dispatch";
+		case GPUCommand.DispatchIndirect(_, _):
+			return "dispatchIndirect";
+		case GPUCommand.WriteTimestamp(_, _):
+			return "writeTimestamp";
+		case GPUCommand.ResolveQueryPool(_, _, _, _, _):
+			return "resolveQueryPool";
 		case GPUCommand.CopyBufferToBuffer(_, _, _, _, _):
 			return "copyBufferToBuffer";
 		case GPUCommand.CopyBufferToTexture(_, _):
@@ -150,6 +196,7 @@ class CommandList {
 	// The passes up to `passCount`. Those behind it are from earlier frames, whose lists of colors are used again.
 	const Vector<RenderPassDesc> passes = [];
 	i64 passCount = 0;
+	const Vector<GPUPassTimestampWrites> computeTimestamps = [];
 	MemoryRange<u8> pushBytes = MemoryRange.allocate<u8>(INITIAL_PUSH_BYTES);
 	i64 pushUsed = 0;
 	const Vector<PushPlace> pushes = [];
@@ -172,6 +219,7 @@ class CommandList {
 		self.isSpent = false;
 		self.commands.clear();
 		self.passCount = 0;
+		self.computeTimestamps.clear();
 		self.pushUsed = 0;
 		self.pushes.clear();
 		self.partsRequested = 0;
@@ -181,6 +229,7 @@ class CommandList {
 	/// The encoder gets this list back when it gives `recorded` away. Make room now to record the same frame again.
 	void reserveLike(CommandList recorded) {
 		self.commands.reserve(recorded.commands.length);
+		self.computeTimestamps.reserve(recorded.computeTimestamps.length);
 		self.pushes.reserve(recorded.pushes.length);
 		self.parts.reserve(Math.max(recorded.parts.length, recorded.partsRequested));
 		self.reservePasses(recorded.passCount);
@@ -195,6 +244,7 @@ class CommandList {
 		self.reserveLike(other);
 		self.commands.exchangeWith(other.commands);
 		self.passes.exchangeWith(other.passes);
+		self.computeTimestamps.exchangeWith(other.computeTimestamps);
 		self.pushes.exchangeWith(other.pushes);
 		self.parts.exchangeWith(other.parts);
 		var (passCount, pushBytes, pushUsed, counts) = (self.passCount, self.pushBytes, self.pushUsed, self.counts);
@@ -258,15 +308,21 @@ class CommandList {
 		}
 	}
 
-	/// Adds a render pass with this depth attachment, and returns its list of colors, which is empty.
-	Vector<ColorAttachmentDesc> addPass(DepthStencilAttachmentDesc? depth) {
+	/// Adds a render pass with this depth attachment and optional timestamps, and returns its list of colors, which is empty.
+	Vector<ColorAttachmentDesc> addPass(DepthStencilAttachmentDesc? depth, GPUPassTimestampWrites? timestamps = null) {
 		i64 at = self.passCount;
 		self.reservePasses(at + 1);
 		Vector<ColorAttachmentDesc> colors = self.passes[at].colorAttachments;
 		colors.clear();
-		self.passes[at] = RenderPassDesc(colors, depth);
+		self.passes[at] = RenderPassDesc(colors, depth, timestamps);
 		self.passCount = at + 1;
 		return colors;
+	}
+
+	/// Adds compute pass timestamp writes and returns their index.
+	i32 addComputeTimestamps(GPUPassTimestampWrites writes) {
+		self.computeTimestamps.push(writes);
+		return i32(self.computeTimestamps.length - 1);
 	}
 
 	/// Copies `bytes`, and returns the number that a command names them by.

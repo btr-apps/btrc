@@ -493,6 +493,16 @@ void syncControl(ViewTree tree, Handle<View> node, ControlKind kind, GtkObject w
 				gtk_widget_remove_css_class(widget, "link");
 			}
 		}
+		if ((dirtyMask & (PROP_BIT_CHECKED | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_LINK)) != 0) {
+			bool isChecked = tree.isChecked(node) && tree.backgroundOf(node) == null && !tree.isDestructive(node) && addressOf(tree, node).isEmpty;
+			if (isChecked) {
+				gtk_widget_add_css_class(widget, "suggested-action");
+				gtk_widget_add_css_class(widget, "btrc-checked");
+			} else {
+				gtk_widget_remove_css_class(widget, "suggested-action");
+				gtk_widget_remove_css_class(widget, "btrc-checked");
+			}
+		}
 	} else if (kind == ControlKind.NumberField) {
 		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE)) != 0 && tree.maxValueOf(node) > tree.minValueOf(node)) {
 			gtk_spin_button_set_range(widget, tree.minValueOf(node), tree.maxValueOf(node));

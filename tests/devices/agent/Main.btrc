@@ -251,7 +251,9 @@ void keep(TCPStream stream, string path, i64 size) {
 	i64 now = Clock.unixSeconds();
 	for each in Directory.list(folder) {
 		if (now - File.info(each.path).modifiedSec > KEPT_SECONDS) {
-			Directory.removeAll(each.path);
+			try {
+				Directory.removeAll(each.path);
+			} catch (PlatformError ignored) {}
 		}
 	}
 	string fresh = f"{path}.{Process.pid()}.exe";

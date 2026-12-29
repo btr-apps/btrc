@@ -1,0 +1,127 @@
+//! VirtualArena: page-aligned, demand-paged virtual memory arena for flat JIT contexts, inline caches, and guest fastmem.
+
+import Library.System.Env;
+import Library.System.Memory.MemoryBackend;
+import Library.System.Memory.MemoryTypes;
+
+/// Page-aligned OS virtual memory mapping with stable `baseAddress`, scalar/bulk accessors, and RAII release.
+public class VirtualArena {
+	@closes private IArenaBacking? backing;
+	private i64 byteLength;
+	private u64 baseAddr;
+
+	VirtualArena(@closes IArenaBacking backing, i64 byteLength) {
+		self.baseAddr = backing.rawBaseAddress();
+		self.backing = backing;
+		self.byteLength = byteLength;
+	}
+
+	~VirtualArena() {
+		self.close();
+	}
+
+	/// Reserves a page-aligned OS virtual arena of at least `minimumBytes` (demand-paged zero memory on touch).
+	public static VirtualArena reserve(i64 minimumBytes, bool readable = true, bool writable = true) {
+		if (minimumBytes <= 0) {
+			throw InvalidArgumentError(f"VirtualArena.reserve requires positive byte size, got {minimumBytes}");
+		}
+		i64 size = Env.pageSize();
+		i64 page = size > 0 ? size : 4096;
+		i64 aligned = ((minimumBytes + page - 1) / page) * page;
+		return VirtualArena(platformAllocArena(aligned, readable, writable), aligned);
+	}
+
+	@inline @realtime public bool isOpen { get => self.backing != null; }
+
+	@inline @realtime public i64 capacity { get => self.backing != null ? self.byteLength : 0; }
+
+	/// Stable virtual base address of this mapping, or `0` after `close()`.
+	@inline @realtime public u64 baseAddress { get => self.baseAddr; }
+
+	/// Virtual address at `offset` bytes from `baseAddress`.
+	public u64 addressAt(i64 offset) {
+		self.requireOpen("addressAt");
+		self.checkBounds(offset, 1);
+		return self.baseAddr + u64(offset);
+	}
+
+	/// Updates page protection for the entire arena.
+	public void protect(bool readable, bool writable) {
+		self.requireOpen("protect");
+		self.backing?.protect(readable, writable);
+	}
+
+	/// Zero-copy `MemoryRange<u8>` over this arena, keeping the backing alive while the range exists.
+	public MemoryRange<u8> asRange() {
+		self.requireOpen("asRange");
+		return self.backing?.asRange() || MemoryRange.allocate<u8>(0);
+	}
+
+	@inline @realtime public u8 readByteAt(i64 offset) {
+		return self.backing?.readByteAt(offset) || 0;
+	}
+
+	@inline @realtime public u16 readU16At(i64 offset) {
+		return self.backing?.readU16At(offset) || 0;
+	}
+
+	@inline @realtime public u32 readU32At(i64 offset) {
+		return self.backing?.readU32At(offset) || 0;
+	}
+
+	@inline @realtime public u64 readU64At(i64 offset) {
+		return self.backing?.readU64At(offset) || 0;
+	}
+
+	@inline @realtime public void writeByteAt(i64 offset, u8 value) {
+		self.backing?.writeByteAt(offset, value);
+	}
+
+	@inline @realtime public void writeU16At(i64 offset, u16 value) {
+		self.backing?.writeU16At(offset, value);
+	}
+
+	@inline @realtime public void writeU32At(i64 offset, u32 value) {
+		self.backing?.writeU32At(offset, value);
+	}
+
+	@inline @realtime public void writeU64At(i64 offset, u64 value) {
+		self.backing?.writeU64At(offset, value);
+	}
+
+	@inline @realtime public bool copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		return self.backing?.copyBytesAt(offset, dst) == true;
+	}
+
+	@inline @realtime public bool copyBytesRangeAt(i64 offset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {
+		return self.backing?.copyBytesRangeAt(offset, dst, dstOffset, count) == true;
+	}
+
+	@inline @realtime public bool writeBytesAt(i64 offset, const MemoryRange<u8> src) {
+		return self.backing?.writeBytesAt(offset, src) == true;
+	}
+
+	@inline @realtime public bool writeBytesRangeAt(i64 offset, const MemoryRange<u8> src, i64 srcOffset, i64 count) {
+		return self.backing?.writeBytesRangeAt(offset, src, srcOffset, count) == true;
+	}
+
+	/// Releases the OS mapping immediately. Idempotent.
+	@closes @noThrow public void close() {
+		self.backing?.close();
+		self.backing = null;
+		self.byteLength = 0;
+		self.baseAddr = 0;
+	}
+
+	private void requireOpen(string op) {
+		if (self.backing == null) {
+			throw StateError(f"VirtualArena.{op}: arena is closed");
+		}
+	}
+
+	private void checkBounds(i64 offset, i64 size) {
+		if (offset < 0 || size < 0 || offset > self.byteLength - size) {
+			throw IndexError(offset, self.byteLength);
+		}
+	}
+}

@@ -249,7 +249,8 @@ string buttonClass(ViewTree tree, Handle<View> node) {
 	IconKind icon = tree.iconOf(node);
 	string title = tree.titleOf(node);
 	string kind = icon == IconKind.None ? "" : title.isEmpty ? " icon-only" : " both";
-	return tree.isDestructive(node) && tree.backgroundOf(node) == null ? f"n{kind} danger" : f"n{kind}";
+	string state = tree.isDestructive(node) && tree.backgroundOf(node) == null ? " danger" : (tree.isChecked(node) && tree.backgroundOf(node) == null ? " active" : "");
+	return f"n{kind}{state}";
 }
 
 /// Shows in the element of `peer` what has changed in `node`, besides its style and its picture.
@@ -262,8 +263,13 @@ void syncDomControl(ViewTree tree, Handle<View> node, DomPeer peer, u64 changed)
 	if ((changed & (PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && kind == ControlKind.Button) {
 		showTitle(tree, node, element);
 	}
-	if (kind == ControlKind.Button && ((changed & (PROP_BIT_ICON | PROP_BIT_DESTRUCTIVE | PROP_BIT_BACKGROUND)) != 0 || (changed & PROP_BIT_TITLE) != 0 && tree.iconOf(node) != IconKind.None)) {
+	if (kind == ControlKind.Button && ((changed & (PROP_BIT_ICON | PROP_BIT_DESTRUCTIVE | PROP_BIT_BACKGROUND | PROP_BIT_CHECKED)) != 0 || (changed & PROP_BIT_TITLE) != 0 && tree.iconOf(node) != IconKind.None)) {
 		Element_setClassName(element, buttonClass(tree, node));
+		if (tree.isChecked(node)) {
+			Element_setAttribute(element, "aria-pressed", "true");
+		} else {
+			Element_removeAttribute(element, "aria-pressed");
+		}
 	}
 	if ((changed & PROP_BIT_MATERIAL) != 0) {
 		if (tree.materialOf(node) != MaterialKind.None) {

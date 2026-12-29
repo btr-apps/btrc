@@ -59,7 +59,9 @@ struct VkStageSource {
 	/// Adds the stage's bindings to `found`, by the slot of their kind.
 	void addNeeds(Vector<GPUBindingNeed> found, BindingStage stage) {
 		for b in self.declared.bindings {
-			found.push(GPUBindingNeed(stage, i32(i64(b.slot) - bindingNumber(b.kind, 0)), b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
+			i64 at = i64(b.slot);
+			i32 logical = isTextureBinding(at) ? i32(textureSlotOf(at)) : i32(at - bindingNumber(b.kind, 0));
+			found.push(GPUBindingNeed(stage, logical, b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
 		}
 	}
 }
@@ -146,9 +148,9 @@ struct VkLayoutCache {
 			i32? pushSlot = source.declared.pushSlot;
 			for b in source.declared.bindings {
 				i64 at = i64(b.slot);
-				i64 first = bindingNumber(b.kind, 0);
-				if (at < first || at >= first + GPU_BIND_SLOTS) {
-					throw InvalidArgumentError(f"SPIR-V entry point '{source.name}' uses binding {b.slot}: buffers belong at 0 to 15, textures at 16 to 31, and samplers at 32 to 47");
+				bool ok = (b.kind == ShaderBindingKind.Texture || b.kind == ShaderBindingKind.SampledTexture || b.kind == ShaderBindingKind.StorageTexture) ? isTextureBinding(at) : (at >= bindingNumber(b.kind, 0) && at < bindingNumber(b.kind, 0) + GPU_BIND_SLOTS);
+				if (!ok) {
+					throw InvalidArgumentError(f"SPIR-V entry point '{source.name}' uses binding {b.slot}: buffers belong at 0..15, textures at 16..31 or 48..63, and samplers at 32..47");
 				}
 				types[at] = vkDescriptorType(b.kind);
 				if (b.byteSize == 0) {
@@ -275,6 +277,9 @@ VkStencilOpState vkStencilFace(DepthStencilState depth, StencilFaceState face) {
 
 /// Compiles a `RenderPipelineDesc` into a Vulkan 1.3 dynamic-rendering `VkPipeline`. `facts` gets the shaders' bindings.
 VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layouts, RenderPipelineDesc desc, GPUPipelineFacts facts, GPUFeatures features) {
+	if (desc.meshShader != null) {
+		throw InvalidArgumentError("VulkanBackend does not yet enable VK_EXT_mesh_shader pipelines");
+	}
 	VkDevice dev = gpu.device;
 	ShaderModule? vMod = desc.vertexShader;
 	if (vMod == null) {
@@ -286,25 +291,63 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 	if (pMod != null) {
 		pixel = VkStageSource(gpu.limits, pMod, "pixel shader");
 	}
+	ShaderModule? gMod = desc.geometryShader;
+	ShaderModule? tcMod = desc.tessControlShader;
+	ShaderModule? teMod = desc.tessEvalShader;
+	VkStageSource? geom = gMod != null ? VkStageSource(gpu.limits, gMod, "geometry shader") : null;
+	VkStageSource? tessCtrl = tcMod != null ? VkStageSource(gpu.limits, tcMod, "tessellation control shader") : null;
+	VkStageSource? tessEval = teMod != null ? VkStageSource(gpu.limits, teMod, "tessellation evaluation shader") : null;
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
 	vertex.addNeeds(found, BindingStage.First);
+	geom?.addNeeds(found, BindingStage.First);
+	tessCtrl?.addNeeds(found, BindingStage.First);
+	tessEval?.addNeeds(found, BindingStage.First);
 	pixel?.addNeeds(found, BindingStage.Pixel);
 	facts.compiled(found);
 	requireStages(facts, gpu.promised, features);
-	requireInterfaces(desc, vertex.declared.inputs, vertex.declared.outputs, pixel.declared.inputs, pixel.declared.outputs);
+	if (geom == null && tessCtrl == null && tessEval == null) {
+		requireInterfaces(desc, vertex.declared.inputs, vertex.declared.outputs, pixel.declared.inputs, pixel.declared.outputs);
+	}
 	VkPipelineVertexInputDivisorStateCreateInfo? divisors = buildVkDivisors(desc, facts);
 	VkLayoutEntry layout = layouts.layoutFor(gpu, vertex, pixel);
 	VkShaderModule vShader = vertex.compile(dev, 0);
 	VkShaderModule? pShader = null;
+	VkShaderModule? gShader = null;
+	VkShaderModule? tcShader = null;
+	VkShaderModule? teShader = null;
 	try {
 		if (pixel != null) {
 			pShader = pixel.compile(dev, 1);
 		}
+		if (geom != null) {
+			gShader = geom.compile(dev, 0);
+		}
+		if (tessCtrl != null) {
+			tcShader = tessCtrl.compile(dev, 0);
+		}
+		if (tessEval != null) {
+			teShader = tessEval.compile(dev, 0);
+		}
 		VkSpecializationInfo? spec = buildVkSpecInfo(desc.specializationConstants);
-		VkPipelineShaderStageCreateInfo stages = VkPipelineShaderStageCreateInfo(pShader != null ? 2 : 1);
-		fillVkStage(stages[0], VK_SHADER_STAGE_VERTEX_BIT, vShader, vertex.entryPoint, spec);
+		i64 stageCount = 1 + (pShader != null ? 1 : 0) + (gShader != null ? 1 : 0) + (tcShader != null ? 1 : 0) + (teShader != null ? 1 : 0);
+		VkPipelineShaderStageCreateInfo stages = VkPipelineShaderStageCreateInfo(stageCount);
+		i64 sIdx = 0;
+		fillVkStage(stages[sIdx], VK_SHADER_STAGE_VERTEX_BIT, vShader, vertex.entryPoint, spec);
+		sIdx += 1;
+		if (tcShader != null && tessCtrl != null) {
+			fillVkStage(stages[sIdx], VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, tcShader, tessCtrl.entryPoint, spec);
+			sIdx += 1;
+		}
+		if (teShader != null && tessEval != null) {
+			fillVkStage(stages[sIdx], VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, teShader, tessEval.entryPoint, spec);
+			sIdx += 1;
+		}
+		if (gShader != null && geom != null) {
+			fillVkStage(stages[sIdx], VK_SHADER_STAGE_GEOMETRY_BIT, gShader, geom.entryPoint, spec);
+			sIdx += 1;
+		}
 		if (pShader != null && pixel != null) {
-			fillVkStage(stages[1], VK_SHADER_STAGE_FRAGMENT_BIT, pShader, pixel.entryPoint, spec);
+			fillVkStage(stages[sIdx], VK_SHADER_STAGE_FRAGMENT_BIT, pShader, pixel.entryPoint, spec);
 		}
 
 		VkPipelineVertexInputStateCreateInfo vi = VkPipelineVertexInputStateCreateInfo();
@@ -323,8 +366,15 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 		vi.pVertexAttributeDescriptions = attrs;
 
 		VkPipelineInputAssemblyStateCreateInfo ia = VkPipelineInputAssemblyStateCreateInfo();
-		ia.topology = vulkanTopology(desc.topology);
+		ia.topology = (tcShader != null || teShader != null) ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : vulkanTopology(desc.topology);
 		ia.primitiveRestartEnable = facts.isStrip ? 1 : 0;
+
+		VkPipelineTessellationStateCreateInfo? tess = null;
+		if (tcShader != null || teShader != null) {
+			VkPipelineTessellationStateCreateInfo ts = VkPipelineTessellationStateCreateInfo();
+			ts.patchControlPoints = u32(Math.max(desc.patchControlPoints, 1));
+			tess = ts;
+		}
 
 		VkPipelineViewportStateCreateInfo vp = VkPipelineViewportStateCreateInfo();
 		vp.viewportCount = 1;
@@ -385,6 +435,7 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 		gpi.pStages = stages;
 		gpi.pVertexInputState = vi;
 		gpi.pInputAssemblyState = ia;
+		gpi.pTessellationState = tess;
 		gpi.pViewportState = vp;
 		gpi.pRasterizationState = rs;
 		gpi.pMultisampleState = ms;
@@ -404,6 +455,15 @@ VkRenderPipelineEntry buildVkRenderPipeline(VkOpenDevice gpu, VkLayoutCache layo
 		vkDestroyShaderModule(dev, vShader);
 		if (pShader != null) {
 			vkDestroyShaderModule(dev, pShader);
+		}
+		if (gShader != null) {
+			vkDestroyShaderModule(dev, gShader);
+		}
+		if (tcShader != null) {
+			vkDestroyShaderModule(dev, tcShader);
+		}
+		if (teShader != null) {
+			vkDestroyShaderModule(dev, teShader);
 		}
 	}
 }

@@ -1,0 +1,632 @@
+//! Tests all 7 advanced `Library.GPU` primitives on `SoftwareBackend`:
+//! 1. Zero-alloc `writeRange`/`readRange` & cached `mappedBytes`
+//! 2. Indirect compute dispatch, indirect draw/indexed draw, and multi-draw indirect count
+//! 3. `GPUQueryPool` timestamps & pass `GPUPassTimestampWrites`
+//! 4. `GPUTimelineSemaphore` GPU-to-GPU chaining & host-to-GPU gating
+//! 5. Expanded >8 sampled / >4 storage / >8 buffer bindings & `GPUBindlessTable`
+//! 6. Mesh shader pipelines (`GPUShaderStage.Mesh`, `drawMeshTasks`, `drawMeshTasksIndirect`)
+//! 7. Storage texture integer atomics (`TEXTURE_USAGE_STORAGE_ATOMIC`)
+
+import Library.Core.Bytes.Bytes;
+import Library.GPU.{Bindless, CommandEncoder, Device, Features, Format, PipelineDesc, Queries, Queue, RenderPassDesc, Settings, ShaderModule, SoftwareBackend, SoftwareCompute, SoftwareExtras, SoftwareRaster};
+import Library.Testing.{Expect, Measure, Test};
+
+void submitAndWait(GPUDevice dev, GPUCommandBuffer cmd) {
+	dev.queue.waitFor(dev.queue.submit(cmd));
+}
+
+class OwnedTex {
+	public GPUTexture tex;
+	OwnedTex(@closes GPUTexture tex) {
+		self.tex = tex;
+	}
+	~OwnedTex() {
+		self.tex.close();
+	}
+}
+
+class OwnedBuf {
+	public GPUBuffer buf;
+	OwnedBuf(@closes GPUBuffer buf) {
+		self.buf = buf;
+	}
+	~OwnedBuf() {
+		self.buf.close();
+	}
+}
+
+void uploadRGBA1x1(GPUDevice dev, GPUTexture tex, u8 r, u8 g, u8 b, u8 a) {
+	i64 pitch = Math.max(dev.limits.textureRowPitchAlignment, 256);
+	GPUBuffer stage = dev.createBuffer(pitch, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+	try {
+		MemoryRange<u8> px = MemoryRange.allocate<u8>(4);
+		px[0] = r;
+		px[1] = g;
+		px[2] = b;
+		px[3] = a;
+		stage.writeBytes(0, px);
+		GPUCommandEncoder enc = dev.createCommandEncoder();
+		enc.copyBufferToTexture(BufferRows(stage.id, 0, pitch), TextureRegion(tex.id, 0, 0, 1, 1));
+		submitAndWait(dev, enc.finish());
+	} finally {
+		stage.close();
+	}
+}
+
+void runSoftwareIndirectCompute(GPUDevice dev) {
+	GPUBuffer outBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+	try {
+		GPUBuffer dispInd = dev.createBuffer(64, BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST);
+		try {
+			GPUComputePipeline comp = dev.createComputePipeline(ShaderModule.fromSoftware("writeInd", GPUShaderStage.Compute, 8), "writeInd");
+			try {
+				MemoryRange<u8> args = MemoryRange.allocate<u8>(12);
+				Bytes.writeU32LE(args, 0, 3);
+				Bytes.writeU32LE(args, 4, 1);
+				Bytes.writeU32LE(args, 8, 1);
+				dispInd.writeRange(16, args, 0, 12);
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.beginComputePass();
+				enc.setComputePipeline(comp.id);
+				enc.bindBuffer(0, outBuf.id);
+				enc.dispatchIndirect(dispInd, 16);
+				enc.endComputePass();
+				submitAndWait(dev, enc.finish());
+				MemoryRange<u8> got = MemoryRange.allocate<u8>(96);
+				outBuf.readRange(0, got, 0, 96);
+				for (i64 i = 0; i < 24; i += 1) {
+					Expect.equal(Bytes.readU32LE(got, i * 4), u32(i * 3 + 1));
+				}
+			} finally {
+				comp.close();
+			}
+		} finally {
+			dispInd.close();
+		}
+	} finally {
+		outBuf.close();
+	}
+}
+
+void runSoftwareIndirectDraw(GPUDevice dev, GPURenderPipeline pipe, GPUTexture target, GPUBuffer drawArgs, GPUBuffer idxArgs, GPUBuffer idxBuf, GPUBuffer countBuf) {
+	MemoryRange<u8> dBytes = MemoryRange.allocate<u8>(64);
+	for (i64 q = 0; q < 4; q += 1) {
+		Bytes.writeU32LE(dBytes, q * 16 + 0, 3);
+		Bytes.writeU32LE(dBytes, q * 16 + 4, 1);
+		Bytes.writeU32LE(dBytes, q * 16 + 8, u32(q * 3));
+		Bytes.writeU32LE(dBytes, q * 16 + 12, 0);
+	}
+	drawArgs.writeBytes(0, dBytes);
+	MemoryRange<u8> iBytes = MemoryRange.allocate<u8>(80);
+	MemoryRange<u8> indices = MemoryRange.allocate<u8>(48);
+	for (i64 i = 0; i < 12; i += 1) {
+		Bytes.writeU32LE(indices, i * 4, u32(i));
+	}
+	idxBuf.writeBytes(0, indices);
+	for (i64 q = 0; q < 4; q += 1) {
+		Bytes.writeU32LE(iBytes, q * 20 + 0, 3);
+		Bytes.writeU32LE(iBytes, q * 20 + 4, 1);
+		Bytes.writeU32LE(iBytes, q * 20 + 8, u32(q * 3));
+		Bytes.writeU32LE(iBytes, q * 20 + 12, 0);
+		Bytes.writeU32LE(iBytes, q * 20 + 16, 0);
+	}
+	idxArgs.writeBytes(0, iBytes);
+	MemoryRange<u8> cnt = MemoryRange.allocate<u8>(4);
+	Bytes.writeU32LE(cnt, 0, 2);
+	countBuf.writeBytes(0, cnt);
+
+	// DrawIndirectCount with count = 2, maxDrawCount = 4: top-left red, top-right green, bottom-left black.
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(pipe.id);
+	enc.drawIndirectCount(drawArgs, 0, countBuf, 0, 4, 16);
+	enc.endRenderPass();
+	submitAndWait(dev, enc.finish());
+	MemoryRange<u8> px = target.readMipBytes(0);
+	i64 pitch = target.mipRowPitch(0);
+	Expect.equal(px[5 * pitch + 2 * 4 + 0], u8(255));
+	Expect.equal(px[5 * pitch + 2 * 4 + 1], u8(0));
+	Expect.equal(px[5 * pitch + 10 * 4 + 1], u8(255));
+	Expect.equal(px[13 * pitch + 2 * 4 + 2], u8(0));
+
+	// DrawIndexedIndirectCount with count = 2, maxDrawCount = 4.
+	enc.reset();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(pipe.id);
+	enc.setIndexBuffer(idxBuf.id, GPUIndexFormat.U32, 0);
+	enc.drawIndexedIndirectCount(idxArgs, 0, countBuf, 0, 4, 20);
+	enc.endRenderPass();
+	submitAndWait(dev, enc.finish());
+	MemoryRange<u8> px2 = target.readMipBytes(0);
+	Expect.equal(px2[5 * pitch + 2 * 4 + 0], u8(255));
+	Expect.equal(px2[5 * pitch + 10 * 4 + 1], u8(255));
+	Expect.equal(px2[13 * pitch + 2 * 4 + 2], u8(0));
+
+	// Single DrawIndirect (quad 2 = blue) and DrawIndexedIndirect (quad 2 = blue).
+	enc.reset();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(pipe.id);
+	enc.drawIndirect(drawArgs, 32);
+	enc.endRenderPass();
+	submitAndWait(dev, enc.finish());
+	Expect.equal(target.readMipBytes(0)[13 * pitch + 2 * 4 + 2], u8(255));
+
+	enc.reset();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(pipe.id);
+	enc.setIndexBuffer(idxBuf.id, GPUIndexFormat.U32, 0);
+	enc.drawIndexedIndirect(idxArgs, 40);
+	enc.endRenderPass();
+	submitAndWait(dev, enc.finish());
+	Expect.equal(target.readMipBytes(0)[13 * pitch + 2 * 4 + 2], u8(255));
+}
+
+void runSoftwareTimelineTest(GPUDevice dev, GPUQueryPool pool, GPUTimelineSemaphore sem, GPUBuffer inBuf, GPUBuffer midBuf, GPUBuffer outBuf, GPUBuffer tsBuf, GPUComputePipeline p1, GPUComputePipeline p2) {
+	Expect.equal(sem.completedValue, u64(5));
+	sem.signalHost(7);
+	Expect.equal(sem.completedValue, u64(7));
+	Expect.isTrue(sem.waitHost(7, 0));
+	Expect.isFalse(sem.waitHost(8, 0));
+
+	MemoryRange<u8> init = MemoryRange.allocate<u8>(16);
+	for (i64 i = 0; i < 4; i += 1) {
+		Bytes.writeU32LE(init, i * 4, u32(i + 2));
+	}
+	inBuf.writeBytes(0, init);
+
+	// Submit 1 (with timestamps) signals 10; Submit 2 waits on 10 and signals 11.
+	GPUCommandEncoder enc1 = dev.createCommandEncoder();
+	enc1.writeTimestamp(pool, 0);
+	enc1.beginComputePass(GPUPassTimestampWrites(pool.id, 1, 2));
+	enc1.setComputePipeline(p1.id);
+	enc1.bindBuffer(0, inBuf.id);
+	enc1.bindBuffer(1, midBuf.id);
+	enc1.dispatch(1);
+	enc1.endComputePass();
+	enc1.writeTimestamp(pool, 3);
+	enc1.resolveQueryPool(pool, 0, 4, tsBuf, 0);
+	enc1.resolveQueryPool(pool, 1, 2, tsBuf, 40);
+	dev.queue.submit(enc1.finish(), signals = [GPUTimelinePoint(sem, 10)]);
+
+	GPUCommandEncoder enc2 = dev.createCommandEncoder();
+	enc2.beginComputePass();
+	enc2.setComputePipeline(p2.id);
+	enc2.bindBuffer(0, midBuf.id);
+	enc2.bindBuffer(1, outBuf.id);
+	enc2.dispatch(1);
+	enc2.endComputePass();
+	dev.queue.submit(enc2.finish(), waits = [GPUTimelinePoint(sem, 10)], signals = [GPUTimelinePoint(sem, 11)]);
+
+	Expect.isTrue(sem.waitHost(11, 5000000000));
+	MemoryRange<u8> got = MemoryRange.allocate<u8>(16);
+	outBuf.readRange(0, got, 0, 16);
+	for (i64 i = 0; i < 4; i += 1) {
+		Expect.equal(Bytes.readU32LE(got, i * 4), u32(((i + 2) * 2 + 1) * 10));
+	}
+
+	MemoryRange<u8> tsBytes = MemoryRange.allocate<u8>(64);
+	tsBuf.readRange(0, tsBytes, 0, 64);
+	u64 t0 = Bytes.readU64LE(tsBytes, 0);
+	u64 t1 = Bytes.readU64LE(tsBytes, 8);
+	u64 t2 = Bytes.readU64LE(tsBytes, 16);
+	u64 t3 = Bytes.readU64LE(tsBytes, 24);
+	Expect.isTrue(t0 > 0 && t1 >= t0 && t2 >= t1 && t3 >= t2);
+	Expect.equal(Bytes.readU64LE(tsBytes, 40), t1);
+	Expect.equal(Bytes.readU64LE(tsBytes, 48), t2);
+
+	// Host-to-GPU gating: queue waits on 20, signals 21.
+	GPUCommandEncoder enc3 = dev.createCommandEncoder();
+	enc3.beginComputePass();
+	enc3.setComputePipeline(p1.id);
+	enc3.bindBuffer(0, outBuf.id);
+	enc3.bindBuffer(1, midBuf.id);
+	enc3.dispatch(1);
+	enc3.endComputePass();
+	dev.queue.wait(sem, 20);
+	dev.queue.submit(enc3.finish(), signals = [GPUTimelinePoint(sem, 21)]);
+	Expect.isFalse(sem.waitHost(21, 5000000));
+	sem.signalHost(20);
+	Expect.isTrue(sem.waitHost(21, 5000000000));
+	midBuf.readRange(0, got, 0, 16);
+	Expect.equal(Bytes.readU32LE(got, 0), u32(50 * 2 + 1));
+}
+
+void runSoftwareManyBindings(GPUDevice dev) {
+	GPUComputePipeline manyPipe = dev.createComputePipeline(ShaderModule.fromSoftware("manyBinds", GPUShaderStage.Compute, 1), "many");
+	try {
+		Vector<OwnedTex> sampled = [];
+		Vector<OwnedTex> storage = [];
+		Vector<OwnedBuf> bufs = [];
+		try {
+			for (i32 i = 0; i < 20; i += 1) {
+				sampled.push(OwnedTex(dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST)));
+				uploadRGBA1x1(dev, sampled[i64(i)].tex, 255, 0, 0, 255);
+			}
+			for (i32 i = 0; i < 8; i += 1) {
+				storage.push(OwnedTex(dev.createTexture(1, 1, GPUFormat.R32Uint, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC)));
+			}
+			MemoryRange<u8> four = MemoryRange.allocate<u8>(4);
+			for (i32 i = 0; i < 12; i += 1) {
+				bufs.push(OwnedBuf(dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST)));
+				Bytes.writeU32LE(four, 0, u32(i + 1));
+				bufs[i64(i)].buf.writeBytes(0, four);
+			}
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			enc.beginComputePass();
+			enc.setComputePipeline(manyPipe.id);
+			for (i32 i = 0; i < 20; i += 1) {
+				enc.bindTexture(i, sampled[i64(i)].tex.id);
+			}
+			for (i32 i = 0; i < 8; i += 1) {
+				enc.bindTexture(20 + i, storage[i64(i)].tex.id);
+			}
+			for (i32 i = 0; i < 12; i += 1) {
+				enc.bindBuffer(i, bufs[i64(i)].buf.id);
+			}
+			enc.dispatch(1);
+			enc.endComputePass();
+			submitAndWait(dev, enc.finish());
+			Expect.equal(Bytes.readU32LE(storage[0].tex.readMipBytes(0), 0), u32(98));
+			Expect.equal(Bytes.readU32LE(storage[7].tex.readMipBytes(0), 0), u32(105));
+		} finally {
+			for b in bufs {
+				b.buf.close();
+			}
+			for t in storage {
+				t.tex.close();
+			}
+			for t in sampled {
+				t.tex.close();
+			}
+		}
+	} finally {
+		manyPipe.close();
+	}
+}
+
+void runSoftwareBindless(GPUDevice dev) {
+	GPUBindlessTable table = dev.createBindlessTable(GPUBindlessTableDesc(GPUBindlessKind.SampledTextures, 16, "texTable"));
+	try {
+		GPUTexture redTex = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+		try {
+			GPUTexture greenTex = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+			try {
+				GPUBuffer idxBuf = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+				try {
+					GPUBuffer outCol = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+					try {
+						GPUComputePipeline blPipe = dev.createComputePipeline(ShaderModule.fromSoftware("bindlessRead", GPUShaderStage.Compute, 2), "bl");
+						try {
+							uploadRGBA1x1(dev, redTex, 255, 0, 0, 255);
+							uploadRGBA1x1(dev, greenTex, 0, 255, 0, 255);
+							table.setTexture(2, redTex);
+							table.setTexture(9, greenTex);
+							MemoryRange<u8> idxs = MemoryRange.allocate<u8>(8);
+							Bytes.writeU32LE(idxs, 0, 9);
+							Bytes.writeU32LE(idxs, 4, 2);
+							idxBuf.writeBytes(0, idxs);
+							GPUCommandEncoder enc = dev.createCommandEncoder();
+							enc.beginComputePass();
+							enc.setComputePipeline(blPipe.id);
+							enc.bindBindlessTable(0, table, SHADER_STAGE_COMPUTE);
+							enc.bindBuffer(1, idxBuf.id);
+							enc.bindBuffer(2, outCol.id);
+							enc.dispatch(1);
+							enc.endComputePass();
+							submitAndWait(dev, enc.finish());
+							MemoryRange<u8> got = MemoryRange.allocate<u8>(32);
+							outCol.readRange(0, got, 0, 32);
+							Expect.isTrue(Bytes.readF32LE(got, 4) > 0.99 && Bytes.readF32LE(got, 0) < 0.01);
+							Expect.isTrue(Bytes.readF32LE(got, 16) > 0.99 && Bytes.readF32LE(got, 20) < 0.01);
+						} finally {
+							blPipe.close();
+						}
+					} finally {
+						outCol.close();
+					}
+				} finally {
+					idxBuf.close();
+				}
+			} finally {
+				greenTex.close();
+			}
+		} finally {
+			redTex.close();
+		}
+	} finally {
+		table.close();
+	}
+}
+
+void runSoftwareMeshAndAtomics(GPUDevice dev) {
+	GPUTexture atomicTex = dev.createTexture(4, 1, GPUFormat.R32Uint, TEXTURE_USAGE_STORAGE_ATOMIC | TEXTURE_USAGE_COPY_SRC);
+	try {
+		GPUComputePipeline atPipe = dev.createComputePipeline(ShaderModule.fromSoftware("atomicTex", GPUShaderStage.Compute, 16), "at");
+		try {
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			enc.beginComputePass();
+			enc.setComputePipeline(atPipe.id);
+			enc.bindTexture(0, atomicTex.id);
+			enc.dispatch(4);
+			enc.endComputePass();
+			submitAndWait(dev, enc.finish());
+			MemoryRange<u8> atBytes = atomicTex.readMipBytes(0);
+			Expect.equal(Bytes.readU32LE(atBytes, 0), u32(64 * 3));
+			Expect.equal(Bytes.readU32LE(atBytes, 4), u32(63));
+			Expect.equal(Bytes.readU32LE(atBytes, 8), u32(42));
+		} finally {
+			atPipe.close();
+		}
+	} finally {
+		atomicTex.close();
+	}
+
+	GPUTexture meshTarget = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+	try {
+		GPUBuffer meshInd = dev.createBuffer(16, BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST);
+		try {
+			GPURenderPipeline meshPipe = dev.createRenderPipeline(RenderPipelineDesc(pixelShader = ShaderModule.fromSoftware("meshFrag", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.RGBA8Unorm)], label = "mesh", meshShader = ShaderModule.fromSoftware("meshTri", GPUShaderStage.Mesh)));
+			try {
+				MemoryRange<u8> mArgs = MemoryRange.allocate<u8>(12);
+				Bytes.writeU32LE(mArgs, 0, 1);
+				Bytes.writeU32LE(mArgs, 4, 1);
+				Bytes.writeU32LE(mArgs, 8, 1);
+				meshInd.writeBytes(0, mArgs);
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.beginRenderPass(ColorAttachmentDesc(meshTarget.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+				enc.setRenderPipeline(meshPipe.id);
+				enc.drawMeshTasksIndirect(meshInd, 0);
+				enc.endRenderPass();
+				submitAndWait(dev, enc.finish());
+				MemoryRange<u8> mpx = meshTarget.readMipBytes(0);
+				Expect.equal(mpx[0], u8(255));
+				Expect.isTrue(mpx[1] >= 127 && mpx[1] <= 128);
+				Expect.isTrue(mpx[2] >= 63 && mpx[2] <= 64);
+			} finally {
+				meshPipe.close();
+			}
+		} finally {
+			meshInd.close();
+		}
+	} finally {
+		meshTarget.close();
+	}
+}
+
+@test void softwareZeroAllocWriteReadRangeAndMappedBytes() {
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerComputeShader("scale", (SoftwareComputeContext c) => {
+		i64 off = i64(c.globalIdX) * 4;
+		c.writeBufferU32(1, off, c.readBufferU32(0, off) * 5 + 7);
+	});
+	GPUDevice dev = GPUDevice.create(sw);
+	try {
+		GPUBuffer srcBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+		try {
+			GPUBuffer dstBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+			try {
+				MemoryRange<u8> hostIn = MemoryRange.allocate<u8>(64);
+				MemoryRange<u8> hostOut = MemoryRange.allocate<u8>(64);
+				for (i64 i = 0; i < 16; i += 1) {
+					Bytes.writeU32LE(hostIn, i * 4, u32(100 + i));
+				}
+				srcBuf.writeRange(32, hostIn, 16, 24);
+				srcBuf.readRange(32, hostOut, 8, 24);
+				for (i64 i = 0; i < 6; i += 1) {
+					Expect.equal(Bytes.readU32LE(hostOut, 8 + i * 4), u32(104 + i));
+				}
+				MemoryRange<u8>? mappedIn = srcBuf.mappedBytes;
+				MemoryRange<u8>? mappedOut = dstBuf.mappedBytes;
+				Expect.isTrue(mappedIn != null && mappedOut != null);
+				i64 before = Measure.allocations();
+				for (i32 rep = 0; rep < 32; rep += 1) {
+					srcBuf.writeRange(32, hostIn, 16, 24);
+					srcBuf.readRange(32, hostOut, 8, 24);
+					MemoryRange<u8>? view = srcBuf.mappedBytes;
+					Expect.isTrue(view != null);
+				}
+				Expect.equal(Measure.allocations() - before, 0);
+
+				if (mappedIn != null && mappedOut != null) {
+					for (i64 i = 0; i < 8; i += 1) {
+						Bytes.writeU32LE(mappedIn, i * 4, u32(i + 1));
+					}
+					GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSoftware("scale", GPUShaderStage.Compute, 8), "scale");
+					try {
+						GPUCommandEncoder enc = dev.createCommandEncoder();
+						enc.beginComputePass();
+						enc.setComputePipeline(pipe.id);
+						enc.bindBuffer(0, srcBuf.id);
+						enc.bindBuffer(1, dstBuf.id);
+						enc.dispatch(1);
+						enc.endComputePass();
+						submitAndWait(dev, enc.finish());
+					} finally {
+						pipe.close();
+					}
+					for (i64 i = 0; i < 8; i += 1) {
+						Expect.equal(Bytes.readU32LE(mappedOut, i * 4), u32((i + 1) * 5 + 7));
+					}
+				}
+			} finally {
+				dstBuf.close();
+			}
+		} finally {
+			srcBuf.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void softwareIndirectDispatchDrawAndMultiDrawCount() {
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerComputeShader("writeInd", (SoftwareComputeContext c) => {
+		i64 off = i64(c.globalIdX) * 4;
+		c.writeBufferU32(0, off, u32(c.globalIdX) * 3 + 1);
+	});
+	sw.registerVertexShader("triVert", (SoftwareVertexInput inp, SoftwareVertexOutput out) => {
+		i32 idx = inp.vertexId;
+		i32 quad = idx / 3;
+		i32 corner = idx % 3;
+		f32 x0 = (quad & 1) == 0 ? -1.0 : 0.0;
+		f32 y0 = (quad & 2) == 0 ? 0.0 : -1.0;
+		f32 x = corner == 1 ? x0 + 1.0 : x0;
+		f32 y = corner == 2 ? y0 + 1.0 : y0;
+		out.position = f32x4(x, y, 0.0, 1.0);
+		f32x4 color = quad == 0 ? f32x4(1.0, 0.0, 0.0, 1.0) : (quad == 1 ? f32x4(0.0, 1.0, 0.0, 1.0) : f32x4(0.0, 0.0, 1.0, 1.0));
+		out.setVarying(0, color);
+	});
+	sw.registerPixelShader("triFrag", (SoftwareFragmentInput inp) => {
+		inp.emit(inp.varying(0));
+	});
+	GPUDevice dev = GPUDevice.create(sw);
+	try {
+		Expect.isTrue(dev.hasFeature(GPUFeature.IndirectDraw));
+		runSoftwareIndirectCompute(dev);
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("triVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("triFrag", GPUShaderStage.Pixel), colorTargets = [ColorTargetState(GPUFormat.RGBA8Unorm)], label = "ind"));
+		try {
+			GPUTexture target = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUBuffer drawArgs = dev.createBuffer(128, BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST);
+				try {
+					GPUBuffer idxArgs = dev.createBuffer(128, BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST);
+					try {
+						GPUBuffer idxBuf = dev.createBuffer(64, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST);
+						try {
+							GPUBuffer countBuf = dev.createBuffer(16, BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST);
+							try {
+								runSoftwareIndirectDraw(dev, pipe, target, drawArgs, idxArgs, idxBuf, countBuf);
+							} finally {
+								countBuf.close();
+							}
+						} finally {
+							idxBuf.close();
+						}
+					} finally {
+						idxArgs.close();
+					}
+				} finally {
+					drawArgs.close();
+				}
+			} finally {
+				target.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void softwareTimestampQueryPoolAndTimelineSemaphore() {
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerComputeShader("mul2", (SoftwareComputeContext c) => {
+		i64 off = i64(c.globalIdX) * 4;
+		c.writeBufferU32(1, off, c.readBufferU32(0, off) * 2 + 1);
+	});
+	sw.registerComputeShader("mul10", (SoftwareComputeContext c) => {
+		i64 off = i64(c.globalIdX) * 4;
+		c.writeBufferU32(1, off, c.readBufferU32(0, off) * 10);
+	});
+	GPUDevice dev = GPUDevice.create(sw);
+	try {
+		Expect.isTrue(dev.hasFeature(GPUFeature.TimestampQueries));
+		Expect.isTrue(dev.hasFeature(GPUFeature.TimelineSemaphores));
+		Expect.isTrue(dev.timestampPeriodNanos > 0.0);
+		GPUQueryPool pool = dev.createQueryPool(QueryKind.Timestamp, 8, "ts");
+		try {
+			GPUTimelineSemaphore sem = dev.createTimelineSemaphore(5, "tl");
+			try {
+				GPUBuffer inBuf = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+				try {
+					GPUBuffer midBuf = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+					try {
+						GPUBuffer outBuf = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+						try {
+							GPUBuffer tsBuf = dev.createBuffer(128, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
+							try {
+								GPUComputePipeline p1 = dev.createComputePipeline(ShaderModule.fromSoftware("mul2", GPUShaderStage.Compute, 4), "p1");
+								try {
+									GPUComputePipeline p2 = dev.createComputePipeline(ShaderModule.fromSoftware("mul10", GPUShaderStage.Compute, 4), "p2");
+									try {
+										runSoftwareTimelineTest(dev, pool, sem, inBuf, midBuf, outBuf, tsBuf, p1, p2);
+									} finally {
+										p2.close();
+									}
+								} finally {
+									p1.close();
+								}
+							} finally {
+								tsBuf.close();
+							}
+						} finally {
+							outBuf.close();
+						}
+					} finally {
+						midBuf.close();
+					}
+				} finally {
+					inBuf.close();
+				}
+			} finally {
+				sem.close();
+			}
+		} finally {
+			pool.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void softwareExpandedBindingsBindlessMeshAndTextureAtomics() {
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerComputeShader("manyBinds", (SoftwareComputeContext c) => {
+		f32 sum = 0.0;
+		for (i32 s = 0; s < 20; s += 1) {
+			sum += c.loadTexel2D(s, 0, 0).x;
+		}
+		u32 bsum = 0;
+		for (i32 b = 0; b < 12; b += 1) {
+			bsum += c.readBufferU32(b, 0);
+		}
+		for (i32 st = 0; st < 8; st += 1) {
+			c.storeTexelU32(20 + st, 0, 0, u32x4(u32(Math.round(f64(sum))) + bsum + u32(st), 0, 0, 1));
+		}
+	});
+	sw.registerComputeShader("bindlessRead", (SoftwareComputeContext c) => {
+		i32 idx = i32(c.readBufferU32(1, i64(c.globalIdX) * 4));
+		f32x4 col = c.loadBindlessTexel2D(0, idx, 0, 0);
+		c.writeBufferF32x4(2, i64(c.globalIdX) * 16, col);
+	});
+	sw.registerComputeShader("atomicTex", (SoftwareComputeContext c) => {
+		c.atomicAddTexelU32(0, 0, 0, 3);
+		c.atomicMaxTexelU32(0, 1, 0, u32(c.globalIdX));
+		c.atomicCompareExchangeTexelU32(0, 2, 0, 0, 42);
+	});
+	sw.registerMeshShader("meshTri", (SoftwareMeshContext _ctx, SoftwareMeshOutput out) => {
+		i32 a = out.emitVertex(f32x4(-1.0, -1.0, 0.0, 1.0), f32x4(1.0, 0.5, 0.25, 1.0));
+		i32 b = out.emitVertex(f32x4(3.0, -1.0, 0.0, 1.0), f32x4(1.0, 0.5, 0.25, 1.0));
+		i32 c = out.emitVertex(f32x4(-1.0, 3.0, 0.0, 1.0), f32x4(1.0, 0.5, 0.25, 1.0));
+		out.emitTriangle(a, b, c);
+	});
+	sw.registerPixelShader("meshFrag", (SoftwareFragmentInput inp) => {
+		inp.emit(inp.varying(0));
+	});
+	GPUDevice dev = GPUDevice.create(sw);
+	try {
+		Expect.isTrue(dev.limits.maxSampledTexturesPerStage >= 32);
+		Expect.isTrue(dev.limits.maxStorageTexturesPerStage >= 16);
+		Expect.isTrue(dev.limits.maxStorageBuffersPerStage >= 16);
+		Expect.isTrue(dev.hasFeature(GPUFeature.BindlessResources));
+		Expect.isTrue(dev.hasFeature(GPUFeature.MeshShaders));
+		Expect.isTrue(dev.hasFeature(GPUFeature.TextureAtomics));
+		runSoftwareManyBindings(dev);
+		runSoftwareBindless(dev);
+		runSoftwareMeshAndAtomics(dev);
+	} finally {
+		dev.close();
+	}
+}

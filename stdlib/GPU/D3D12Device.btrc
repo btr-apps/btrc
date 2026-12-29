@@ -54,7 +54,7 @@ class D3D12OpenDevice implements IGPULossReader {
 		return reason == 0 ? null : PlatformError(failure.operation, reason);
 	}
 
-	GPULimits limits { get => GPULimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(GPU_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D, maxStorageBuffersPerStage = i32(GPU_BIND_SLOTS), maxStorageTexturesPerStage = i32(GPU_BIND_SLOTS), maxColorAttachmentBytesPerSample = MAX_COLOR_ATTACHMENT_BYTES, maxStorageBufferBindingBytes = D3D12_MAX_RAW_VIEW_BYTES, maxComputeWorkgroupStorageBytes = D3D12_MAX_WORKGROUP_BYTES); }
+	GPULimits limits { get => GPULimits(self.maxBufferBytes, D3D12_MAX_TEXTURE_2D, D3D12_MAX_ARRAY_LAYERS, D3D12_CONSTANT_ALIGNMENT, D3D12_RAW_VIEW_ALIGNMENT, D3D12_ROW_PITCH_ALIGNMENT, i32(GPU_BIND_SLOTS), MAX_VERTEX_BUFFER_SLOTS, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_XY, D3D12_MAX_WORKGROUP_Z, D3D12_MAX_INVOCATIONS, D3D12_MAX_WORKGROUPS, MAX_COLOR_ATTACHMENTS, D3D12_MAX_TEXTURE_3D, maxStorageBuffersPerStage = i32(GPU_BIND_SLOTS), maxStorageTexturesPerStage = i32(GPU_BIND_SLOTS), maxSampledTexturesPerStage = i32(GPU_BIND_TEXTURE_SLOTS), maxColorAttachmentBytesPerSample = MAX_COLOR_ATTACHMENT_BYTES, maxStorageBufferBindingBytes = D3D12_MAX_RAW_VIEW_BYTES, maxComputeWorkgroupStorageBytes = D3D12_MAX_WORKGROUP_BYTES); }
 
 	/// The `D3D12_FORMAT_SUPPORT1` flags of `format`, or none if the device doesn't know it.
 	private i32 supportOf(u32 format) {
@@ -77,7 +77,9 @@ class D3D12OpenDevice implements IGPULossReader {
 		}
 		u32 usages = COPY_USAGES;
 		usages |= (read & (D3D12_FORMAT_SUPPORT1_SHADER_LOAD | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE)) != 0 ? TEXTURE_USAGE_SAMPLED : 0;
-		usages |= !deep && (own & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0 ? TEXTURE_USAGE_STORAGE : 0;
+		bool canStore = !deep && (own & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
+		usages |= canStore ? TEXTURE_USAGE_STORAGE : 0;
+		usages |= canStore && (format == GPUFormat.R32Uint || format == GPUFormat.R32Sint) ? TEXTURE_USAGE_STORAGE_ATOMIC : 0;
 		u32 samples = 0;
 		if ((own & (deep ? D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL : D3D12_FORMAT_SUPPORT1_RENDER_TARGET)) != 0) {
 			usages |= TEXTURE_USAGE_RENDER_TARGET;

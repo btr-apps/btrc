@@ -8,6 +8,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleMap;
 import Library.Core.GPU.CPUShader;
+import Library.GPU.Bindless;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.IntegerPixels;
@@ -15,6 +16,7 @@ import Library.GPU.PipelineDesc;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
+import Library.GPU.SoftwareExtras;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareRasterSampler;
 import Library.GPU.SoftwareStages;
@@ -74,11 +76,13 @@ class SoftwareResourceTable implements ICPUTextures {
 	HandleMap<GPUBuffer, MemoryRange<u8>> buffers = HandleMap<GPUBuffer, MemoryRange<u8>>();
 	HandleMap<GPUTexture, SoftwareTextureData> textures = HandleMap<GPUTexture, SoftwareTextureData>();
 	HandleMap<GPUSampler, SamplerDesc> samplers = HandleMap<GPUSampler, SamplerDesc>();
+	HandleMap<GPUBindlessTable, SoftwareBindlessTableData> bindlessTables = HandleMap<GPUBindlessTable, SoftwareBindlessTableData>();
 	// By stage and slot, as `rowPlace` counts them: what is bound. For a buffer it's the bytes from the offset on, and push
 	// constants take its place.
 	Vector<MemoryRange<u8>?> boundBytes = [];
 	Vector<SoftwareTextureData?> boundTexs = [];
 	Vector<SamplerDesc> boundSamps = [];
+	Vector<SoftwareBindlessTableData?> boundBindless = [];
 	Vector<ShaderSpecConstant> activeSpecs = [];
 	// The row of the stage that runs.
 	i64 activeRow = 0;
@@ -88,6 +92,7 @@ class SoftwareResourceTable implements ICPUTextures {
 		self.boundBytes.resize(places, null);
 		self.boundTexs.resize(places, null);
 		self.boundSamps.resize(places, plainSampler());
+		self.boundBindless.resize(places, null);
 	}
 
 	void clearBindings() {
@@ -95,6 +100,7 @@ class SoftwareResourceTable implements ICPUTextures {
 			self.boundBytes[at] = null;
 			self.boundTexs[at] = null;
 			self.boundSamps[at] = plainSampler();
+			self.boundBindless[at] = null;
 		}
 	}
 
@@ -133,6 +139,49 @@ class SoftwareResourceTable implements ICPUTextures {
 				self.boundSamps[rowPlace(row, slot)] = desc;
 			}
 		}
+	}
+
+	void bindBindless(i32 slot, Handle<GPUBindlessTable> tableId, u32 stages = SHADER_STAGE_ALL) {
+		SoftwareBindlessTableData? table = self.bindlessTables[tableId];
+		for (i64 row = 0; row < SW_STAGE_ROWS; row += 1) {
+			if (hasSoftwareRow(stages, row)) {
+				i64 place = rowPlace(row, slot);
+				self.boundBindless[place] = table;
+				self.boundBytes[place] = null;
+			}
+		}
+	}
+
+	@send SoftwareBindlessTableData requireBindless(i32 slot) {
+		SoftwareBindlessTableData? table = self.boundBindless[rowPlace(self.activeRow, slot)];
+		if (table == null) {
+			throw SoftwareShaderError("no bindless table bound at software shader slot #", slot);
+		}
+		return table;
+	}
+
+	@send SoftwareTextureData requireBindlessTexture(i32 tableSlot, i32 index) {
+		SoftwareBindlessTableData table = self.requireBindless(tableSlot);
+		if (index < 0 || index >= table.desc.capacity) {
+			throw IndexError(i64(index), i64(table.desc.capacity));
+		}
+		SoftwareTextureData? tex = table.textures[i64(index)];
+		if (tex == null) {
+			throw SoftwareShaderError("no texture set at bindless table index #", index);
+		}
+		return tex;
+	}
+
+	@send MemoryRange<u8> requireBindlessBuffer(i32 tableSlot, i32 index) {
+		SoftwareBindlessTableData table = self.requireBindless(tableSlot);
+		if (index < 0 || index >= table.desc.capacity) {
+			throw IndexError(i64(index), i64(table.desc.capacity));
+		}
+		MemoryRange<u8>? buf = table.buffers[i64(index)];
+		if (buf == null) {
+			throw SoftwareShaderError("no buffer set at bindless table index #", index);
+		}
+		return buf;
 	}
 
 	@inline @realtime void setSpecConstants(Vector<ShaderSpecConstant> specs) {
@@ -332,6 +381,98 @@ class SoftwareResourceTable implements ICPUTextures {
 	@send public f32x4 sampleTextureCube(i32 textureSlot, i32 samplerSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
 		return sampleSoftwareCube(self.requireTexture(textureSlot), self.samplerAt(samplerSlot), dx, dy, dz, lod);
 	}
+
+	@send public f32x4 loadBindlessTexel2D(i32 tableSlot, i32 index, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireBindlessTexture(tableSlot, index);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		return at == null ? f32x4(0.0, 0.0, 0.0, f32(tex.outsideAlpha)) : tex.read(at);
+	}
+
+	@send public void storeBindlessTexel2D(i32 tableSlot, i32 index, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireBindlessTexture(tableSlot, index);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at != null) {
+			tex.write(at, rgba);
+		}
+	}
+
+	@send public f32x4 sampleBindlessTexture2D(i32 tableSlot, i32 index, i32 samplerSlot, f32 u, f32 v) {
+		return sampleSoftware2D(self.requireBindlessTexture(tableSlot, index), self.samplerAt(samplerSlot), u, v, 0.0, 0);
+	}
+
+	@send public u32 readBindlessBufferU32(i32 tableSlot, i32 index, i64 byteOffset) {
+		return Bytes.readU32LE(self.requireBindlessBuffer(tableSlot, index).subrange(byteOffset, 4), 0);
+	}
+
+	@send public f32 readBindlessBufferF32(i32 tableSlot, i32 index, i64 byteOffset) {
+		return Bytes.readF32LE(self.requireBindlessBuffer(tableSlot, index).subrange(byteOffset, 4), 0);
+	}
+
+	@send public u32 atomicAddTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(false);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at == null) {
+			return 0;
+		}
+		u32 prev = Bytes.readU32LE(tex.bytes, at);
+		Bytes.writeU32LE(tex.bytes, at, prev + value);
+		return prev;
+	}
+
+	@send public u32 atomicMinTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(false);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at == null) {
+			return 0;
+		}
+		u32 prev = Bytes.readU32LE(tex.bytes, at);
+		if (value < prev) {
+			Bytes.writeU32LE(tex.bytes, at, value);
+		}
+		return prev;
+	}
+
+	@send public u32 atomicMaxTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(false);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at == null) {
+			return 0;
+		}
+		u32 prev = Bytes.readU32LE(tex.bytes, at);
+		if (value > prev) {
+			Bytes.writeU32LE(tex.bytes, at, value);
+		}
+		return prev;
+	}
+
+	@send public u32 atomicExchangeTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(false);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at == null) {
+			return 0;
+		}
+		u32 prev = Bytes.readU32LE(tex.bytes, at);
+		Bytes.writeU32LE(tex.bytes, at, value);
+		return prev;
+	}
+
+	@send public u32 atomicCompareExchangeTexelU32(i32 slot, i32 x, i32 y, u32 expected, u32 desired, i32 mipLevel = 0, i32 layer = 0) {
+		SoftwareTextureData tex = self.requireTexture(slot);
+		tex.requireIntegers(false);
+		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
+		if (at == null) {
+			return 0;
+		}
+		u32 prev = Bytes.readU32LE(tex.bytes, at);
+		if (prev == expected) {
+			Bytes.writeU32LE(tex.bytes, at, desired);
+		}
+		return prev;
+	}
 }
 
 /// What a shader that the app registers can use on the software device: what is bound for its stage, and the constants of its
@@ -394,6 +535,22 @@ public class SoftwareBindings {
 	@send public f32x4 sampleTextureCube(i32 texSlot, i32 sampSlot, f32 dx, f32 dy, f32 dz, f32 lod = 0.0) {
 		return self.resources.sampleTextureCube(texSlot, sampSlot, dx, dy, dz, lod);
 	}
+
+	@send public f32x4 loadBindlessTexel2D(i32 tableSlot, i32 index, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.loadBindlessTexel2D(tableSlot, index, x, y, mipLevel, layer);
+	}
+
+	@send public f32x4 sampleBindlessTexture2D(i32 tableSlot, i32 index, i32 sampSlot, f32 u, f32 v) {
+		return self.resources.sampleBindlessTexture2D(tableSlot, index, sampSlot, u, v);
+	}
+
+	@send public u32 readBindlessBufferU32(i32 tableSlot, i32 index, i64 byteOffset) {
+		return self.resources.readBindlessBufferU32(tableSlot, index, byteOffset);
+	}
+
+	@send public f32 readBindlessBufferF32(i32 tableSlot, i32 index, i64 byteOffset) {
+		return self.resources.readBindlessBufferF32(tableSlot, index, byteOffset);
+	}
 }
 
 /// What a kernel gets that the app registers for a compute shader: the place of the invocation, and what's bound. The same one
@@ -430,6 +587,35 @@ public class SoftwareComputeContext extends SoftwareBindings {
 	}
 	public void storeTexelI32(i32 slot, i32 x, i32 y, i32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
 		self.resources.storeTexelI32(slot, x, y, rgba, mipLevel, layer);
+	}
+	public void storeBindlessTexel2D(i32 tableSlot, i32 index, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {
+		self.resources.storeBindlessTexel2D(tableSlot, index, x, y, rgba, mipLevel, layer);
+	}
+	public u32 atomicAddTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.atomicAddTexelU32(slot, x, y, value, mipLevel, layer);
+	}
+	public u32 atomicMinTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.atomicMinTexelU32(slot, x, y, value, mipLevel, layer);
+	}
+	public u32 atomicMaxTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.atomicMaxTexelU32(slot, x, y, value, mipLevel, layer);
+	}
+	public u32 atomicExchangeTexelU32(i32 slot, i32 x, i32 y, u32 value, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.atomicExchangeTexelU32(slot, x, y, value, mipLevel, layer);
+	}
+	public u32 atomicCompareExchangeTexelU32(i32 slot, i32 x, i32 y, u32 expected, u32 desired, i32 mipLevel = 0, i32 layer = 0) {
+		return self.resources.atomicCompareExchangeTexelU32(slot, x, y, expected, desired, mipLevel, layer);
+	}
+}
+
+/// Context passed to a software mesh shader registered on `SoftwareBackend`.
+public class SoftwareMeshContext extends SoftwareBindings {
+	public i32 groupIdX = 0;
+	public i32 groupIdY = 0;
+	public i32 groupIdZ = 0;
+
+	SoftwareMeshContext(SoftwareResourceTable resources) {
+		super(resources);
 	}
 }
 

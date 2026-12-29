@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
+import Library.UI.Backends.UIBackend;
 import Library.UI.ControlCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
 import Library.UI.View.View;
@@ -32,8 +33,12 @@ void leaveFree(ControlHost host, Insets area, f64 titleRoom) {
 	host.safeArea = area;
 	host.layout.titleRoom = titleRoom;
 	if (host.tree.isValid(host.root)) {
-		host.tree.setPadding(host.root, area.left, area.top + titleRoom, area.right, area.bottom);
-		host.tree.markDirtySlot(host.tree.slotOf(host.root) || -1, PROP_BIT_LAYOUT);
+		i64 rootSlot = host.tree.slotOf(host.root) || -1;
+		bool isUnified = rootSlot >= 0 && (host.tree.storage.flags[rootSlot] & NODE_FLAG_TITLE_BAR) == 2 * NODE_FLAG_SMALL_TITLE;
+		Handle<View> first = host.tree.firstChildOf(host.root);
+		bool hasUnifiedToolbar = isUnified && host.backend.backendKind == UIBackendKind.AppKit && !first.isNone && host.tree.isValid(first) && host.tree.kindOf(first) == ControlKind.Toolbar;
+		host.tree.setPadding(host.root, area.left, hasUnifiedToolbar ? 0.0 : area.top + titleRoom, area.right, area.bottom);
+		host.tree.markDirtySlot(rootSlot, PROP_BIT_LAYOUT);
 	}
 	for (i64 slot = 0; slot < host.tree.slotCapacity; slot += 1) {
 		Handle<View> node = host.tree.storage.slotHandles[slot];

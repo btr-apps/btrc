@@ -31,6 +31,7 @@ class ScrollRun {
 	const Window windowDef;
 	UISession? session = null;
 	private MainQueue<i64>? queue = null;
+	private const MSG peeked = MSG();
 	private const Atomic<i64> phaseDone = Atomic<i64>(0);
 	private const Atomic<i64> drawnFrames = Atomic<i64>(0);
 	private i64 wheelAllocStart = 0;
@@ -85,12 +86,16 @@ class ScrollRun {
 		}).detach();
 	}
 
+	private bool hasPendingInput() {
+		return PeekMessageW(self.peeked, PRESS_KEY, WRITE, 0) != 0 || PeekMessageW(self.peeked, MOVE_POINTER, RELEASE_SIDE, 0) != 0;
+	}
+
 	private void handle(Win32Backend win32, UISession session, i64 cmd) {
 		if (cmd == 100) {
 			self.drawnFrames.set(win32.drawnCount);
 			return;
 		}
-		if (hasInput()) {
+		if (self.hasPendingInput()) {
 			self.queue.sender?.send(cmd);
 			return;
 		}
@@ -146,7 +151,9 @@ void driveScroll(MainSender<i64> sender, Atomic<i64> phaseDone, Atomic<i64> draw
 
 	// Phase 1: smooth mouse-wheel scrolling across 100,000 rows (~105+ frames).
 	sender.send(1);
-	while (phaseDone.get() < 1) { Clock.sleepMillis(5); }
+	while (phaseDone.get() < 1) {
+		Clock.sleepMillis(5);
+	}
 	i64 baseFrames = drawnFrames.get();
 	for (i64 n = 0; n < 30; n += 1) {
 		PostMessageW(viewport, TURN_WHEEL, WHEEL_DOWN_NOTCH, screenMid);
@@ -158,14 +165,18 @@ void driveScroll(MainSender<i64> sender, Atomic<i64> phaseDone, Atomic<i64> draw
 	}
 	Clock.sleepMillis(200);
 	sender.send(2);
-	while (phaseDone.get() < 2) { Clock.sleepMillis(5); }
+	while (phaseDone.get() < 2) {
+		Clock.sleepMillis(5);
+	}
 
 	// Phase 2: drag the scrollbar thumb over 125 frames across 100,000 rows.
 	i32 barX = Math.max(2, vpClient.right - 4);
 	i32 startY = Math.max(4, vpClient.bottom / 16);
 	i32 endY = Math.max(startY + 20, vpClient.bottom - 16);
 	sender.send(3);
-	while (phaseDone.get() < 3) { Clock.sleepMillis(5); }
+	while (phaseDone.get() < 3) {
+		Clock.sleepMillis(5);
+	}
 	PostMessageW(viewport, MOVE_POINTER, 0, packXY(barX, startY));
 	PostMessageW(viewport, PRESS_BUTTON, 1, packXY(barX, startY));
 	for (i64 step = 1; step <= DRAG_STEPS; step += 1) {
@@ -176,11 +187,15 @@ void driveScroll(MainSender<i64> sender, Atomic<i64> phaseDone, Atomic<i64> draw
 	PostMessageW(viewport, RELEASE_BUTTON, 0, packXY(barX, endY));
 	Clock.sleepMillis(100);
 	sender.send(4);
-	while (phaseDone.get() < 4) { Clock.sleepMillis(5); }
+	while (phaseDone.get() < 4) {
+		Clock.sleepMillis(5);
+	}
 
 	// Phase 3: 100 window size changes.
 	sender.send(5);
-	while (phaseDone.get() < 5) { Clock.sleepMillis(5); }
+	while (phaseDone.get() < 5) {
+		Clock.sleepMillis(5);
+	}
 }
 
 /// Runs a 100,000-row Win32 list through wheel scrolling, scrollbar dragging, and window resizing, verifying 0 steady-state allocations.

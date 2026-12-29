@@ -177,7 +177,7 @@ release = "{text}"
 closes = false
 nullable = false
 send = false
-memory = "readOnly|readWrite"
+memory = "readOnly|readWrite|executable"
 
 # How an object of such a type leads to its functions, where the first field of an object doesn't point to them. `table`
 # finds them in the object, which is a `record`, and `first` finds what they take first. `{type}` stands for the type.

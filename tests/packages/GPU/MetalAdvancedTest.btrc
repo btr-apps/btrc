@@ -1,0 +1,779 @@
+//! Live hardware verification of all 7 advanced `Library.GPU` primitives on Apple Silicon Metal.
+
+import Library.Core.Bytes.Bytes;
+import Library.GPU.{Bindless, CommandEncoder, Device, Features, Format, MetalBackend, PipelineDesc, Queries, Queue, RenderPassDesc, Settings, ShaderModule};
+import Library.Testing.{Expect, Measure, Test};
+
+void submitAndWaitMetal(GPUDevice dev, GPUCommandBuffer cmd) {
+	dev.queue.waitFor(dev.queue.submit(cmd));
+}
+
+class MetalOwnedTex {
+	public GPUTexture tex;
+	MetalOwnedTex(@closes GPUTexture tex) {
+		self.tex = tex;
+	}
+	~MetalOwnedTex() {
+		self.tex.close();
+	}
+}
+
+class MetalOwnedBuf {
+	public GPUBuffer buf;
+	MetalOwnedBuf(@closes GPUBuffer buf) {
+		self.buf = buf;
+	}
+	~MetalOwnedBuf() {
+		self.buf.close();
+	}
+}
+
+void uploadMetalRGBA1x1(GPUDevice dev, GPUTexture tex, u8 r, u8 g, u8 b, u8 a) {
+	i64 pitch = Math.max(dev.limits.textureRowPitchAlignment, 256);
+	GPUBuffer stage = dev.createBuffer(pitch, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+	try {
+		MemoryRange<u8> px = MemoryRange.allocate<u8>(4);
+		px[0] = r;
+		px[1] = g;
+		px[2] = b;
+		px[3] = a;
+		stage.writeBytes(0, px);
+		GPUCommandEncoder enc = dev.createCommandEncoder();
+		enc.copyBufferToTexture(BufferRows(stage.id, 0, pitch), TextureRegion(tex.id, 0, 0, 1, 1));
+		submitAndWaitMetal(dev, enc.finish());
+	} finally {
+		stage.close();
+	}
+}
+
+string metalScaleMSL() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"kernel void scaleKernel(device const uint *inBuf [[buffer(0)]], device uint *outBuf [[buffer(1)]], uint gid [[thread_position_in_grid]]) {",
+		"    outBuf[gid] = inBuf[gid] * 5u + 7u;",
+		"}",
+		"kernel void mul2Kernel(device const uint *inBuf [[buffer(0)]], device uint *outBuf [[buffer(1)]], uint gid [[thread_position_in_grid]]) {",
+		"    outBuf[gid] = inBuf[gid] * 2u + 1u;",
+		"}",
+		"kernel void mul10Kernel(device const uint *inBuf [[buffer(0)]], device uint *outBuf [[buffer(1)]], uint gid [[thread_position_in_grid]]) {",
+		"    outBuf[gid] = inBuf[gid] * 10u;",
+		"}",
+		"",
+	], "\n");
+}
+
+string metalIndirectMSL() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"kernel void fillDispatchArgs(device uint *args [[buffer(0)]], uint gid [[thread_position_in_grid]]) {",
+		"    if (gid == 0u) { args[4] = 4u; args[5] = 1u; args[6] = 1u; }",
+		"}",
+		"kernel void runIndirect(device uint *outBuf [[buffer(0)]], uint gid [[thread_position_in_grid]]) {",
+		"    outBuf[gid] = gid * 3u + 1u;",
+		"}",
+		"kernel void fillDrawArgs(device uint *drawArgs [[buffer(0)]], device uint *idxArgs [[buffer(1)]], device uint *countBuf [[buffer(2)]], uint gid [[thread_position_in_grid]]) {",
+		"    if (gid < 4u) {",
+		"        drawArgs[gid * 4u + 0u] = 3u;",
+		"        drawArgs[gid * 4u + 1u] = 1u;",
+		"        drawArgs[gid * 4u + 2u] = gid * 3u;",
+		"        drawArgs[gid * 4u + 3u] = 0u;",
+		"        idxArgs[gid * 5u + 0u] = 3u;",
+		"        idxArgs[gid * 5u + 1u] = 1u;",
+		"        idxArgs[gid * 5u + 2u] = gid * 3u;",
+		"        idxArgs[gid * 5u + 3u] = 0u;",
+		"        idxArgs[gid * 5u + 4u] = 0u;",
+		"    }",
+		"    if (gid == 0u) { countBuf[0] = 2u; }",
+		"}",
+		"struct VOut { float4 pos [[position]]; float4 color; };",
+		"vertex VOut quadVert(uint vid [[vertex_id]]) {",
+		"    uint quad = vid / 3u;",
+		"    uint corner = vid % 3u;",
+		"    float x0 = (quad & 1u) == 0u ? -1.0f : 0.0f;",
+		"    float y0 = (quad & 2u) == 0u ? 0.0f : -1.0f;",
+		"    float x = corner == 1u ? x0 + 1.0f : x0;",
+		"    float y = corner == 2u ? y0 + 1.0f : y0;",
+		"    VOut o;",
+		"    o.pos = float4(x, y, 0.0f, 1.0f);",
+		"    o.color = quad == 0u ? float4(1.0f, 0.0f, 0.0f, 1.0f) : (quad == 1u ? float4(0.0f, 1.0f, 0.0f, 1.0f) : float4(0.0f, 0.0f, 1.0f, 1.0f));",
+		"    return o;",
+		"}",
+		"fragment float4 quadFrag(VOut in [[stage_in]]) { return in.color; }",
+		"",
+	], "\n");
+}
+
+string metalManyAndBindlessMSL() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"kernel void manyBindings(",
+		"    texture2d<float, access::read> t0 [[texture(0)]], texture2d<float, access::read> t1 [[texture(1)]],",
+		"    texture2d<float, access::read> t2 [[texture(2)]], texture2d<float, access::read> t3 [[texture(3)]],",
+		"    texture2d<float, access::read> t4 [[texture(4)]], texture2d<float, access::read> t5 [[texture(5)]],",
+		"    texture2d<float, access::read> t6 [[texture(6)]], texture2d<float, access::read> t7 [[texture(7)]],",
+		"    texture2d<float, access::read> t8 [[texture(8)]], texture2d<float, access::read> t9 [[texture(9)]],",
+		"    texture2d<float, access::read> t10 [[texture(10)]], texture2d<float, access::read> t11 [[texture(11)]],",
+		"    texture2d<float, access::read> t12 [[texture(12)]], texture2d<float, access::read> t13 [[texture(13)]],",
+		"    texture2d<float, access::read> t14 [[texture(14)]], texture2d<float, access::read> t15 [[texture(15)]],",
+		"    texture2d<float, access::read> t16 [[texture(16)]], texture2d<float, access::read> t17 [[texture(17)]],",
+		"    texture2d<float, access::read> t18 [[texture(18)]], texture2d<float, access::read> t19 [[texture(19)]],",
+		"    texture2d<uint, access::write> s0 [[texture(20)]], texture2d<uint, access::write> s1 [[texture(21)]],",
+		"    texture2d<uint, access::write> s2 [[texture(22)]], texture2d<uint, access::write> s3 [[texture(23)]],",
+		"    texture2d<uint, access::write> s4 [[texture(24)]], texture2d<uint, access::write> s5 [[texture(25)]],",
+		"    texture2d<uint, access::write> s6 [[texture(26)]], texture2d<uint, access::write> s7 [[texture(27)]],",
+		"    device const uint *b0 [[buffer(0)]], device const uint *b1 [[buffer(1)]], device const uint *b2 [[buffer(2)]], device const uint *b3 [[buffer(3)]],",
+		"    device const uint *b4 [[buffer(4)]], device const uint *b5 [[buffer(5)]], device const uint *b6 [[buffer(6)]], device const uint *b7 [[buffer(7)]],",
+		"    device const uint *b8 [[buffer(8)]], device const uint *b9 [[buffer(9)]], device const uint *b10 [[buffer(10)]], device const uint *b11 [[buffer(11)]],",
+		"    uint gid [[thread_position_in_grid]]) {",
+		"    if (gid != 0u) { return; }",
+		"    uint2 p = uint2(0u, 0u);",
+		"    float sum = t0.read(p).x + t1.read(p).x + t2.read(p).x + t3.read(p).x + t4.read(p).x + t5.read(p).x + t6.read(p).x + t7.read(p).x",
+		"        + t8.read(p).x + t9.read(p).x + t10.read(p).x + t11.read(p).x + t12.read(p).x + t13.read(p).x + t14.read(p).x + t15.read(p).x",
+		"        + t16.read(p).x + t17.read(p).x + t18.read(p).x + t19.read(p).x;",
+		"    uint bsum = b0[0] + b1[0] + b2[0] + b3[0] + b4[0] + b5[0] + b6[0] + b7[0] + b8[0] + b9[0] + b10[0] + b11[0];",
+		"    uint base = uint(round(sum)) + bsum;",
+		"    s0.write(uint4(base + 0u, 0u, 0u, 1u), p); s1.write(uint4(base + 1u, 0u, 0u, 1u), p);",
+		"    s2.write(uint4(base + 2u, 0u, 0u, 1u), p); s3.write(uint4(base + 3u, 0u, 0u, 1u), p);",
+		"    s4.write(uint4(base + 4u, 0u, 0u, 1u), p); s5.write(uint4(base + 5u, 0u, 0u, 1u), p);",
+		"    s6.write(uint4(base + 6u, 0u, 0u, 1u), p); s7.write(uint4(base + 7u, 0u, 0u, 1u), p);",
+		"}",
+		"struct TextureEntry { texture2d<float> tex; };",
+		"kernel void bindlessSample(",
+		"    device const TextureEntry *textures [[buffer(0)]],",
+		"    device const uint *indices [[buffer(1)]],",
+		"    device float4 *outColors [[buffer(2)]],",
+		"    uint gid [[thread_position_in_grid]]) {",
+		"    uint slot = indices[gid];",
+		"    outColors[gid] = textures[slot].tex.read(uint2(0u, 0u));",
+		"}",
+		"",
+	], "\n");
+}
+
+string metalMeshAndAtomicsMSL() {
+	return string.join([
+		"#include <metal_stdlib>",
+		"using namespace metal;",
+		"kernel void atomicTexKernel(",
+		"    texture2d<uint, access::read_write> tex [[texture(0)]],",
+		"    uint gid [[thread_position_in_grid]]) {",
+		"    tex.atomic_fetch_add(uint2(0u, 0u), uint4(3u, 0u, 0u, 0u));",
+		"    tex.atomic_fetch_max(uint2(1u, 0u), uint4(gid, 0u, 0u, 0u));",
+		"}",
+		"struct MeshPayload { float4 color; };",
+		"struct MeshVert { float4 pos [[position]]; float4 color; };",
+		"[[object]] void meshObj(",
+		"    object_data MeshPayload &payload [[payload]],",
+		"    mesh_grid_properties mgp,",
+		"    constant float4 &inColor [[buffer(0)]]) {",
+		"    payload.color = inColor;",
+		"    mgp.set_threadgroups_per_grid(uint3(1u, 1u, 1u));",
+		"}",
+		"using TriMesh = metal::mesh<MeshVert, void, 3, 1, metal::topology::triangle>;",
+		"[[mesh]] void meshMain(",
+		"    TriMesh outMesh,",
+		"    const object_data MeshPayload &payload [[payload]],",
+		"    uint tid [[thread_index_in_threadgroup]]) {",
+		"    if (tid == 0u) {",
+		"        outMesh.set_primitive_count(1u);",
+		"        MeshVert v0; v0.pos = float4(-1.0f, -1.0f, 0.0f, 1.0f); v0.color = payload.color;",
+		"        MeshVert v1; v1.pos = float4( 3.0f, -1.0f, 0.0f, 1.0f); v1.color = payload.color;",
+		"        MeshVert v2; v2.pos = float4(-1.0f,  3.0f, 0.0f, 1.0f); v2.color = payload.color;",
+		"        outMesh.set_vertex(0u, v0);",
+		"        outMesh.set_vertex(1u, v1);",
+		"        outMesh.set_vertex(2u, v2);",
+		"        outMesh.set_index(0u, 0u);",
+		"        outMesh.set_index(1u, 1u);",
+		"        outMesh.set_index(2u, 2u);",
+		"    }",
+		"}",
+		"fragment float4 meshFrag(MeshVert in [[stage_in]]) { return in.color; }",
+		"",
+	], "\n");
+}
+
+void runMetalIndirectCompute(GPUDevice dev, string msl) {
+	GPUComputePipeline fillDisp = dev.createComputePipeline(ShaderModule.fromMSL("fillDispatchArgs", GPUShaderStage.Compute, msl, 1), "fillDisp");
+	try {
+		GPUComputePipeline runInd = dev.createComputePipeline(ShaderModule.fromMSL("runIndirect", GPUShaderStage.Compute, msl, 16), "runInd");
+		try {
+			GPUBuffer dispArgs = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_INDIRECT);
+			try {
+				GPUBuffer dispOut = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+				try {
+					GPUCommandEncoder enc = dev.createCommandEncoder();
+					enc.beginComputePass();
+					enc.setComputePipeline(fillDisp.id);
+					enc.bindBuffer(0, dispArgs.id);
+					enc.dispatch(1);
+					enc.endComputePass();
+					enc.beginComputePass();
+					enc.setComputePipeline(runInd.id);
+					enc.bindBuffer(0, dispOut.id);
+					enc.dispatchIndirect(dispArgs, 16);
+					enc.endComputePass();
+					submitAndWaitMetal(dev, enc.finish());
+					MemoryRange<u8> got = MemoryRange.allocate<u8>(256);
+					dispOut.readRange(0, got, 0, 256);
+					for (i64 i = 0; i < 64; i += 1) {
+						Expect.equal(Bytes.readU32LE(got, i * 4), u32(i * 3 + 1));
+					}
+				} finally {
+					dispOut.close();
+				}
+			} finally {
+				dispArgs.close();
+			}
+		} finally {
+			runInd.close();
+		}
+	} finally {
+		fillDisp.close();
+	}
+}
+
+void runMetalIndirectDrawBody(GPUDevice dev, GPUComputePipeline fillDraw, GPURenderPipeline drawPipe, GPUBuffer drawArgs, GPUBuffer idxArgs, GPUBuffer countBuf, GPUBuffer idxBuf, GPUTexture target) {
+	MemoryRange<u8> indices = MemoryRange.allocate<u8>(48);
+	for (i64 i = 0; i < 12; i += 1) {
+		Bytes.writeU32LE(indices, i * 4, u32(i));
+	}
+	idxBuf.writeBytes(0, indices);
+
+	// 1. GPU-populated DrawIndirectCount (count=2, maxDrawCount=4) in one command buffer.
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginComputePass();
+	enc.setComputePipeline(fillDraw.id);
+	enc.bindBuffer(0, drawArgs.id);
+	enc.bindBuffer(1, idxArgs.id);
+	enc.bindBuffer(2, countBuf.id);
+	enc.dispatch(1);
+	enc.endComputePass();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(drawPipe.id);
+	enc.drawIndirectCount(drawArgs, 0, countBuf, 0, 4, 16);
+	enc.endRenderPass();
+	submitAndWaitMetal(dev, enc.finish());
+	MemoryRange<u8> px = target.readMipBytes(0);
+	i64 pitch = target.mipRowPitch(0);
+	Expect.equal(px[5 * pitch + 2 * 4 + 0], u8(255));
+	Expect.equal(px[5 * pitch + 10 * 4 + 1], u8(255));
+	Expect.equal(px[13 * pitch + 2 * 4 + 2], u8(0));
+
+	// 2. DrawIndexedIndirectCount (count=2, maxDrawCount=4).
+	enc.reset();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(drawPipe.id);
+	enc.setIndexBuffer(idxBuf.id, GPUIndexFormat.U32, 0);
+	enc.drawIndexedIndirectCount(idxArgs, 0, countBuf, 0, 4, 20);
+	enc.endRenderPass();
+	submitAndWaitMetal(dev, enc.finish());
+	MemoryRange<u8> px2 = target.readMipBytes(0);
+	Expect.equal(px2[5 * pitch + 2 * 4 + 0], u8(255));
+	Expect.equal(px2[5 * pitch + 10 * 4 + 1], u8(255));
+	Expect.equal(px2[13 * pitch + 2 * 4 + 2], u8(0));
+
+	// 3. Single hardware DrawIndirect and DrawIndexedIndirect (quad 2 = blue).
+	enc.reset();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(drawPipe.id);
+	enc.drawIndirect(drawArgs, 32);
+	enc.endRenderPass();
+	submitAndWaitMetal(dev, enc.finish());
+	Expect.equal(target.readMipBytes(0)[13 * pitch + 2 * 4 + 2], u8(255));
+
+	enc.reset();
+	enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(drawPipe.id);
+	enc.setIndexBuffer(idxBuf.id, GPUIndexFormat.U32, 0);
+	enc.drawIndexedIndirect(idxArgs, 40);
+	enc.endRenderPass();
+	submitAndWaitMetal(dev, enc.finish());
+	Expect.equal(target.readMipBytes(0)[13 * pitch + 2 * 4 + 2], u8(255));
+}
+
+void runMetalTimestampsBody(GPUDevice dev, GPUComputePipeline mul2, GPUComputePipeline mul10, GPUQueryPool pool, GPUTimelineSemaphore sem, GPUBuffer inBuf, GPUBuffer midBuf, GPUBuffer outBuf, GPUBuffer tsBuf, GPUTexture rt) {
+	Expect.equal(sem.completedValue, u64(5));
+	sem.signalHost(7);
+	Expect.equal(sem.completedValue, u64(7));
+	Expect.isTrue(sem.waitHost(7, 0));
+	Expect.isFalse(sem.waitHost(8, 0));
+
+	MemoryRange<u8> init = MemoryRange.allocate<u8>(64);
+	for (i64 i = 0; i < 16; i += 1) {
+		Bytes.writeU32LE(init, i * 4, u32(i + 2));
+	}
+	inBuf.writeBytes(0, init);
+
+	// Submit 1: standalone + compute pass + render pass timestamps + resolve at aligned (0) and unaligned (72), signal 10.
+	GPUCommandEncoder enc1 = dev.createCommandEncoder();
+	enc1.writeTimestamp(pool, 0);
+	enc1.beginComputePass(GPUPassTimestampWrites(pool.id, 1, 2));
+	enc1.setComputePipeline(mul2.id);
+	enc1.bindBuffer(0, inBuf.id);
+	enc1.bindBuffer(1, midBuf.id);
+	enc1.dispatch(1);
+	enc1.endComputePass();
+	enc1.beginRenderPassWithDesc(RenderPassDesc([ColorAttachmentDesc(rt.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.2, 0.4, 0.6, 1.0))], timestampWrites = GPUPassTimestampWrites(pool.id, 3, 4)));
+	enc1.endRenderPass();
+	enc1.writeTimestamp(pool, 5);
+	enc1.resolveQueryPool(pool, 0, 6, tsBuf, 0);
+	enc1.resolveQueryPool(pool, 1, 2, tsBuf, 72);
+	dev.queue.submit(enc1.finish(), signals = [GPUTimelinePoint(sem, 10)]);
+
+	// Submit 2: GPU-to-GPU wait on 10, compute mul10, signal 11 (NO waitIdle() between submits).
+	GPUCommandEncoder enc2 = dev.createCommandEncoder();
+	enc2.beginComputePass();
+	enc2.setComputePipeline(mul10.id);
+	enc2.bindBuffer(0, midBuf.id);
+	enc2.bindBuffer(1, outBuf.id);
+	enc2.dispatch(1);
+	enc2.endComputePass();
+	dev.queue.submit(enc2.finish(), waits = [GPUTimelinePoint(sem, 10)], signals = [GPUTimelinePoint(sem, 11)]);
+
+	Expect.isTrue(sem.waitHost(11, 5000000000));
+	MemoryRange<u8>? outMapped = outBuf.mappedBytes;
+	Expect.isTrue(outMapped != null);
+	if (outMapped != null) {
+		for (i64 i = 0; i < 16; i += 1) {
+			Expect.equal(Bytes.readU32LE(outMapped, i * 4), u32(((i + 2) * 2 + 1) * 10));
+		}
+	}
+
+	MemoryRange<u8> tsBytes = MemoryRange.allocate<u8>(96);
+	tsBuf.readRange(0, tsBytes, 0, 96);
+	u64 invalid = 0xFFFFFFFFFFFFFFFF;
+	u64 t0 = Bytes.readU64LE(tsBytes, 0);
+	u64 t1 = Bytes.readU64LE(tsBytes, 8);
+	u64 t2 = Bytes.readU64LE(tsBytes, 16);
+	u64 t3 = Bytes.readU64LE(tsBytes, 24);
+	u64 t4 = Bytes.readU64LE(tsBytes, 32);
+	u64 t5 = Bytes.readU64LE(tsBytes, 40);
+	Expect.isTrue(t0 > 0 && t0 != invalid);
+	Expect.isTrue(t1 > 0 && t1 != invalid && t2 >= t1 && t2 != invalid);
+	Expect.isTrue(t3 > 0 && t3 != invalid && t4 >= t3 && t4 != invalid);
+	Expect.isTrue(t5 >= t0 && t5 != invalid);
+	Expect.equal(Bytes.readU64LE(tsBytes, 72), t1);
+	Expect.equal(Bytes.readU64LE(tsBytes, 80), t2);
+
+	// Host-to-GPU gating via MTLSharedEvent: GPU waits for 20, then signals 21.
+	GPUCommandEncoder enc3 = dev.createCommandEncoder();
+	enc3.beginComputePass();
+	enc3.setComputePipeline(mul2.id);
+	enc3.bindBuffer(0, outBuf.id);
+	enc3.bindBuffer(1, midBuf.id);
+	enc3.dispatch(1);
+	enc3.endComputePass();
+	dev.queue.wait(sem, 20);
+	dev.queue.submit(enc3.finish(), signals = [GPUTimelinePoint(sem, 21)]);
+	Expect.isFalse(sem.waitHost(21, 5000000));
+	sem.signalHost(20);
+	Expect.isTrue(sem.waitHost(21, 5000000000));
+	MemoryRange<u8> gated = MemoryRange.allocate<u8>(16);
+	midBuf.readRange(0, gated, 0, 16);
+	Expect.equal(Bytes.readU32LE(gated, 0), u32(50 * 2 + 1));
+}
+
+void runMetalManyBindings(GPUDevice dev, string msl) {
+	GPUComputePipeline manyPipe = dev.createComputePipeline(ShaderModule.fromMSL("manyBindings", GPUShaderStage.Compute, msl, 1), "many");
+	try {
+		Vector<MetalOwnedTex> sampled = [];
+		Vector<MetalOwnedTex> storage = [];
+		Vector<MetalOwnedBuf> bufs = [];
+		try {
+			for (i32 i = 0; i < 20; i += 1) {
+				sampled.push(MetalOwnedTex(dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST)));
+				uploadMetalRGBA1x1(dev, sampled[i64(i)].tex, 255, 0, 0, 255);
+			}
+			for (i32 i = 0; i < 8; i += 1) {
+				storage.push(MetalOwnedTex(dev.createTexture(1, 1, GPUFormat.R32Uint, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC)));
+			}
+			MemoryRange<u8> four = MemoryRange.allocate<u8>(4);
+			for (i32 i = 0; i < 12; i += 1) {
+				bufs.push(MetalOwnedBuf(dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST)));
+				Bytes.writeU32LE(four, 0, u32(i + 1));
+				bufs[i64(i)].buf.writeBytes(0, four);
+			}
+			GPUCommandEncoder enc = dev.createCommandEncoder();
+			enc.beginComputePass();
+			enc.setComputePipeline(manyPipe.id);
+			for (i32 i = 0; i < 20; i += 1) {
+				enc.bindTexture(i, sampled[i64(i)].tex.id);
+			}
+			for (i32 i = 0; i < 8; i += 1) {
+				enc.bindTexture(20 + i, storage[i64(i)].tex.id);
+			}
+			for (i32 i = 0; i < 12; i += 1) {
+				enc.bindBuffer(i, bufs[i64(i)].buf.id);
+			}
+			enc.dispatch(1);
+			enc.endComputePass();
+			submitAndWaitMetal(dev, enc.finish());
+			Expect.equal(Bytes.readU32LE(storage[0].tex.readMipBytes(0), 0), u32(98));
+			Expect.equal(Bytes.readU32LE(storage[7].tex.readMipBytes(0), 0), u32(105));
+		} finally {
+			for b in bufs {
+				b.buf.close();
+			}
+			for t in storage {
+				t.tex.close();
+			}
+			for t in sampled {
+				t.tex.close();
+			}
+		}
+	} finally {
+		manyPipe.close();
+	}
+}
+
+void runMetalBindless(GPUDevice dev, string msl) {
+	GPUBindlessTable table = dev.createBindlessTable(GPUBindlessTableDesc(GPUBindlessKind.SampledTextures, 16, "metalBindless"));
+	try {
+		GPUTexture redTex = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+		try {
+			GPUTexture greenTex = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+			try {
+				GPUTexture blueTex = dev.createTexture(1, 1, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST);
+				try {
+					GPUBuffer idxBuf = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+					try {
+						GPUBuffer outCol = dev.createBuffer(64, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+						try {
+							GPUComputePipeline blPipe = dev.createComputePipeline(ShaderModule.fromMSL("bindlessSample", GPUShaderStage.Compute, msl, 3), "bindless");
+							try {
+								uploadMetalRGBA1x1(dev, redTex, 255, 0, 0, 255);
+								uploadMetalRGBA1x1(dev, greenTex, 0, 255, 0, 255);
+								uploadMetalRGBA1x1(dev, blueTex, 0, 0, 255, 255);
+								table.setTexture(0, redTex);
+								table.setTexture(5, greenTex);
+								table.setTexture(11, blueTex);
+								MemoryRange<u8> idxs = MemoryRange.allocate<u8>(12);
+								Bytes.writeU32LE(idxs, 0, 11);
+								Bytes.writeU32LE(idxs, 4, 0);
+								Bytes.writeU32LE(idxs, 8, 5);
+								idxBuf.writeBytes(0, idxs);
+
+								GPUCommandEncoder enc = dev.createCommandEncoder();
+								enc.beginComputePass();
+								enc.setComputePipeline(blPipe.id);
+								enc.bindBindlessTable(0, table, SHADER_STAGE_COMPUTE);
+								enc.bindBuffer(1, idxBuf.id);
+								enc.bindBuffer(2, outCol.id);
+								enc.dispatch(1);
+								enc.endComputePass();
+								submitAndWaitMetal(dev, enc.finish());
+								MemoryRange<u8> got = MemoryRange.allocate<u8>(48);
+								outCol.readRange(0, got, 0, 48);
+								Expect.isTrue(Bytes.readF32LE(got, 8) > 0.99 && Bytes.readF32LE(got, 0) < 0.01);
+								Expect.isTrue(Bytes.readF32LE(got, 16) > 0.99 && Bytes.readF32LE(got, 20) < 0.01);
+								Expect.isTrue(Bytes.readF32LE(got, 36) > 0.99 && Bytes.readF32LE(got, 32) < 0.01);
+							} finally {
+								blPipe.close();
+							}
+						} finally {
+							outCol.close();
+						}
+					} finally {
+						idxBuf.close();
+					}
+				} finally {
+					blueTex.close();
+				}
+			} finally {
+				greenTex.close();
+			}
+		} finally {
+			redTex.close();
+		}
+	} finally {
+		table.close();
+	}
+}
+
+void runMetalMeshBody(GPUDevice dev, GPURenderPipeline meshPipe, GPUTexture target1, GPUTexture target2, GPUBuffer indBuf) {
+	MemoryRange<u8> orange = MemoryRange.allocate<u8>(16);
+	Bytes.writeF32LE(orange, 0, 1.0);
+	Bytes.writeF32LE(orange, 4, 0.5);
+	Bytes.writeF32LE(orange, 8, 0.25);
+	Bytes.writeF32LE(orange, 12, 1.0);
+	MemoryRange<u8> cyan = MemoryRange.allocate<u8>(16);
+	Bytes.writeF32LE(cyan, 0, 0.25);
+	Bytes.writeF32LE(cyan, 4, 0.75);
+	Bytes.writeF32LE(cyan, 8, 1.0);
+	Bytes.writeF32LE(cyan, 12, 1.0);
+	MemoryRange<u8> grid = MemoryRange.allocate<u8>(12);
+	Bytes.writeU32LE(grid, 0, 1);
+	Bytes.writeU32LE(grid, 4, 1);
+	Bytes.writeU32LE(grid, 8, 1);
+	indBuf.writeBytes(0, grid);
+
+	GPUCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginRenderPass(ColorAttachmentDesc(target1.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(meshPipe.id);
+	enc.setPushConstants(0, SHADER_STAGE_TASK, orange);
+	enc.drawMeshTasks(1, 1, 1);
+	enc.endRenderPass();
+	enc.beginRenderPass(ColorAttachmentDesc(target2.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.0, 0.0, 0.0, 1.0)));
+	enc.setRenderPipeline(meshPipe.id);
+	enc.setPushConstants(0, SHADER_STAGE_TASK, cyan);
+	enc.drawMeshTasksIndirect(indBuf, 0);
+	enc.endRenderPass();
+	submitAndWaitMetal(dev, enc.finish());
+
+	MemoryRange<u8> p1 = target1.readMipBytes(0);
+	Expect.equal(p1[0], u8(255));
+	Expect.isTrue(p1[1] >= 127 && p1[1] <= 128);
+	Expect.isTrue(p1[2] >= 63 && p1[2] <= 64);
+
+	MemoryRange<u8> p2 = target2.readMipBytes(0);
+	Expect.isTrue(p2[0] >= 63 && p2[0] <= 64);
+	Expect.isTrue(p2[1] >= 190 && p2[1] <= 192);
+	Expect.equal(p2[2], u8(255));
+}
+
+@test void metalZeroAllocWriteReadRangeAndMappedBytes() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = GPUDevice.create(MetalBackend.open());
+	try {
+		Expect.equal(dev.adapterInfo.kind, GPUBackendKind.Metal);
+		Expect.isFalse(dev.adapterInfo.isSoftware);
+		GPUBuffer inBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+		try {
+			GPUBuffer outBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC);
+			try {
+				GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("scaleKernel", GPUShaderStage.Compute, metalScaleMSL(), 16), "scale");
+				try {
+					MemoryRange<u8> hostIn = MemoryRange.allocate<u8>(64);
+					MemoryRange<u8> hostOut = MemoryRange.allocate<u8>(64);
+					for (i64 i = 0; i < 16; i += 1) {
+						Bytes.writeU32LE(hostIn, i * 4, u32(10 + i));
+					}
+					MemoryRange<u8>? mappedIn = inBuf.mappedBytes;
+					MemoryRange<u8>? mappedOut = outBuf.mappedBytes;
+					Expect.isTrue(mappedIn != null && mappedOut != null);
+					i64 before = Measure.allocations();
+					for (i32 rep = 0; rep < 64; rep += 1) {
+						inBuf.writeRange(32, hostIn, 12, 24);
+						inBuf.readRange(32, hostOut, 8, 24);
+						MemoryRange<u8>? cached = inBuf.mappedBytes;
+						Expect.isTrue(cached != null);
+					}
+					Expect.equal(Measure.allocations() - before, 0);
+					for (i64 i = 0; i < 6; i += 1) {
+						Expect.equal(Bytes.readU32LE(hostOut, 8 + i * 4), u32(13 + i));
+					}
+					if (mappedIn != null && mappedOut != null) {
+						for (i64 i = 0; i < 16; i += 1) {
+							Bytes.writeU32LE(mappedIn, i * 4, u32(i + 1));
+						}
+						GPUCommandEncoder enc = dev.createCommandEncoder();
+						enc.beginComputePass();
+						enc.setComputePipeline(pipe.id);
+						enc.bindBuffer(0, inBuf.id);
+						enc.bindBuffer(1, outBuf.id);
+						enc.dispatch(1);
+						enc.endComputePass();
+						submitAndWaitMetal(dev, enc.finish());
+						for (i64 i = 0; i < 16; i += 1) {
+							Expect.equal(Bytes.readU32LE(mappedOut, i * 4), u32((i + 1) * 5 + 7));
+						}
+					}
+				} finally {
+					pipe.close();
+				}
+			} finally {
+				outBuf.close();
+			}
+		} finally {
+			inBuf.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void metalHardwareIndirectDispatchDrawAndMultiDrawCount() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = GPUDevice.create(MetalBackend.open());
+	try {
+		Expect.isTrue(dev.hasFeature(GPUFeature.IndirectDraw));
+		string msl = metalIndirectMSL();
+		runMetalIndirectCompute(dev, msl);
+		GPUComputePipeline fillDraw = dev.createComputePipeline(ShaderModule.fromMSL("fillDrawArgs", GPUShaderStage.Compute, msl, 4), "fillDraw");
+		try {
+			GPURenderPipeline drawPipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromMSL("quadVert", GPUShaderStage.Vertex, msl), ShaderModule.fromMSL("quadFrag", GPUShaderStage.Pixel, msl), colorTargets = [ColorTargetState(GPUFormat.RGBA8Unorm)], label = "indDraw"));
+			try {
+				GPUBuffer drawArgs = dev.createBuffer(128, BUFFER_USAGE_STORAGE | BUFFER_USAGE_INDIRECT);
+				try {
+					GPUBuffer idxArgs = dev.createBuffer(128, BUFFER_USAGE_STORAGE | BUFFER_USAGE_INDIRECT);
+					try {
+						GPUBuffer countBuf = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_INDIRECT);
+						try {
+							GPUBuffer idxBuf = dev.createBuffer(64, BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST);
+							try {
+								GPUTexture target = dev.createTexture(16, 16, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+								try {
+									runMetalIndirectDrawBody(dev, fillDraw, drawPipe, drawArgs, idxArgs, countBuf, idxBuf, target);
+								} finally {
+									target.close();
+								}
+							} finally {
+								idxBuf.close();
+							}
+						} finally {
+							countBuf.close();
+						}
+					} finally {
+						idxArgs.close();
+					}
+				} finally {
+					drawArgs.close();
+				}
+			} finally {
+				drawPipe.close();
+			}
+		} finally {
+			fillDraw.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void metalHardwareTimestampsAndTimelineSemaphores() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = GPUDevice.create(MetalBackend.open());
+	try {
+		Expect.isTrue(dev.hasFeature(GPUFeature.TimestampQueries));
+		Expect.isTrue(dev.hasFeature(GPUFeature.TimelineSemaphores));
+		Expect.isTrue(dev.timestampPeriodNanos > 0.0);
+		string msl = metalScaleMSL();
+		GPUComputePipeline mul2 = dev.createComputePipeline(ShaderModule.fromMSL("mul2Kernel", GPUShaderStage.Compute, msl, 16), "mul2");
+		try {
+			GPUComputePipeline mul10 = dev.createComputePipeline(ShaderModule.fromMSL("mul10Kernel", GPUShaderStage.Compute, msl, 16), "mul10");
+			try {
+				GPUQueryPool pool = dev.createQueryPool(QueryKind.Timestamp, 8, "metalTs");
+				try {
+					GPUTimelineSemaphore sem = dev.createTimelineSemaphore(5, "metalTl");
+					try {
+						GPUBuffer inBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST);
+						try {
+							GPUBuffer midBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+							try {
+								GPUBuffer outBuf = dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC);
+								try {
+									GPUBuffer tsBuf = dev.createBuffer(128, BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_COPY_SRC);
+									try {
+										GPUTexture rt = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET);
+										try {
+											runMetalTimestampsBody(dev, mul2, mul10, pool, sem, inBuf, midBuf, outBuf, tsBuf, rt);
+										} finally {
+											rt.close();
+										}
+									} finally {
+										tsBuf.close();
+									}
+								} finally {
+									outBuf.close();
+								}
+							} finally {
+								midBuf.close();
+							}
+						} finally {
+							inBuf.close();
+						}
+					} finally {
+						sem.close();
+					}
+				} finally {
+					pool.close();
+				}
+			} finally {
+				mul10.close();
+			}
+		} finally {
+			mul2.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void metalExpandedBindingsAndBindlessTable() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = GPUDevice.create(MetalBackend.open());
+	try {
+		Expect.isTrue(dev.limits.maxSampledTexturesPerStage >= 32);
+		Expect.isTrue(dev.limits.maxStorageTexturesPerStage >= 16);
+		Expect.isTrue(dev.limits.maxStorageBuffersPerStage >= 16);
+		Expect.isTrue(dev.hasFeature(GPUFeature.BindlessResources));
+		string msl = metalManyAndBindlessMSL();
+		runMetalManyBindings(dev, msl);
+		runMetalBindless(dev, msl);
+	} finally {
+		dev.close();
+	}
+}
+
+@test void metalHardwareMeshPipelineAndTextureAtomics() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = GPUDevice.create(MetalBackend.open());
+	try {
+		Expect.isTrue(dev.hasFeature(GPUFeature.MeshShaders));
+		Expect.isTrue(dev.hasFeature(GPUFeature.TextureAtomics));
+		string msl = metalMeshAndAtomicsMSL();
+
+		// 1. Real MSL 3.1 storage texture integer atomics on R32Uint.
+		GPUTexture atomicTex = dev.createTexture(4, 1, GPUFormat.R32Uint, TEXTURE_USAGE_STORAGE_ATOMIC | TEXTURE_USAGE_COPY_SRC);
+		try {
+			GPUComputePipeline atPipe = dev.createComputePipeline(ShaderModule.fromMSL("atomicTexKernel", GPUShaderStage.Compute, msl, 32), "atomicTex");
+			try {
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.beginComputePass();
+				enc.setComputePipeline(atPipe.id);
+				enc.bindTexture(0, atomicTex.id);
+				enc.dispatch(8);
+				enc.endComputePass();
+				submitAndWaitMetal(dev, enc.finish());
+				MemoryRange<u8> got = atomicTex.readMipBytes(0);
+				Expect.equal(Bytes.readU32LE(got, 0), u32(256 * 3));
+				Expect.equal(Bytes.readU32LE(got, 4), u32(255));
+			} finally {
+				atPipe.close();
+			}
+		} finally {
+			atomicTex.close();
+		}
+
+		// 2. Real Metal 3 Object (Task) + Mesh + Fragment render pipeline (direct + indirect).
+		ShaderModule objShader = ShaderModule.fromMSL("meshObj", GPUShaderStage.Task, msl, 1);
+		ShaderModule meshShader = ShaderModule.fromMSL("meshMain", GPUShaderStage.Mesh, msl, 1);
+		ShaderModule fragShader = ShaderModule.fromMSL("meshFrag", GPUShaderStage.Pixel, msl);
+		GPURenderPipeline meshPipe = dev.createRenderPipeline(RenderPipelineDesc(pixelShader = fragShader, colorTargets = [ColorTargetState(GPUFormat.RGBA8Unorm)], label = "metalMesh", taskShader = objShader, meshShader = meshShader));
+		try {
+			GPUTexture target1 = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUTexture target2 = dev.createTexture(8, 8, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+				try {
+					GPUBuffer indBuf = dev.createBuffer(16, BUFFER_USAGE_INDIRECT | BUFFER_USAGE_COPY_DST);
+					try {
+						runMetalMeshBody(dev, meshPipe, target1, target2, indBuf);
+					} finally {
+						indBuf.close();
+					}
+				} finally {
+					target2.close();
+				}
+			} finally {
+				target1.close();
+			}
+		} finally {
+			meshPipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

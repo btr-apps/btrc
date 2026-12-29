@@ -22,11 +22,14 @@ string handleClass(Templates texts, HandleClass handle, string waits, bool gives
 	if (isAddress) {
 		extra.push(texts.fill("handle", "rawAddrMethod", given));
 	}
-	if (handle.memory == "readOnly" || handle.memory == "readWrite") {
+	if (handle.memory == "readOnly" || handle.memory == "readWrite" || handle.memory == "executable") {
 		extra.extend([texts.part("handle", "memoryRead"), texts.part("handle", "asReadView")]);
 	}
-	if (handle.memory == "readWrite") {
+	if (handle.memory == "readWrite" || handle.memory == "executable") {
 		extra.extend([texts.part("handle", "memoryWrite"), texts.part("handle", "asWriteView")]);
+	}
+	if (handle.memory == "executable") {
+		extra.push(texts.part("handle", "memoryExec"));
 	}
 	if (handle.holds.length > 1) {
 		extra.extend(handle.holds.sliceFrom(1));

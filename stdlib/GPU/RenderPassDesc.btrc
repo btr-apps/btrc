@@ -4,6 +4,7 @@
 import Library.Core.Collections.Handle;
 import Library.GPU.Device;
 import Library.GPU.Format;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 
 /// All bits of a stencil value.
@@ -24,15 +25,25 @@ public const u8 COLOR_WRITE_ALL = 15;
 public const u32 SHADER_STAGE_VERTEX = 1;
 public const u32 SHADER_STAGE_PIXEL = 2;
 public const u32 SHADER_STAGE_COMPUTE = 4;
-public const u32 SHADER_STAGE_ALL_GRAPHICS = 3;
-public const u32 SHADER_STAGE_ALL = 7;
+public const u32 SHADER_STAGE_TASK = 8;
+public const u32 SHADER_STAGE_MESH = 16;
+public const u32 SHADER_STAGE_GEOMETRY = 32;
+public const u32 SHADER_STAGE_TESS_CONTROL = 64;
+public const u32 SHADER_STAGE_TESS_EVAL = 128;
+public const u32 SHADER_STAGE_ALL_GRAPHICS = 251;
+public const u32 SHADER_STAGE_ALL = 255;
 
-// A draw has a vertex and a pixel stage, and a dispatch has one. So the backends keep two lists of what is bound: one
-// for the vertex or the compute stage, and one for the pixel stage.
+// A draw has a first stage (vertex, mesh, geometry, or tessellation), an optional task/object stage,
+// and a pixel stage, while a dispatch has compute.
 
-/// Whether a mask of stages has the vertex or the compute stage.
+/// Whether a mask of stages has the primary non-pixel stage (vertex, compute, mesh, geometry, or tessellation).
 @inline @realtime bool hasFirstStage(u32 stages) {
-	return (stages & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE)) != 0;
+	return (stages & (SHADER_STAGE_VERTEX | SHADER_STAGE_COMPUTE | SHADER_STAGE_MESH | SHADER_STAGE_GEOMETRY | SHADER_STAGE_TESS_CONTROL | SHADER_STAGE_TESS_EVAL)) != 0;
+}
+
+/// Whether a mask of stages has the task/object stage.
+@inline @realtime bool hasTaskStage(u32 stages) {
+	return (stages & SHADER_STAGE_TASK) != 0;
 }
 
 /// Whether a mask of stages has the pixel stage.
@@ -92,11 +103,13 @@ public struct DepthStencilAttachmentDesc {
 	public const i32 arrayLayer = 0;
 }
 
-/// The attachments of a render pass: up to 8 for color, one for depth and stencil, or both. The encoder keeps a list of
-/// its own. For a frame that allocates nothing, make the description once for each texture and keep it.
+/// The attachments of a render pass: up to 8 for color, one for depth and stencil, or both, plus optional
+/// timestamp writes. The encoder keeps a list of its own. For a frame that allocates nothing, make the
+/// description once for each texture and keep it.
 public struct RenderPassDesc {
 	public const Vector<ColorAttachmentDesc> colorAttachments;
 	public const DepthStencilAttachmentDesc? depthStencilAttachment = null;
+	public const GPUPassTimestampWrites? timestampWrites = null;
 }
 
 /// How a pipeline writes a color target. With `blendEnabled`, a pixel's color times its `src` factor and the target's

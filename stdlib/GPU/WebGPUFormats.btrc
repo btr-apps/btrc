@@ -15,6 +15,7 @@ const u32 WGPU_BUF_VERTEX = 0x0020;
 const u32 WGPU_BUF_UNIFORM = 0x0040;
 const u32 WGPU_BUF_STORAGE = 0x0080;
 const u32 WGPU_BUF_INDIRECT = 0x0100;
+const u32 WGPU_BUF_QUERY_RESOLVE = 0x0200;
 
 const u32 WGPU_TEX_COPY_SRC = 0x01;
 const u32 WGPU_TEX_COPY_DST = 0x02;
@@ -308,6 +309,12 @@ u32 webgpuBufferUsage(u32 usage) {
 	}
 	if ((usage & BUFFER_USAGE_STORAGE) != 0) {
 		out |= WGPU_BUF_STORAGE;
+	}
+	if ((usage & BUFFER_USAGE_INDIRECT) != 0) {
+		out |= WGPU_BUF_INDIRECT;
+	}
+	if ((usage & BUFFER_USAGE_QUERY_RESOLVE) != 0) {
+		out |= WGPU_BUF_QUERY_RESOLVE;
 	}
 	return out;
 }

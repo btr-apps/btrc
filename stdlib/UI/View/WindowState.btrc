@@ -110,7 +110,12 @@ void bindWindowProperties(Window window, UISession session) {
 	if (props != null) {
 		props.setPrivate(window.privateWindow);
 		props.setRepresentedFile(window.representedFile, window.isEdited);
-		props.setMinSize(effectiveWindowMinSize(session.host, Size(window.minWidth, window.minHeight)));
+		Size minSz = effectiveWindowMinSize(session.host, Size(window.minWidth, window.minHeight));
+		session.windowMinSize = minSz;
+		props.setMinSize(minSz);
+		if (session.host.tree.isValid(root) && (minSz.width > 0.0 || minSz.height > 0.0)) {
+			session.host.tree.setMinSize(root, minSz.width, minSz.height);
+		}
 	}
 	@ui Function<bool()>? fs = window.fullScreenRead;
 	if (fs != null && props != null && session.host.tree.isValid(root)) {

@@ -9,6 +9,7 @@ import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Format;
 import Library.GPU.FormatMath;
+import Library.GPU.Queries;
 import Library.GPU.RawWebGPU;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
@@ -26,6 +27,7 @@ class WebGPUEncoder {
 	private HandleMap<GPUSampler, WGPUSampler> samplers;
 	private HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines;
 	private HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines;
+	private HandleMap<GPUQueryPool, WebGPUQueryPoolData> queryPools;
 	private WebGPUPushPool pushPool;
 	private WebGPUMipmapCache mipmaps;
 	private GPUStageBinds firstBinds = GPUStageBinds();
@@ -38,6 +40,7 @@ class WebGPUEncoder {
 		HandleMap<GPUSampler, WGPUSampler> samplers,
 		HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines,
 		HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines,
+		HandleMap<GPUQueryPool, WebGPUQueryPoolData> queryPools,
 		WebGPUPushPool pushPool,
 		WebGPUMipmapCache mipmaps,
 	) {
@@ -47,6 +50,7 @@ class WebGPUEncoder {
 		self.samplers = samplers;
 		self.computePipelines = computePipelines;
 		self.renderPipelines = renderPipelines;
+		self.queryPools = queryPools;
 		self.pushPool = pushPool;
 		self.mipmaps = mipmaps;
 	}
@@ -87,6 +91,14 @@ class WebGPUEncoder {
 		return found;
 	}
 
+	private WebGPUQueryPoolData requireQueryPool(Handle<GPUQueryPool> id) {
+		WebGPUQueryPoolData? found = self.queryPools[id];
+		if (found == null) {
+			throw StateError("the query pool is closed");
+		}
+		return found;
+	}
+
 	private GPUBindGroup buildGroup(GPUBindGroupLayout layout, Vector<WGSLBinding> bindings, i32 group, GPUStageBinds stage) {
 		Vector<GPUBindGroupEntry> entries = [];
 		for b in bindings {
@@ -110,10 +122,8 @@ class WebGPUEncoder {
 					}
 				case SlotKind.Texture:
 					{
-						WebGPUTextureData tex = self.requireTexture(Handle<GPUTexture>(stage.ids[GPU_BIND_TEXTURES + i64(b.binding)]));
-						GPUTextureView view = b.kind == ShaderBindingKind.StorageTexture && tex.desc.mipLevels > 1
-							? GPUTexture_createView(tex.raw, GPUTextureViewDescriptor(dimension = webgpuViewDimension(tex.desc.dimension), baseMipLevel = 0, mipLevelCount = 1))
-							: tex.defaultView;
+						WebGPUTextureData tex = self.requireTexture(Handle<GPUTexture>(stage.ids[textureBindingNumber(b.binding)]));
+						GPUTextureView view = b.kind == ShaderBindingKind.StorageTexture && tex.desc.mipLevels > 1 ? GPUTexture_createView(tex.raw, GPUTextureViewDescriptor(dimension = webgpuViewDimension(tex.desc.dimension), baseMipLevel = 0, mipLevelCount = 1)) : tex.defaultView;
 						entries.push(GPUBindGroupEntry(u32(b.binding), GPUBindingResource.GPUTextureView(view)));
 					}
 				case SlotKind.Sampler:
@@ -145,6 +155,18 @@ class WebGPUEncoder {
 				case GPUCommand.BeginComputePass:
 					{
 						computePass = GPUCommandEncoder_beginComputePass(enc);
+						curCompute = null;
+						computeDirty = true;
+						self.firstBinds.reset();
+					}
+				case GPUCommand.BeginComputePassWithTimestamps(index):
+					{
+						GPUPassTimestampWrites ts = cmdBuf.computeTimestampsAt(index);
+						WebGPUQueryPoolData pool = self.requireQueryPool(ts.queryPool);
+						i32? beginQ = ts.beginningOfPassWriteIndex;
+						i32? endQ = ts.endOfPassWriteIndex;
+						GPUComputePassTimestampWrites wts = GPUComputePassTimestampWrites(pool.raw, beginningOfPassWriteIndex = beginQ == null ? null : u32(beginQ), endOfPassWriteIndex = endQ == null ? null : u32(endQ));
+						computePass = GPUCommandEncoder_beginComputePass(enc, GPUComputePassDescriptor(timestampWrites = wts));
 						curCompute = null;
 						computeDirty = true;
 						self.firstBinds.reset();
@@ -215,7 +237,7 @@ class WebGPUEncoder {
 					}
 				case GPUCommand.BindTexture(slot, id, stages):
 					{
-						bindIn(stages, self.firstBinds, self.pixelBinds, GPU_BIND_TEXTURES + i64(slot), id.bits);
+						bindIn(stages, self.firstBinds, self.pixelBinds, textureBindingNumber(slot), id.bits);
 						if (hasFirstStage(stages)) {
 							computeDirty = true;
 							renderGroup0Dirty = true;
@@ -224,6 +246,8 @@ class WebGPUEncoder {
 							renderGroup1Dirty = true;
 						}
 					}
+				case GPUCommand.BindBindlessTable(_, _, _):
+					throw InvalidArgumentError("WebGPUBackend does not support bindless descriptor tables");
 				case GPUCommand.BindSampler(slot, id, stages):
 					{
 						bindIn(stages, self.firstBinds, self.pixelBinds, GPU_BIND_SAMPLERS + i64(slot), id.bits);
@@ -304,6 +328,19 @@ class WebGPUEncoder {
 							counts.dispatches += 1;
 						}
 					}
+				case GPUCommand.DispatchIndirect(indirectBuffer, indirectOffset):
+					{
+						if (computePass != null && curCompute != null) {
+							if (computeDirty) {
+								GPUBindGroup bg = self.buildGroup(curCompute.group0, curCompute.bindings, 0, self.firstBinds);
+								GPUComputePassEncoder_setBindGroup(computePass, 0, bg);
+								computeDirty = false;
+							}
+							WebGPUBufferData indirect = self.requireBuffer(indirectBuffer);
+							GPUComputePassEncoder_dispatchWorkgroupsIndirect(computePass, indirect.raw, u64(indirectOffset));
+							counts.dispatches += 1;
+						}
+					}
 				case GPUCommand.Draw(verts, insts, firstV, firstI):
 					{
 						if (renderPass != null && curRender != null) {
@@ -339,6 +376,61 @@ class WebGPUEncoder {
 							GPURenderPassEncoder_drawIndexed(renderPass, u32(idxs), u32(insts), u32(firstIdx), baseV, u32(firstI));
 							counts.draws += 1;
 						}
+					}
+				case GPUCommand.DrawIndirect(indirectBuffer, indirectOffset):
+					{
+						if (renderPass != null && curRender != null) {
+							if (renderGroup0Dirty) {
+								GPUBindGroup bg0 = self.buildGroup(curRender.group0, curRender.vertexBindings, 0, self.firstBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 0, bg0);
+								renderGroup0Dirty = false;
+							}
+							GPUBindGroupLayout? g1 = curRender.group1;
+							if (g1 != null && renderGroup1Dirty) {
+								GPUBindGroup bg1 = self.buildGroup(g1, curRender.pixelBindings, 1, self.pixelBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 1, bg1);
+								renderGroup1Dirty = false;
+							}
+							WebGPUBufferData indirect = self.requireBuffer(indirectBuffer);
+							GPURenderPassEncoder_drawIndirect(renderPass, indirect.raw, u64(indirectOffset));
+							counts.draws += 1;
+						}
+					}
+				case GPUCommand.DrawIndexedIndirect(indirectBuffer, indirectOffset):
+					{
+						if (renderPass != null && curRender != null) {
+							if (renderGroup0Dirty) {
+								GPUBindGroup bg0 = self.buildGroup(curRender.group0, curRender.vertexBindings, 0, self.firstBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 0, bg0);
+								renderGroup0Dirty = false;
+							}
+							GPUBindGroupLayout? g1 = curRender.group1;
+							if (g1 != null && renderGroup1Dirty) {
+								GPUBindGroup bg1 = self.buildGroup(g1, curRender.pixelBindings, 1, self.pixelBinds);
+								GPURenderPassEncoder_setBindGroup(renderPass, 1, bg1);
+								renderGroup1Dirty = false;
+							}
+							WebGPUBufferData indirect = self.requireBuffer(indirectBuffer);
+							GPURenderPassEncoder_drawIndexedIndirect(renderPass, indirect.raw, u64(indirectOffset));
+							counts.draws += 1;
+						}
+					}
+				case GPUCommand.DrawIndirectCount(_, _, _, _, _, _):
+					throw InvalidArgumentError("WebGPU does not support drawIndirectCount");
+				case GPUCommand.DrawIndexedIndirectCount(_, _, _, _, _, _):
+					throw InvalidArgumentError("WebGPU does not support drawIndirectCount");
+				case GPUCommand.DrawMeshTasks(_, _, _):
+					throw InvalidArgumentError("WebGPU does not support mesh shaders");
+				case GPUCommand.DrawMeshTasksIndirect(_, _):
+					throw InvalidArgumentError("WebGPU does not support mesh shaders");
+				case GPUCommand.WriteTimestamp(_, _):
+					throw InvalidArgumentError("WebGPU supports pass timestampWrites instead of standalone writeTimestamp");
+				case GPUCommand.ResolveQueryPool(poolId, firstQuery, queryCount, dstBuffer, dstOffset):
+					{
+						WebGPUQueryPoolData pool = self.requireQueryPool(poolId);
+						WebGPUBufferData dst = self.requireBuffer(dstBuffer);
+						GPUCommandEncoder_resolveQuerySet(enc, pool.raw, u32(firstQuery), u32(queryCount), dst.raw, u64(dstOffset));
+						counts.copies += 1;
 					}
 				case GPUCommand.CopyBufferToBuffer(srcId, srcOff, dstId, dstOff, byteCount):
 					{
@@ -423,6 +515,14 @@ class WebGPUEncoder {
 				);
 			}
 		}
-		return (GPUCommandEncoder_beginRenderPass(enc, GPURenderPassDescriptor(colors, depthStencilAttachment = depthAtt)), passW, passH);
+		GPURenderPassTimestampWrites? rts = null;
+		GPUPassTimestampWrites? ts = desc.timestampWrites;
+		if (ts != null) {
+			WebGPUQueryPoolData pool = self.requireQueryPool(ts.queryPool);
+			i32? beginQ = ts.beginningOfPassWriteIndex;
+			i32? endQ = ts.endOfPassWriteIndex;
+			rts = GPURenderPassTimestampWrites(pool.raw, beginningOfPassWriteIndex = beginQ == null ? null : u32(beginQ), endOfPassWriteIndex = endQ == null ? null : u32(endQ));
+		}
+		return (GPUCommandEncoder_beginRenderPass(enc, GPURenderPassDescriptor(colors, depthStencilAttachment = depthAtt, timestampWrites = rts)), passW, passH);
 	}
 }

@@ -124,6 +124,9 @@ public class Mutex<T> {
 	/// A system without threads has no other one that could unlock the mutex, so the program stops here.
 	@requires(hasOtherThreads) @noThrow @send private static void sleepUntilUnlocked(bool hasOtherThreads) {}
 
+	/// The guarded value for internal concurrency primitives that hold the lock via `acquire`/`tryAcquire` and `release` without allocating a `MutexGuard`.
+	@inline @send @exclusive(self) T locked { get => self.stored[0]; }
+
 	@inline @noThrow @realtime @send void release() {
 		Mutex.count<T>(-1);
 		if (Memory.atomicFetchAdd(self.state, -1, i32(MemoryOrder.Release)) == AWAITED) {

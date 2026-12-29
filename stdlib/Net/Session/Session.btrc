@@ -1,0 +1,776 @@
+//! Session: unified multi-topology session engine (`NetSession`), swappable UI/CLI/MCP boundary (`IAppSession`), `SessionServer`, and `SessionClient`.
+
+import Library.Commands.{Command, Commands};
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
+import Library.Crypto.{Ed25519Keys, Errors};
+import Library.Graph.{BlobStore, GraphValue};
+import Library.Net.Session.{Access, Clock, Identity, MultiTransport};
+
+const string ENVELOPE_DOMAIN = "BTR-CMD-ENVELOPE-V1";
+const u8 WIRE_AUTH_REQ = 1;
+const u8 WIRE_AUTH_OK = 2;
+const u8 WIRE_AUTH_ERR = 3;
+const u8 WIRE_CMD_REQ = 4;
+const u8 WIRE_CMD_RESP = 5;
+const u8 WIRE_UNDO_REQ = 6;
+const u8 WIRE_REDO_REQ = 7;
+const u8 WIRE_HISTORY_RESP = 8;
+const u8 WIRE_STATE_EVENT = 9;
+const u8 WIRE_PREVIEW = 10;
+const u8 WIRE_BLOB_REQ = 11;
+const u8 WIRE_BLOB_DATA = 12;
+
+/// Authority model governing command validation and state convergence for a `NetSession`.
+public enum Topology : u8 {
+	/// Dedicated authoritative server validates every command and broadcasts state snapshots.
+	ServerAuthoritative = 0,
+	/// One peer acts as session host while peers communicate directly or via encrypted relay.
+	HostPeer = 1,
+	/// Serverless peer-to-peer mesh converging via CRDTs and signed envelopes.
+	MeshP2P = 2,
+}
+
+/// Outcome returned when submitting a command to a `NetSession` or `IAppSession`.
+public enum CommandDecision {
+	/// Command passed authentication and authorization and mutated state with `result`.
+	Accepted(GraphValue result),
+	/// Command was denied or failed validation with human-readable `reason`.
+	Rejected(string reason),
+}
+
+/// Signed or unsigned command request attributed to an actor and stamped with an `HlcTimestamp`.
+public class CommandEnvelope {
+	/// Unique operation identifier for deduplication and tracing.
+	public const string opId;
+	/// Logical actor submitting the command.
+	public const string actorId;
+	/// Hybrid logical clock timestamp of submission.
+	public const HlcTimestamp clock;
+	/// Registered command name (for example `"raid.setIcon"` or `"track.setGain"`).
+	public const string commandName;
+	/// Named command arguments encoded as `GraphValue`.
+	public const Map<string, GraphValue> args;
+	/// Optional 64-byte Ed25519 signature over the canonical envelope payload.
+	public const MemoryRange<u8>? signature;
+
+	/// Constructs a `CommandEnvelope`, copying `args` and `signature` defensively.
+	public CommandEnvelope(string opId, string actorId, HlcTimestamp clock, string commandName, Map<string, GraphValue>? args = null, const MemoryRange<u8>? signature = null) {
+		if (signature != null && signature.length != 64) {
+			throw InvalidArgumentError("CommandEnvelope signature must be 64 bytes");
+		}
+		self.opId = opId;
+		self.actorId = actorId;
+		self.clock = clock;
+		self.commandName = commandName;
+		Map<string, GraphValue> copyArgs = Map<string, GraphValue>();
+		if (args != null) {
+			for (i64 i = 0; i < args.length; i += 1) {
+				copyArgs[args.keyAt(i)] = args.valueAt(i);
+			}
+		}
+		self.args = copyArgs;
+		self.signature = signature == null ? null : signature.clone();
+	}
+
+	/// Canonical byte sequence signed and verified by `sign` and `verify`.
+	public MemoryRange<u8> signingPayload() {
+		ByteWriter writer = ByteWriter();
+		writer.writeU32BE(u32(ENVELOPE_DOMAIN.length));
+		writer.writeString(ENVELOPE_DOMAIN);
+		writer.writeU32BE(u32(self.opId.length));
+		writer.writeString(self.opId);
+		writer.writeU32BE(u32(self.actorId.length));
+		writer.writeString(self.actorId);
+		self.clock.encode(writer);
+		writer.writeU32BE(u32(self.commandName.length));
+		writer.writeString(self.commandName);
+		GraphValues.encode(GraphValue.Record(self.args), writer);
+		return writer.take();
+	}
+
+	/// Returns a copy of this envelope signed with `identity`.
+	public CommandEnvelope sign(Ed25519SigningKey identity) {
+		MemoryRange<u8> sig = identity.sign(self.signingPayload());
+		return CommandEnvelope(self.opId, self.actorId, self.clock, self.commandName, self.args, sig);
+	}
+
+	/// Verifies the attached Ed25519 signature against `publicKey`.
+	public bool verify(Ed25519PublicKey publicKey) {
+		const MemoryRange<u8>? sig = self.signature;
+		return sig != null && publicKey.verify(self.signingPayload(), sig);
+	}
+
+	/// Encodes this envelope into `writer`.
+	public void encode(ByteWriter writer) {
+		writer.writeU32BE(u32(self.opId.length));
+		writer.writeString(self.opId);
+		writer.writeU32BE(u32(self.actorId.length));
+		writer.writeString(self.actorId);
+		self.clock.encode(writer);
+		writer.writeU32BE(u32(self.commandName.length));
+		writer.writeString(self.commandName);
+		GraphValues.encode(GraphValue.Record(self.args), writer);
+		const MemoryRange<u8>? sig = self.signature;
+		if (sig != null) {
+			writer.writeU8(1);
+			writer.writeBytes(sig);
+		} else {
+			writer.writeU8(0);
+		}
+	}
+
+	/// Decodes a `CommandEnvelope` written by `encode` from `reader`.
+	public static CommandEnvelope decode(ByteReader reader) {
+		i64 opLen = i64(reader.readU32BE());
+		string opId = reader.readString(opLen);
+		i64 actorLen = i64(reader.readU32BE());
+		string actorId = reader.readString(actorLen);
+		HlcTimestamp clock = HlcTimestamp.decode(reader);
+		i64 cmdLen = i64(reader.readU32BE());
+		string commandName = reader.readString(cmdLen);
+		Map<string, GraphValue>? args = GraphValues.asRecord(GraphValues.decode(reader));
+		if (args == null) {
+			throw FormatError("CommandEnvelope args must decode as GraphValue.Record");
+		}
+		u8 hasSig = reader.readU8();
+		if (hasSig > 1) {
+			throw FormatError("invalid CommandEnvelope signature flag");
+		}
+		MemoryRange<u8>? sig = hasSig == 1 ? reader.readBytes(64).clone() : null;
+		return CommandEnvelope(opId, actorId, clock, commandName, args, sig);
+	}
+}
+
+/// Clean swappable boundary shared by local sessions, remote UI clients, CLI tools, and MCP agents.
+public interface IAppSession {
+	/// Monotonic state revision incremented whenever an accepted command, undo, or redo mutates state.
+	i64 revision { get; }
+
+	/// Dispatches a named command with optional arguments and returns `Accepted` or `Rejected`.
+	CommandDecision dispatch(string command, Map<string, GraphValue>? args = null);
+
+	/// Sends an ephemeral, unlogged preview update (such as a live fader drag or cursor position).
+	void preview(string key, const MemoryRange<u8> payload);
+
+	/// Undoes the caller's last action without affecting other actors.
+	bool undo();
+
+	/// Redoes the caller's last undone action.
+	bool redo();
+}
+
+/// Live state broadcast delivered from a `SessionServer` to connected `SessionClient` UIs and MCP clients.
+public struct SessionEvent {
+	/// Authoritative session revision when this event occurred.
+	public const i64 revision;
+	/// Event or command name.
+	public const string name;
+	/// Event payload value.
+	public const GraphValue payload;
+
+	/// Constructs a `SessionEvent`.
+	public SessionEvent(i64 revision, string name, GraphValue payload) {
+		self.revision = revision;
+		self.name = name;
+		self.payload = payload;
+	}
+}
+
+/// Unified multi-lane session engine combining topology, authentication, default-deny command authorization,
+/// per-actor undo/redo, lazy content-addressed `BlobStore` sync, ephemeral previews, media frames, and `Commands`.
+public class NetSession implements IAppSession {
+	/// Authority topology of this session.
+	public const Topology topology;
+	/// Shared content-addressed blob store synced lazily over `BulkStream`.
+	public const BlobStore blobs;
+	/// Independent per-actor undo and redo history.
+	public const PerActorHistory history;
+	/// Command registry exposing session commands to menus, command palettes, CLI, and MCP metadata.
+	public const Commands commands;
+	/// Session hybrid logical clock.
+	public const HybridLogicalClock clock;
+	private IAuthenticator authenticator;
+	private Function<bool(Principal, CommandEnvelope)>? authorizer = null;
+	private Map<string, Function<GraphValue(Principal, CommandEnvelope, PerActorHistory)>> handlers = Map<string, Function<GraphValue(Principal, CommandEnvelope, PerActorHistory)>>();
+	private Principal? localPrincipal = null;
+	private i64 opCounter = 0;
+
+	/// Invoked when an ephemeral `UnreliableLatest` preview arrives: `(actorId, key, payload)`.
+	public Function<void(string, string, MemoryRange<u8>)>? onPreview = null;
+
+	/// Invoked when a `RealtimeMedia` monitor frame arrives: `(senderId, frameBytes)`.
+	public Function<void(string, MemoryRange<u8>)>? onMediaFrame = null;
+
+	/// Invoked whenever a verified blob arrives via `BulkStream`.
+	public Function<void(BlobHash)>? onBlobReceived = null;
+
+	/// Monotonic state revision incremented on every accepted command, undo, or redo.
+	@realtime public i64 revision { get; private set; } = 0;
+
+	/// Creates a session engine with default-deny write authorization until `setAuthorizer` is configured.
+	public NetSession(Topology topology, IAuthenticator authenticator, string localActorId = "host", BlobStore? blobs = null, Commands? commands = null) {
+		self.topology = topology;
+		self.authenticator = authenticator;
+		self.clock = HybridLogicalClock(localActorId);
+		self.blobs = blobs || BlobStore();
+		self.history = PerActorHistory();
+		self.commands = commands || Commands();
+	}
+
+	/// Installs the command write-authorization predicate (`false` rejects; unset defaults to deny-all).
+	public void setAuthorizer(Function<bool(Principal, CommandEnvelope)> authorizer) {
+		self.authorizer = authorizer;
+	}
+
+	/// Sets the local `Principal` used when invoking `IAppSession` methods directly on this `NetSession`.
+	public void setLocalPrincipal(Principal principal) {
+		self.localPrincipal = principal;
+	}
+
+	/// Authenticates opaque credentials at epoch time `nowSec` via the configured `IAuthenticator`.
+	public Principal authenticate(const MemoryRange<u8> credentials, i64 nowSec) {
+		return self.authenticator.authenticate(credentials, nowSec);
+	}
+
+	/// Registers a command handler and exposes the command name in `self.commands`.
+	public void registerHandler(string commandName, Function<GraphValue(Principal, CommandEnvelope, PerActorHistory)> handler, string label = "") {
+		self.handlers[commandName] = handler;
+		if (self.commands.find(commandName) == null) {
+			self.commands.register(Command(commandName, label.isEmpty ? commandName : label), (_args) => JSONValue.Null);
+		}
+	}
+
+	/// Submits `envelope` on behalf of authenticated `principal`, enforcing actor match and default-deny authorization.
+	public CommandDecision submit(Principal principal, CommandEnvelope envelope) {
+		if (envelope.actorId != principal.actorId) {
+			return CommandDecision.Rejected(f"actor mismatch: principal '{principal.actorId}' cannot submit as '{envelope.actorId}'");
+		}
+		Function<bool(Principal, CommandEnvelope)>? authz = self.authorizer;
+		if (authz == null || !authz(principal, envelope)) {
+			return CommandDecision.Rejected(f"unauthorized: '{envelope.commandName}' denied for '{principal.actorId}'");
+		}
+		Function<GraphValue(Principal, CommandEnvelope, PerActorHistory)>? handler = self.handlers[envelope.commandName];
+		if (handler == null) {
+			return CommandDecision.Rejected(f"unknown command '{envelope.commandName}'");
+		}
+		self.clock.receive(envelope.clock, self.clock.wallMs);
+		try {
+			GraphValue result = handler(principal, envelope, self.history);
+			self.revision += 1;
+			return CommandDecision.Accepted(result);
+		} catch (IError e) {
+			return CommandDecision.Rejected(e.message());
+		}
+	}
+
+	/// Undoes the latest step recorded for `principal`, incrementing `revision` when state changes.
+	public bool undoFor(Principal principal) {
+		if (!self.history.undo(principal.actorId)) {
+			return false;
+		}
+		self.revision += 1;
+		return true;
+	}
+
+	/// Redoes the latest undone step for `principal`, incrementing `revision` when state changes.
+	public bool redoFor(Principal principal) {
+		if (!self.history.redo(principal.actorId)) {
+			return false;
+		}
+		self.revision += 1;
+		return true;
+	}
+
+	/// Dispatches `command` using `localPrincipal` set via `setLocalPrincipal`.
+	public CommandDecision dispatch(string command, Map<string, GraphValue>? args = null) {
+		Principal? local = self.localPrincipal;
+		if (local == null) {
+			return CommandDecision.Rejected("no local principal authenticated on NetSession");
+		}
+		self.opCounter += 1;
+		CommandEnvelope env = CommandEnvelope(f"{local.actorId}:{self.opCounter}", local.actorId, self.clock.tick(self.clock.wallMs), command, args);
+		return self.submit(local, env);
+	}
+
+	/// Fires an ephemeral local preview without altering `revision` or `history`.
+	public void preview(string key, const MemoryRange<u8> payload) {
+		Principal? local = self.localPrincipal;
+		string actor = local == null ? self.clock.actorId : local.actorId;
+		Function<void(string, string, MemoryRange<u8>)>? cb = self.onPreview;
+		if (cb != null) {
+			cb(actor, key, payload.clone());
+		}
+	}
+
+	/// Undoes the local principal's last action.
+	public bool undo() {
+		Principal? local = self.localPrincipal;
+		return local != null && self.undoFor(local);
+	}
+
+	/// Redoes the local principal's last undone action.
+	public bool redo() {
+		Principal? local = self.localPrincipal;
+		return local != null && self.redoFor(local);
+	}
+
+	/// Requests any blobs from `needed` that are absent from `self.blobs` over `ChannelKind.BulkStream`.
+	public void requestMissingBlobs(IMultiLaneTransport transport, Vector<BlobHash> needed) {
+		Vector<BlobHash> absent = self.blobs.missing(needed);
+		if (absent.isEmpty) {
+			return;
+		}
+		ByteWriter writer = ByteWriter(5 + absent.length * BLOB_HASH_BYTES);
+		writer.writeU8(WIRE_BLOB_REQ);
+		writer.writeU32BE(u32(absent.length));
+		for hash in absent {
+			writer.writeBytes(hash.bytes());
+		}
+		transport.send(ChannelKind.BulkStream, writer.take());
+	}
+
+	/// Sends an ephemeral `UnreliableLatest` preview frame over `transport`.
+	public void sendPreview(IMultiLaneTransport transport, string key, const MemoryRange<u8> payload) {
+		ByteWriter writer = ByteWriter(5 + key.length + payload.length);
+		writer.writeU8(WIRE_PREVIEW);
+		writer.writeU32BE(u32(key.length));
+		writer.writeString(key);
+		writer.writeBytes(payload);
+		transport.send(ChannelKind.UnreliableLatest, writer.take());
+	}
+
+	/// Sends a live `RealtimeMedia` monitor frame over `transport`.
+	public void sendMediaFrame(IMultiLaneTransport transport, const MemoryRange<u8> frame) {
+		transport.send(ChannelKind.RealtimeMedia, frame);
+	}
+
+	/// Processes a non-RPC packet (`BulkStream`, `RealtimeMedia`, or `UnreliableLatest`) received from `transport`.
+	public bool handleTransportPacket(IMultiLaneTransport transport, NetPacket packet) {
+		if (packet.channel == ChannelKind.RealtimeMedia) {
+			Function<void(string, MemoryRange<u8>)>? cb = self.onMediaFrame;
+			if (cb != null) {
+				cb(packet.senderId, packet.payload.clone());
+			}
+			return true;
+		}
+		if (packet.channel == ChannelKind.UnreliableLatest) {
+			if (packet.payload.isEmpty || packet.payload[0] != WIRE_PREVIEW) {
+				return false;
+			}
+			ByteReader reader = ByteReader(packet.payload.sliceFrom(1));
+			i64 keyLen = i64(reader.readU32BE());
+			string key = reader.readString(keyLen);
+			MemoryRange<u8> body = reader.readBytes(reader.remaining).clone();
+			Function<void(string, string, MemoryRange<u8>)>? cb = self.onPreview;
+			if (cb != null) {
+				cb(packet.senderId, key, body);
+			}
+			return true;
+		}
+		if (packet.channel == ChannelKind.BulkStream && !packet.payload.isEmpty) {
+			ByteReader reader = ByteReader(packet.payload);
+			u8 tag = reader.readU8();
+			if (tag == WIRE_BLOB_REQ) {
+				i64 count = i64(reader.readU32BE());
+				for (i64 i = 0; i < count; i += 1) {
+					BlobHash hash = BlobHash(reader.readBytes(BLOB_HASH_BYTES));
+					MemoryRange<u8>? data = self.blobs.get(hash);
+					if (data != null) {
+						ByteWriter resp = ByteWriter(1 + BLOB_HASH_BYTES + data.length);
+						resp.writeU8(WIRE_BLOB_DATA);
+						resp.writeBytes(hash.bytes());
+						resp.writeBytes(data);
+						transport.send(ChannelKind.BulkStream, resp.take());
+					}
+				}
+				return true;
+			}
+			if (tag == WIRE_BLOB_DATA) {
+				BlobHash hash = BlobHash(reader.readBytes(BLOB_HASH_BYTES));
+				const MemoryRange<u8> data = reader.readBytes(reader.remaining);
+				self.blobs.putVerified(hash, data);
+				Function<void(BlobHash)>? cb = self.onBlobReceived;
+				if (cb != null) {
+					cb(hash);
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+class ConnectedClient {
+	const i64 id;
+	IMultiLaneTransport transport;
+	Principal? principal = null;
+
+	ConnectedClient(i64 id, IMultiLaneTransport transport) {
+		self.id = id;
+		self.transport = transport;
+	}
+}
+
+/// Multi-client headless session host serving one `NetSession` over any `IMultiLaneTransport` (TCP, UnixSocket, Memory, P2P)
+/// with per-client `Principal` authentication, command authorization, live event fan-out, and per-actor undo.
+public class SessionServer {
+	/// Underlying authoritative or host session engine.
+	public const NetSession session;
+	private Vector<ConnectedClient> clients = [];
+	private i64 nextClientId = 0;
+
+	/// Wraps `session` to serve attached remote clients.
+	public SessionServer(NetSession session) {
+		self.session = session;
+	}
+
+	/// Number of currently attached client connections.
+	public i64 clientCount { get => self.clients.length; }
+
+	/// Attaches an unauthenticated client transport; the client must authenticate before commands are accepted.
+	public void attachClient(IMultiLaneTransport transport) {
+		self.nextClientId += 1;
+		self.clients.push(ConnectedClient(self.nextClientId, transport));
+	}
+
+	private void sendAuthError(IMultiLaneTransport transport, string reason) {
+		ByteWriter writer = ByteWriter();
+		writer.writeU8(WIRE_AUTH_ERR);
+		writer.writeU32BE(u32(reason.length));
+		writer.writeString(reason);
+		transport.send(ChannelKind.ReliableOrdered, writer.take());
+	}
+
+	/// Broadcasts a `SessionEvent` to every authenticated client connected to this server.
+	public void broadcastEvent(string name, GraphValue payload) {
+		ByteWriter writer = ByteWriter();
+		writer.writeU8(WIRE_STATE_EVENT);
+		writer.writeI64BE(self.session.revision);
+		writer.writeU32BE(u32(name.length));
+		writer.writeString(name);
+		GraphValues.encode(payload, writer);
+		MemoryRange<u8> wire = writer.take();
+		for client in self.clients {
+			if (client.principal != null && !client.transport.isClosed) {
+				client.transport.send(ChannelKind.ReliableOrdered, wire);
+			}
+		}
+	}
+
+	private void handleReliable(ConnectedClient client, const MemoryRange<u8> payload, i64 nowSec) {
+		if (payload.isEmpty) {
+			return;
+		}
+		ByteReader reader = ByteReader(payload);
+		u8 tag = reader.readU8();
+		if (tag == WIRE_AUTH_REQ) {
+			const MemoryRange<u8> creds = reader.readBytes(reader.remaining);
+			try {
+				Principal principal = self.session.authenticate(creds, nowSec);
+				client.principal = principal;
+				ByteWriter ok = ByteWriter();
+				ok.writeU8(WIRE_AUTH_OK);
+				ok.writeU32BE(u32(principal.actorId.length));
+				ok.writeString(principal.actorId);
+				ok.writeI64BE(self.session.revision);
+				client.transport.send(ChannelKind.ReliableOrdered, ok.take());
+			} catch (IError e) {
+				self.sendAuthError(client.transport, e.message());
+			}
+			return;
+		}
+		Principal? principal = client.principal;
+		if (principal == null) {
+			self.sendAuthError(client.transport, "client must authenticate before sending commands");
+			return;
+		}
+		if (tag == WIRE_CMD_REQ) {
+			u64 reqId = reader.readU64BE();
+			CommandEnvelope env = CommandEnvelope.decode(reader);
+			CommandDecision decision = self.session.submit(principal, env);
+			ByteWriter resp = ByteWriter();
+			resp.writeU8(WIRE_CMD_RESP);
+			resp.writeU64BE(reqId);
+			switch (decision) {
+				case CommandDecision.Accepted(result):
+					resp.writeU8(1);
+					GraphValues.encode(result, resp);
+					resp.writeI64BE(self.session.revision);
+					client.transport.send(ChannelKind.ReliableOrdered, resp.take());
+					self.broadcastEvent(env.commandName, result);
+				case CommandDecision.Rejected(reason):
+					resp.writeU8(0);
+					resp.writeU32BE(u32(reason.length));
+					resp.writeString(reason);
+					resp.writeI64BE(self.session.revision);
+					client.transport.send(ChannelKind.ReliableOrdered, resp.take());
+			}
+		} else if (tag == WIRE_UNDO_REQ || tag == WIRE_REDO_REQ) {
+			u64 reqId = reader.readU64BE();
+			bool isUndo = tag == WIRE_UNDO_REQ;
+			bool changed = isUndo ? self.session.undoFor(principal) : self.session.redoFor(principal);
+			ByteWriter resp = ByteWriter();
+			resp.writeU8(WIRE_HISTORY_RESP);
+			resp.writeU64BE(reqId);
+			resp.writeU8(changed ? u8(1) : u8(0));
+			resp.writeI64BE(self.session.revision);
+			client.transport.send(ChannelKind.ReliableOrdered, resp.take());
+			if (changed) {
+				self.broadcastEvent(isUndo ? "history.undo" : "history.redo", GraphValue.Text(principal.actorId));
+			}
+		}
+	}
+
+	/// Polls all attached clients non-blockingly at epoch time `nowSec`, returning the number of packets processed.
+	public i64 pump(i64 nowSec) {
+		i64 processed = 0;
+		for client in self.clients {
+			if (client.transport.isClosed) {
+				continue;
+			}
+			while (true) {
+				NetPacket? pkt = client.transport.poll();
+				if (pkt == null) {
+					break;
+				}
+				processed += 1;
+				if (pkt.channel == ChannelKind.ReliableOrdered) {
+					self.handleReliable(client, pkt.payload, nowSec);
+				} else if (client.principal != null) {
+					self.session.handleTransportPacket(client.transport, pkt);
+					if (pkt.channel == ChannelKind.UnreliableLatest) {
+						for other in self.clients {
+							if (other.id != client.id && other.principal != null && !other.transport.isClosed) {
+								other.transport.send(ChannelKind.UnreliableLatest, pkt.payload);
+							}
+						}
+					}
+				}
+			}
+		}
+		return processed;
+	}
+
+	/// Closes all attached client transports.
+	public void closeAll() {
+		for client in self.clients {
+			client.transport.close();
+		}
+		self.clients.clear();
+	}
+}
+
+/// Remote `IAppSession` client communicating with a `SessionServer` over any `IMultiLaneTransport`.
+public class SessionClient implements IAppSession {
+	private IMultiLaneTransport transport;
+	private Function<void()>? pumpHook;
+	private HybridLogicalClock? clock = null;
+	private u64 nextReqId = 0;
+	private i64 opCounter = 0;
+	private Map<u64, CommandDecision> pendingDecisions = Map<u64, CommandDecision>();
+	private Map<u64, bool> pendingHistory = Map<u64, bool>();
+	private string? authError = null;
+	private const i32 responseTimeoutMs;
+
+	/// Authenticated actor identifier assigned by the server after `authenticate`.
+	public string actorId { get; private set; } = "";
+
+	/// Whether this client has completed server authentication.
+	public bool isAuthenticated { get; private set; } = false;
+
+	/// Latest revision observed from the server.
+	@realtime public i64 revision { get; private set; } = 0;
+
+	/// Live `SessionEvent`s received from the server in arrival order.
+	public const Vector<SessionEvent> events = [];
+
+	/// Optional callback invoked whenever a `SessionEvent` arrives from the server.
+	public Function<void(SessionEvent)>? onEvent = null;
+
+	/// Optional callback invoked whenever an ephemeral preview arrives from another client: `(key, payload)`.
+	public Function<void(string, MemoryRange<u8>)>? onPreview = null;
+
+	/// Creates a remote session client over `transport`. Pass `pumpHook` in single-threaded in-process tests to pump the server.
+	public SessionClient(IMultiLaneTransport transport, Function<void()>? pumpHook = null, i32 responseTimeoutMs = 5000) {
+		self.transport = transport;
+		self.pumpHook = pumpHook;
+		self.responseTimeoutMs = responseTimeoutMs;
+	}
+
+	~SessionClient() {
+		self.transport.close();
+	}
+
+	private void waitStep() {
+		Function<void()>? hook = self.pumpHook;
+		if (hook != null) {
+			hook();
+		} else {
+			Clock.sleepMillis(1);
+		}
+	}
+
+	/// Drains all currently available packets from the server without blocking.
+	public i64 poll() {
+		i64 count = 0;
+		while (!self.transport.isClosed) {
+			NetPacket? pkt = self.transport.poll();
+			if (pkt == null) {
+				break;
+			}
+			count += 1;
+			if (pkt.channel == ChannelKind.ReliableOrdered && !pkt.payload.isEmpty) {
+				ByteReader reader = ByteReader(pkt.payload);
+				u8 tag = reader.readU8();
+				if (tag == WIRE_AUTH_OK) {
+					i64 actorLen = i64(reader.readU32BE());
+					self.actorId = reader.readString(actorLen);
+					self.revision = reader.readI64BE();
+					self.clock = HybridLogicalClock(self.actorId);
+					self.isAuthenticated = true;
+					self.authError = null;
+				} else if (tag == WIRE_AUTH_ERR) {
+					i64 errLen = i64(reader.readU32BE());
+					self.authError = reader.readString(errLen);
+				} else if (tag == WIRE_CMD_RESP) {
+					u64 reqId = reader.readU64BE();
+					u8 ok = reader.readU8();
+					if (ok == 1) {
+						GraphValue result = GraphValues.decode(reader);
+						self.revision = reader.readI64BE();
+						self.pendingDecisions[reqId] = CommandDecision.Accepted(result);
+					} else {
+						i64 reasonLen = i64(reader.readU32BE());
+						string reason = reader.readString(reasonLen);
+						self.revision = reader.readI64BE();
+						self.pendingDecisions[reqId] = CommandDecision.Rejected(reason);
+					}
+				} else if (tag == WIRE_HISTORY_RESP) {
+					u64 reqId = reader.readU64BE();
+					bool changed = reader.readU8() == 1;
+					self.revision = reader.readI64BE();
+					self.pendingHistory[reqId] = changed;
+				} else if (tag == WIRE_STATE_EVENT) {
+					i64 rev = reader.readI64BE();
+					i64 nameLen = i64(reader.readU32BE());
+					string name = reader.readString(nameLen);
+					GraphValue payload = GraphValues.decode(reader);
+					if (rev > self.revision) {
+						self.revision = rev;
+					}
+					SessionEvent ev = SessionEvent(rev, name, payload);
+					self.events.push(ev);
+					Function<void(SessionEvent)>? cb = self.onEvent;
+					if (cb != null) {
+						cb(ev);
+					}
+				}
+			} else if (pkt.channel == ChannelKind.UnreliableLatest && !pkt.payload.isEmpty && pkt.payload[0] == WIRE_PREVIEW) {
+				ByteReader reader = ByteReader(pkt.payload.sliceFrom(1));
+				i64 keyLen = i64(reader.readU32BE());
+				string key = reader.readString(keyLen);
+				MemoryRange<u8> body = reader.readBytes(reader.remaining).clone();
+				Function<void(string, MemoryRange<u8>)>? cb = self.onPreview;
+				if (cb != null) {
+					cb(key, body);
+				}
+			}
+		}
+		return count;
+	}
+
+	/// Authenticates this client against the `SessionServer`, throwing `AuthenticationError` if rejected.
+	public void authenticate(const MemoryRange<u8> credentials) {
+		self.authError = null;
+		ByteWriter writer = ByteWriter(1 + credentials.length);
+		writer.writeU8(WIRE_AUTH_REQ);
+		writer.writeBytes(credentials);
+		self.transport.send(ChannelKind.ReliableOrdered, writer.take());
+		i64 deadlineNs = Clock.monotonicNanos() + i64(self.responseTimeoutMs) * 1000000;
+		while (!self.isAuthenticated && self.authError == null) {
+			self.waitStep();
+			self.poll();
+			if (Clock.monotonicNanos() > deadlineNs) {
+				throw StateError("SessionClient authentication timed out");
+			}
+		}
+		string? err = self.authError;
+		if (err != null) {
+			throw AuthenticationError(err);
+		}
+	}
+
+	/// Dispatches `command` with `args` to the `SessionServer` and waits for the authoritative `CommandDecision`.
+	public CommandDecision dispatch(string command, Map<string, GraphValue>? args = null) {
+		HybridLogicalClock? clk = self.clock;
+		if (!self.isAuthenticated || clk == null) {
+			return CommandDecision.Rejected("SessionClient is not authenticated");
+		}
+		self.nextReqId += 1;
+		self.opCounter += 1;
+		u64 reqId = self.nextReqId;
+		CommandEnvelope env = CommandEnvelope(f"{self.actorId}:{self.opCounter}", self.actorId, clk.tick(clk.wallMs), command, args);
+		ByteWriter writer = ByteWriter();
+		writer.writeU8(WIRE_CMD_REQ);
+		writer.writeU64BE(reqId);
+		env.encode(writer);
+		self.transport.send(ChannelKind.ReliableOrdered, writer.take());
+		i64 deadlineNs = Clock.monotonicNanos() + i64(self.responseTimeoutMs) * 1000000;
+		while (!self.pendingDecisions.has(reqId)) {
+			self.waitStep();
+			self.poll();
+			if (Clock.monotonicNanos() > deadlineNs) {
+				throw StateError(f"SessionClient dispatch('{command}') timed out");
+			}
+		}
+		return self.pendingDecisions.remove(reqId) || CommandDecision.Rejected("missing decision");
+	}
+
+	/// Sends an ephemeral `UnreliableLatest` preview to the server and peer UIs without mutating revision or undo history.
+	public void preview(string key, const MemoryRange<u8> payload) {
+		ByteWriter writer = ByteWriter(5 + key.length + payload.length);
+		writer.writeU8(WIRE_PREVIEW);
+		writer.writeU32BE(u32(key.length));
+		writer.writeString(key);
+		writer.writeBytes(payload);
+		self.transport.send(ChannelKind.UnreliableLatest, writer.take());
+	}
+
+	private bool requestHistory(u8 wireTag) {
+		if (!self.isAuthenticated) {
+			return false;
+		}
+		self.nextReqId += 1;
+		u64 reqId = self.nextReqId;
+		ByteWriter writer = ByteWriter(9);
+		writer.writeU8(wireTag);
+		writer.writeU64BE(reqId);
+		self.transport.send(ChannelKind.ReliableOrdered, writer.take());
+		i64 deadlineNs = Clock.monotonicNanos() + i64(self.responseTimeoutMs) * 1000000;
+		while (!self.pendingHistory.has(reqId)) {
+			self.waitStep();
+			self.poll();
+			if (Clock.monotonicNanos() > deadlineNs) {
+				throw StateError("SessionClient history request timed out");
+			}
+		}
+		return self.pendingHistory.remove(reqId) == true;
+	}
+
+	/// Requests per-actor undo on the `SessionServer`.
+	public bool undo() {
+		return self.requestHistory(WIRE_UNDO_REQ);
+	}
+
+	/// Requests per-actor redo on the `SessionServer`.
+	public bool redo() {
+		return self.requestHistory(WIRE_REDO_REQ);
+	}
+
+	/// Closes this client's transport.
+	public void close() {
+		self.transport.close();
+	}
+}

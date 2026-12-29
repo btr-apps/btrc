@@ -6,16 +6,10 @@ import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.Bindings;
 import Library.Image.{Color, Image};
-import Library.UI.ControlCatalog;
-import Library.UI.IconCatalog;
-import Library.UI.Layout.GridTrack;
-import Library.UI.MaterialCatalog;
-import Library.UI.ThemeCatalog;
+import Library.UI.{ControlCatalog, IconCatalog, MaterialCatalog, ThemeCatalog};
+import Library.UI.Layout.{GridTrack, LayoutAlign};
 import Library.UI.Tree.{NodeStorage, TextParts};
-import Library.UI.Layout.LayoutAlign;
-import Library.UI.View.Canvas;
-import Library.UI.View.ImageFit;
-import Library.UI.View.View;
+import Library.UI.View.{Canvas, ImageFit, View};
 import Library.UI.Virtual.ViewportMode;
 
 /// Maximum explicit grid column/row index or span accepted by `ViewTree.setGridPlacement` and `LayoutEngine`.
@@ -564,6 +558,9 @@ public class ViewTree {
 
 	private void setColorProp(Handle<View> handle, MemoryRange<Color> arr, Color color, u64 flagBit, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
+		if ((self.storage.flags[s] & flagBit) != 0 && arr[s] == color) {
+			return;
+		}
 		arr[s] = color;
 		self.storage.flags[s] = self.storage.flags[s] | flagBit;
 		self.markDirtySlot(s, dirtyBit);
@@ -589,11 +586,13 @@ public class ViewTree {
 			throw InvalidArgumentError("minValue must be <= maxValue");
 		}
 		i64 s = self.requireSlot(handle);
-
-		self.storage.minVals[s] = minValue;
-		self.storage.maxVals[s] = maxValue;
-		self.storage.values[s] = Math.clamp(self.storage.values[s], minValue, maxValue);
-		self.markDirtySlot(s, PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE);
+		f64 clamped = Math.clamp(self.storage.values[s], minValue, maxValue);
+		if (self.storage.minVals[s] != minValue || self.storage.maxVals[s] != maxValue || self.storage.values[s] != clamped) {
+			self.storage.minVals[s] = minValue;
+			self.storage.maxVals[s] = maxValue;
+			self.storage.values[s] = clamped;
+			self.markDirtySlot(s, PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE);
+		}
 	}
 
 	public void setValue(Handle<View> handle, f64 value) {

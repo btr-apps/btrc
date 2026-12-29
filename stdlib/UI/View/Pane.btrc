@@ -159,9 +159,11 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 		host.tree.setAlign(node, LayoutAlign.Stretch);
 		setCursor(host.tree, node, shape);
 		if (across) {
-			host.tree.setPadding(node, DIVIDER_MARGIN, 0.0, DIVIDER_MARGIN, 0.0);
+			f64 trail = DIVIDER_SIZE - 1.0;
+			host.tree.setPadding(node, isAfter ? trail : 0.0, 0.0, isAfter ? 0.0 : trail, 0.0);
 		} else {
-			host.tree.setPadding(node, 0.0, DIVIDER_MARGIN, 0.0, DIVIDER_MARGIN);
+			f64 trail = DIVIDER_SIZE - 1.0;
+			host.tree.setPadding(node, 0.0, isAfter ? trail : 0.0, 0.0, isAfter ? 0.0 : trail);
 		}
 		host.onDragged(node, (_node, drag) => {
 			ControlHost? live = @weak(host);

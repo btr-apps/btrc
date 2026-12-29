@@ -3,12 +3,15 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
@@ -16,6 +19,7 @@ import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 import Library.GPU.SPIRVReflect;
 import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanExtras;
 import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanPipelines;
@@ -45,6 +49,13 @@ public class VulkanBackend implements IGPUBackend {
 		table.features.vertexStorageWrites = gpu.limits.vertexStorageWrites;
 		table.features.pixelStorageWrites = gpu.limits.pixelStorageWrites;
 		table.features.preservesNaN = (gpu.limits.floatModes & floatModeBit(SPV_MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32)) != 0;
+		table.features.indirectDraw = true;
+		table.features.timestampQueries = gpu.timestampBits > 0;
+		table.features.timelineSemaphores = gpu.limits.timelineSemaphore;
+		table.features.bindlessResources = gpu.limits.descriptorIndexing;
+		table.features.meshShaders = false;
+		table.features.geometryShaders = gpu.limits.geometryShader;
+		table.features.textureAtomics = true;
 		table.loss.reader = queue;
 		self.resources = table;
 		self.objects = objects;
@@ -102,6 +113,18 @@ public class VulkanBackend implements IGPUBackend {
 		}
 	}
 
+	public void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		self.requireOpen();
+		if (byteLength <= 0) {
+			return;
+		}
+		if (self.objects.buffer(bufferId).mapped == null) {
+			self.submits.stageRange(self.objects.buffer(bufferId), dstOffset, src, srcOffset, byteLength);
+		} else {
+			self.reachable(bufferId, dstOffset == 0 ? byteLength : 0).writeRange(dstOffset, src, srcOffset, byteLength);
+		}
+	}
+
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		self.requireOpen();
 		return self.objects.buffer(bufferId).mapped == null ? null : self.reachable(bufferId, 0).bytes();
@@ -120,23 +143,27 @@ public class VulkanBackend implements IGPUBackend {
 	}
 
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
+		self.readBufferRange(bufferId, at, dst, 0, dst.length);
+	}
+
+	public void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
 		self.requireOpen();
-		if (dst.isEmpty) {
+		if (byteLength <= 0) {
 			return;
 		}
 		VkBufferEntry buf = self.objects.buffer(bufferId);
-		if (buf.mapped != null && (buf.cached || dst.length <= VK_DIRECT_READ_BYTES)) {
+		if (buf.mapped != null && (buf.cached || byteLength <= VK_DIRECT_READ_BYTES)) {
 			self.reachable(bufferId, 0);
 			self.submits.waitForSerial(buf.sync.lastSerial);
-			buf.read(at, dst);
+			buf.readRange(srcOffset, dst, dstOffset, byteLength);
 			return;
 		}
 		// The CPU reads device memory very slowly, so the GPU copies it to cached memory first.
-		VkBufferEntry staging = self.stagingOf(dst.length);
+		VkBufferEntry staging = self.stagingOf(byteLength);
 		try {
 			VkSubmitSlot slot = self.submits.begin();
 			try {
-				self.encoder.copy.bufferToBuffer(slot.commands, buf, at, staging, 0, dst.length);
+				self.encoder.copy.bufferToBuffer(slot.commands, buf, srcOffset, staging, 0, byteLength);
 				self.submits.submit(slot, 0, null);
 				self.submits.addedCopies += 1;
 			} catch (IError err) {
@@ -144,7 +171,7 @@ public class VulkanBackend implements IGPUBackend {
 				throw err;
 			}
 			self.submits.waitForSerial(staging.sync.lastSerial);
-			staging.read(0, dst);
+			staging.readRange(0, dst, dstOffset, byteLength);
 		} finally {
 			self.submits.retire(VkRetired.ofBuffer(staging.sync.lastSerial, staging));
 		}
@@ -322,6 +349,123 @@ public class VulkanBackend implements IGPUBackend {
 		return VulkanSwapchain(VulkanSwapchainState.open(self.gpu, self.submits, self.objects, self.resources, desc, surface));
 	}
 
+	@inline @realtime public f64 timestampPeriodNanos { get => self.gpu.limits.timestampPeriodNs; }
+
+	public Handle<GPUQueryPool> createQueryPool(QueryKind kind, i32 count, string label) {
+		self.requireOpen();
+		if (self.gpu.timestampBits <= 0) {
+			throw InvalidArgumentError("Vulkan queue family does not support timestamp queries");
+		}
+		VkUserQueryPool entry = VkUserQueryPool.create(self.gpu.device, kind, count);
+		Handle<GPUQueryPool> id = self.resources.addQueryPool(kind, count);
+		self.objects.queryPools[id] = entry;
+		return id;
+	}
+
+	@noThrow public void destroyQueryPool(Handle<GPUQueryPool> poolId) {
+		try {
+			VkUserQueryPool? entry = self.objects.queryPools[poolId];
+			self.objects.queryPools.remove(poolId);
+			self.resources.removeQueryPool(poolId);
+			if (entry != null) {
+				self.submits.waitIdle();
+				entry.destroy(self.gpu.device);
+			}
+		} catch (IError ignored) {}
+	}
+
+	public Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 initialValue, string label) {
+		self.requireOpen();
+		if (!self.gpu.limits.timelineSemaphore) {
+			throw InvalidArgumentError("Vulkan device does not support timeline semaphores");
+		}
+		VkTimelineSemaphoreEntry entry = VkTimelineSemaphoreEntry.create(self.gpu.device, initialValue);
+		Handle<GPUTimelineSemaphore> id = self.resources.addTimelineSemaphore();
+		self.objects.semaphores[id] = entry;
+		return id;
+	}
+
+	public u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> semaphoreId) {
+		self.requireOpen();
+		return self.objects.semaphore(semaphoreId).completedValue(self.gpu.device);
+	}
+
+	public void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value) {
+		self.requireOpen();
+		self.objects.semaphore(semaphoreId).signalHost(self.gpu.device, value);
+	}
+
+	public bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value, i64 timeoutNanos) {
+		self.requireOpen();
+		return self.objects.semaphore(semaphoreId).waitHost(self.gpu.device, value, timeoutNanos);
+	}
+
+	@noThrow public void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId) {
+		try {
+			VkTimelineSemaphoreEntry? entry = self.objects.semaphores[semaphoreId];
+			self.objects.semaphores.remove(semaphoreId);
+			self.resources.removeTimelineSemaphore(semaphoreId);
+			if (entry != null) {
+				self.submits.waitIdle();
+				entry.destroy(self.gpu.device);
+			}
+		} catch (IError ignored) {}
+	}
+
+	public void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.submits.stageTimelineOps(waits, signals);
+	}
+
+	public void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.requireOpen();
+		self.submits.submitTimelineOnly(self.objects, waits, signals);
+	}
+
+	public Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc desc) {
+		self.requireOpen();
+		if (!self.gpu.limits.descriptorIndexing) {
+			throw InvalidArgumentError("Vulkan device does not support descriptor indexing bindless tables");
+		}
+		VkBindlessTableEntry entry = VkBindlessTableEntry.create(self.gpu.device, desc);
+		Handle<GPUBindlessTable> id = self.resources.addBindlessTable(desc.kind, desc.capacity);
+		self.objects.bindlessTables[id] = entry;
+		return id;
+	}
+
+	public void setBindlessTexture(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUTexture> textureId) {
+		self.requireOpen();
+		VkImageView? view = textureId.isNone ? null : self.objects.texture(textureId).sampledView;
+		self.objects.bindlessTable(tableId).setTexture(self.gpu.device, index, view);
+	}
+
+	public void setBindlessBuffer(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUBuffer> bufferId, i64 offset) {
+		self.requireOpen();
+		if (bufferId.isNone) {
+			self.objects.bindlessTable(tableId).setBuffer(self.gpu.device, index, null, 0, 0);
+			return;
+		}
+		VkBufferEntry entry = self.objects.buffer(bufferId);
+		self.objects.bindlessTable(tableId).setBuffer(self.gpu.device, index, entry.buffer, offset, entry.byteLength - offset);
+	}
+
+	public void setBindlessSampler(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUSampler> samplerId) {
+		self.requireOpen();
+		VkSampler? samp = samplerId.isNone ? null : self.objects.samplers[samplerId];
+		self.objects.bindlessTable(tableId).setSampler(self.gpu.device, index, samp);
+	}
+
+	@noThrow public void destroyBindlessTable(Handle<GPUBindlessTable> tableId) {
+		try {
+			VkBindlessTableEntry? entry = self.objects.bindlessTables[tableId];
+			self.objects.bindlessTables.remove(tableId);
+			self.resources.removeBindlessTable(tableId);
+			if (entry != null) {
+				self.submits.waitIdle();
+				entry.destroy(self.gpu.device);
+			}
+		} catch (IError ignored) {}
+	}
+
 	/// The submission also hands the image of `frame` to the display, so `present` has nothing left to submit.
 	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		self.requireOpen();
@@ -334,7 +478,7 @@ public class VulkanBackend implements IGPUBackend {
 			if (target != null && frame != null) {
 				rendered = target.recordHandover(slot.commands, frame);
 			}
-			self.submits.submit(slot, fenceTicket, rendered);
+			self.submits.submit(slot, fenceTicket, rendered, self.objects);
 			self.executed += counts;
 			self.zeroFills += filling;
 		} catch (IError err) {

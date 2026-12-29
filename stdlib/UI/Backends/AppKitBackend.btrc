@@ -71,7 +71,8 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	private bool? moreContrastOverride = null;
 	private bool? boldTextOverride = null;
 	private bool? lessMotionOverride = null;
-	/// Cached accessibility flags read on init, look change, and test overrides so `updateProps` allocates nothing.
+	private bool? shapesOverride = null;
+	private f64? textSizeOverride = null;
 	private bool lessTransparencyNow = false;
 	private bool moreContrastNow = false;
 	private bool boldTextNow = false;
@@ -88,11 +89,12 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	}
 
 	private void cacheAccessibility() {
+		f64? ts = self.textSizeOverride;
 		Person p = self.person;
 		self.lessTransparencyNow = p.lessTransparency;
 		self.moreContrastNow = p.moreContrast;
 		self.boldTextNow = p.boldText;
-		self.labelTexts.boldText = p.boldText;
+		self.labelTexts.setAccessibility(p.boldText, ts || 1.0);
 	}
 
 	void ensureOpen() {
@@ -139,15 +141,17 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		self.frames?.start();
 	}
 
-	public Person person { get => appKitPerson(self.texts.textScale, self.systemMode, self.lessTransparencyOverride, self.moreContrastOverride, self.boldTextOverride, self.lessMotionOverride); }
+	public Person person { get => appKitPerson(self.texts.textScale, self.systemMode, self.lessTransparencyOverride, self.moreContrastOverride, self.boldTextOverride, self.lessMotionOverride, self.shapesOverride); }
 
-	/// Overrides macOS accessibility settings on this backend (for tests verifying Reduce Transparency, Bold Text, Contrast, and Motion).
-	public void setAccessibilityOverrides(bool? lessTransparency = null, bool? moreContrast = null, bool? boldText = null, bool? lessMotion = null) {
+	/// Overrides macOS accessibility settings on this backend (for tests verifying Reduce Transparency, Bold Text, Contrast, Motion, Shapes, and Text Size).
+	public void setAccessibilityOverrides(bool? lessTransparency = null, bool? moreContrast = null, bool? boldText = null, bool? lessMotion = null, bool? shapesBesideColors = null, f64? textSize = null) {
 		self.ensureOpen();
 		self.lessTransparencyOverride = lessTransparency;
 		self.moreContrastOverride = moreContrast;
 		self.boldTextOverride = boldText;
 		self.lessMotionOverride = lessMotion;
+		self.shapesOverride = shapesBesideColors;
+		self.textSizeOverride = textSize;
 		self.cacheAccessibility();
 		self.showColors();
 		self.session?.followPerson();
@@ -242,7 +246,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 
 	/// Shows what a scroll view shows now, in the same picture as its new place. AppKit tells it also of places that it got from here.
 	private void takeScroll() {
-		if (self.batchArrangeDepth > 0 || self.isMovingDocument) {
+		if (self.batchArrangeDepth > 0 || self.isMovingDocument || self.eventHost.tree.reconciling == true) {
 			self.askForFrame();
 			return;
 		}
@@ -410,7 +414,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		Point shift = self.places[handle].shift || Point();
 		Rect frame = Rect(rect.x - origin.x + shift.x, rect.y - origin.y + shift.y, rect.width, rect.height);
 		if (self.isLabel(handle)) {
-			frame = self.labelTexts.frameFor(handle, frame);
+			frame = self.labelTexts.frameFor(handle, frame, self.eventHost.layout.direction == Direction.RightToLeft);
 		} else if (self.isControl(handle)) {
 			// A control can draw its shadow beside its place.
 			CGRect whole = NSView_frameForAlignmentRect(view, CGRect(CGPoint(frame.x, frame.y), CGSize(frame.width, frame.height)));
@@ -465,6 +469,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		if (editor == null) {
 			return false;
 		}
+		themeFieldEditor(editor, self.themeMode);
 		NSText_selectAll(editor, null);
 		NSStandardKeyBindingResponding_insertText(editor, makeAppKitString(text));
 		return true;
@@ -686,9 +691,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		}), isFieldOfAppKit(kind) ? self.typingIn(handle) : null);
 		try {
 			self.peers[handle] = NodePeer(kind, made, called, null);
-			if (self.colors.isThemed) {
-				tintControl(kind, made, self.colors.ownOf(Ink.Accent));
-			}
+			tintControl(kind, made, self.colors.ownOf(Ink.Accent), self.colors.currentMode);
 		} catch (IError error) {
 			called.close();
 			throw error;
@@ -776,7 +779,12 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		bool isWider = scroll.across.resize(content.width, Math.max(1.0, seen.width));
 		bool isLonger = scroll.down.resize(content.height, Math.max(1.0, seen.height));
 		if (isWider || isLonger) {
-			self.applyFrame(scroll.document, 0.0, 0.0, scroll.across.length, scroll.down.length);
+			self.isMovingDocument = true;
+			try {
+				self.applyFrame(scroll.document, 0.0, 0.0, scroll.across.length, scroll.down.length);
+			} finally {
+				self.isMovingDocument = false;
+			}
 		} else if (Math.abs(at.x - scroll.across.shown) < SAME_PLACE && Math.abs(at.y - scroll.down.shown) < SAME_PLACE) {
 			return;
 		}
@@ -799,6 +807,9 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		AppKitArea? area = self.areas.of(handle);
 		NSView? target = area != null ? area.text : peer.number != null ? peer.number.field : isInteractiveAppKitControl(peer.kind) ? peer.view : null;
 		window.focus(!isFocused ? null : target);
+		if (isFocused) {
+			themeFieldEditor(window.editor, self.themeMode);
+		}
 	}
 
 	public void updateProps(ViewTree tree, Handle<View> handle, u64 dirtyMask) {
@@ -826,9 +837,10 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			// The ring took the place of a border.
 			shownBits |= tree.showsFocus(handle) ? 0 : PROP_BIT_BORDER_COLOR;
 		}
-		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors, peer.content, self.places[handle].frame, self.lessTransparencyNow, self.moreContrastNow, self.boldTextNow);
+		bool isRTL = self.eventHost.layout.direction == Direction.RightToLeft;
+		syncControlVisualProps(tree, handle, kind, v, shownBits, self.colors, peer.content, self.places[handle].frame, self.lessTransparencyNow, self.moreContrastNow, self.boldTextNow, self.labelTexts.textScaleNow, isRTL);
 		if (peer.number != null) {
-			peer.number.show(tree, handle, shownBits, self.colors, self.boldTextNow);
+			peer.number.show(tree, handle, shownBits, self.colors, self.boldTextNow, self.labelTexts.textScaleNow);
 		}
 		if (kind == ControlKind.TextArea) {
 			self.areas.of(handle)?.show(tree, dirtyMask, self.colors);
@@ -873,7 +885,7 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 			return;
 		}
 		self.placeView(handle, peer.view, known.parent, Rect(x, y, width, height));
-		syncArrangedCorners(self.eventHost.tree, handle, peer.kind, peer.view, width, height, peer.content);
+		syncArrangedCorners(self.eventHost.tree, handle, peer.kind, peer.view, width, height, peer.content, known.rect);
 		peer.number?.place(Size(width, height));
 		peer.part?.place(Size(width, height), self.rows.rowInsets.left);
 		PictureLayer? picture = peer.picture;
@@ -920,7 +932,6 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 	public void captureFrame(FrameBuffer into) {
 		self.ensureOpen();
 		AppKitWindow? window = self.hostWindow.isClosed == false ? self.hostWindow : null;
-		window?.displayIfNeeded();
 		f64 scale = self.scaleOverride || window.backingScaleFactor || 1.0;
 		NSView? rootView = window.rootView || self.viewOf(self.windowNodeHandle);
 		if (rootView == null) {
@@ -930,9 +941,12 @@ public class AppKitBackend implements IUIBackend, IUIQuestions, IUITextEditing, 
 		if (r.width < 1.0 || r.height < 1.0) {
 			r = self.rectOf(self.windowNodeHandle) || r;
 		}
-		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), into, (context) => {
-			self.alert.draw(context, r.height, self.colors);
-		}, windowHasGlass(self.peers));
+		ViewTree? capTree = self.eventHost.tree;
+		f64 lightCy = toolbarLightCenterY(capTree, self.places, self.windowNodeHandle);
+		bool showLights = window != null && window.isUnifiedTitleBar && !window.isQuiet && self.session.host.isApple != false;
+		refreshVisibleSearchFields(self.peers, self.colors, capTree);
+		Rect? glassRect = visibleGlassBounds(self.peers, self.places, capTree, r.width, r.height);
+		captureNativeView(rootView, r.width, r.height, scale, self.colors.of(Ink.Canvas), into, glassRect, showLights, self.themeMode != ThemeMode.Light, lightCy, self.alert, self.colors, window);
 	}
 
 	public DrawnSurface? surfaceOf(Handle<View> handle) {

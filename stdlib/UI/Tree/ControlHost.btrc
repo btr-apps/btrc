@@ -15,7 +15,7 @@ import Library.UI.Layout.{LayoutEngine, LayoutFrame};
 import Library.UI.Motion.Motions;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{BackNavigation, DirectionalFocus, Display, FocusScopes, Hints, HitTest, InspectedNode, LookParts, NodeHandlers, NodeMenu, NodeStorage, PointerTakers, RegionCycle, SizeHandlers, SliderDrags, SystemLook, ViewRebuilds, ViewRenewal, ViewTree};
-import Library.UI.View.{Notices, View};
+import Library.UI.View.{Canvas, Notices, View};
 
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUIBackend` without view rebuilds.
 ///
@@ -536,6 +536,7 @@ public class ControlHost {
 			self.motions.moveAtOnce();
 		}
 		var (arranged, layoutError) = self.arrangeFrame(viewportW, viewportH);
+		self.hints.refreshCursor(self);
 		failed = failed || layoutError;
 		if (failed != null) {
 			throw failed;
@@ -646,6 +647,10 @@ public class ControlHost {
 				Rect place = fr.rectAtSlot(slot);
 				Size size = self.motions.sizeNow(slot, Size(place.width, place.height));
 				self.backend.arrangeNode(h, place.x, place.y, size.width, size.height);
+				Canvas? drawing = self.tree.drawingOf(h);
+				if (drawing != null && drawing.size.peek() != size) {
+					drawing.size.value = size;
+				}
 				self.motions.showShift(self, slot, h);
 			}
 		}

@@ -5,14 +5,21 @@
 
 import Library.Core.Bytes.Hash;
 import Library.Core.Collections.Handle;
+import Library.GPU.Bindless;
 import Library.GPU.Device;
 import Library.GPU.RenderPassDesc;
 
-// Binding numbers: a buffer has the number of its slot, and textures and samplers come after all buffers.
+// Binding numbers (0..63, fitting in a single u64 bitmask):
+// - Buffers 0..15: binding numbers 0..15
+// - Textures 0..15: binding numbers 16..31 (matches SPIR-V compiler bindings 16 + slot)
+// - Samplers 0..15: binding numbers 32..47 (matches SPIR-V compiler bindings 32 + slot)
+// - Textures 16..31: binding numbers 48..63
 const i64 GPU_BIND_SLOTS = 16;
+const i64 GPU_BIND_TEXTURE_SLOTS = 32;
 const i64 GPU_BIND_TEXTURES = 16;
 const i64 GPU_BIND_SAMPLERS = 32;
-const i64 GPU_BINDING_COUNT = 48;
+const i64 GPU_BIND_EXTRA_TEXTURES = 48;
+const i64 GPU_BINDING_COUNT = 64;
 // How many submissions a set waits for its resources to come back, before it's written for others. A frame can have
 // several submissions, and an equal frame has to find the sets of the one before.
 const i64 SETS_KEPT_FOR = 64;
@@ -20,12 +27,34 @@ const i64 SETS_KEPT_FOR = 64;
 const i64 SET_KEY_WORDS = 2;
 // Marks the second word of push constant memory. An offset never has this bit.
 const u64 PUSHED_KEY = 0x8000000000000000;
+// Marks a bindless table bound at a buffer slot in `GPUBufferPlace.pushMemory`.
+const i64 BINDLESS_MEMORY = -2;
 // Marks a set in `nexts` that has no key.
 const i64 SET_WITHOUT_KEY = -2;
 
 /// The bit of a binding number.
 @inline @realtime @noThrow u64 bindingBit(i64 binding) {
 	return u64(1) << u64(binding);
+}
+
+/// The binding number (16..31 or 48..63) of texture slot `slot` (0..31).
+@inline @realtime @noThrow i64 textureBindingNumber(i32 slot) {
+	return slot < i32(GPU_BIND_SLOTS) ? GPU_BIND_TEXTURES + i64(slot) : GPU_BIND_EXTRA_TEXTURES + i64(slot) - GPU_BIND_SLOTS;
+}
+
+/// Whether `binding` (0..63) refers to a texture slot.
+@inline @realtime @noThrow bool isTextureBinding(i64 binding) {
+	return (binding >= GPU_BIND_TEXTURES && binding < GPU_BIND_SAMPLERS) || binding >= GPU_BIND_EXTRA_TEXTURES;
+}
+
+/// Whether `binding` (0..63) refers to a sampler slot.
+@inline @realtime @noThrow bool isSamplerBinding(i64 binding) {
+	return binding >= GPU_BIND_SAMPLERS && binding < GPU_BIND_EXTRA_TEXTURES;
+}
+
+/// The texture slot (0..31) corresponding to a texture binding number.
+@inline @realtime @noThrow i64 textureSlotOf(i64 binding) {
+	return binding >= GPU_BIND_EXTRA_TEXTURES ? binding - GPU_BIND_EXTRA_TEXTURES + GPU_BIND_SLOTS : binding - GPU_BIND_TEXTURES;
 }
 
 /// Which set of one layout holds which resources. The sets themselves belong to the backend, which knows them by their
@@ -296,6 +325,11 @@ class GPUStageBinds {
 			self.places[slot].pushLength = length;
 		}
 		self.bindMemory(slot, 0, memory, offset);
+	}
+
+	/// Binds a `GPUBindlessTable` at buffer `slot`, hiding any buffer or push constants there.
+	@inline void bindBindless(i64 slot, u64 tableId) {
+		self.bindMemory(slot, tableId, BINDLESS_MEMORY, 0);
 	}
 
 	/// Whether any of the bindings `reads` changed, or only moved.

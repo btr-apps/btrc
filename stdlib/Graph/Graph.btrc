@@ -1,0 +1,389 @@
+//! Graph: dense generational DAG (`DataGraph`) with strict cycle rejection and incremental dirty-only evaluation.
+
+import Library.Graph.BlobStore;
+import Library.Graph.GraphNode;
+import Library.Graph.GraphValue;
+
+/// Internal dense slot holding one node's topology, parameters, dirty bit, and cached output.
+class GraphSlot {
+	i32 generation = 0;
+	bool alive = false;
+	NodeKind kind = NodeKind.Leaf;
+	string label = "";
+	IGraphOperator? op = null;
+	GraphValue leafValue = GraphValue.Empty;
+	Map<string, GraphValue> params = Map<string, GraphValue>();
+	Vector<NodeId> inputs = [];
+	Vector<i32> dependents = [];
+	bool dirty = true;
+	GraphValue cached = GraphValue.Empty;
+	i64 evalCount = 0;
+
+	GraphSlot() {}
+}
+
+/// Incremental directed acyclic computation graph backed by dense slot storage and generational `NodeId` handles.
+///
+/// Mutating a leaf, parameter, operator, or input list marks only that node and its transitive dependents dirty.
+/// Calling `evaluate(root)` evaluates only dirty nodes reachable from `root` in topological order, leaving clean
+/// sibling branches completely untouched.
+public class DataGraph {
+	/// Content-addressed store shared with operators and blob leaves.
+	public const BlobStore blobs;
+	private Vector<GraphSlot> slots = [];
+	private Vector<i32> freeSlots = [];
+
+	/// Creates an empty graph backed by `blobs` (or a fresh default `BlobStore`).
+	public DataGraph(BlobStore? blobs = null) {
+		self.blobs = blobs || BlobStore();
+	}
+
+	/// Number of live nodes currently in the graph.
+	@realtime public i64 length { get; private set; } = 0;
+
+	/// Monotonic mutation revision incremented on every structural or value edit.
+	@realtime public i64 revision { get; private set; } = 0;
+
+	/// Cumulative number of operator invocations performed by `evaluate`.
+	@realtime public i64 evaluationCount { get; private set; } = 0;
+
+	/// Returns whether `id` points to a currently live node of matching generation.
+	@realtime public bool isValid(NodeId id) {
+		if (id.isNone) {
+			return false;
+		}
+		i64 idx = i64(id.index);
+		if (idx < 0 || idx >= self.slots.length) {
+			return false;
+		}
+		GraphSlot slot = self.slots[idx];
+		return slot.alive && slot.generation == id.generation;
+	}
+
+	private GraphSlot requireSlot(NodeId id) {
+		if (!self.isValid(id)) {
+			throw StateError(f"NodeId {id} is invalid or has been removed");
+		}
+		return self.slots[i64(id.index)];
+	}
+
+	private NodeId allocateSlot() {
+		if (!self.freeSlots.isEmpty) {
+			i32? reused = self.freeSlots.pop();
+			if (reused != null) {
+				GraphSlot slot = self.slots[i64(reused)];
+				slot.generation += 1;
+				slot.alive = true;
+				self.length += 1;
+				return NodeId(reused, slot.generation);
+			}
+		}
+		i32 index = i32(self.slots.length);
+		GraphSlot fresh = GraphSlot();
+		fresh.generation = 1;
+		fresh.alive = true;
+		self.slots.push(fresh);
+		self.length += 1;
+		return NodeId(index, 1);
+	}
+
+	private void addDependent(i32 inputIdx, i32 dependentIdx) {
+		GraphSlot inputSlot = self.slots[i64(inputIdx)];
+		if (!inputSlot.dependents.contains(dependentIdx)) {
+			inputSlot.dependents.push(dependentIdx);
+		}
+	}
+
+	private void removeDependent(i32 inputIdx, i32 dependentIdx) {
+		if (inputIdx < 0 || i64(inputIdx) >= self.slots.length) {
+			return;
+		}
+		GraphSlot inputSlot = self.slots[i64(inputIdx)];
+		i64 pos = inputSlot.dependents.indexOf(dependentIdx);
+		if (pos >= 0) {
+			inputSlot.dependents.swapRemove(pos);
+		}
+	}
+
+	/// Marks `startIdx` (when `includeSelf` is true) and all transitive live dependents dirty.
+	private void markDirtyFrom(i32 startIdx, bool includeSelf) {
+		Vector<i32> stack = [];
+		if (includeSelf) {
+			stack.push(startIdx);
+		} else {
+			for dep in self.slots[i64(startIdx)].dependents {
+				stack.push(dep);
+			}
+		}
+		while (!stack.isEmpty) {
+			i32? next = stack.pop();
+			if (next == null) {
+				break;
+			}
+			GraphSlot slot = self.slots[i64(next)];
+			if (!slot.alive || slot.dirty) {
+				continue;
+			}
+			slot.dirty = true;
+			for dep in slot.dependents {
+				stack.push(dep);
+			}
+		}
+	}
+
+	/// Checks whether making `targetIdx` depend on `candidateInputs` would introduce a cycle.
+	private bool wouldCreateCycle(i32 targetIdx, Vector<NodeId> candidateInputs) {
+		Set<i32> wanted = Set<i32>();
+		for inp in candidateInputs {
+			if (inp.index == targetIdx) {
+				return true;
+			}
+			wanted.add(inp.index);
+		}
+		if (wanted.isEmpty) {
+			return false;
+		}
+		Set<i32> visited = Set<i32>();
+		Vector<i32> stack = [targetIdx];
+		visited.add(targetIdx);
+		while (!stack.isEmpty) {
+			i32? cur = stack.pop();
+			if (cur == null) {
+				break;
+			}
+			for dep in self.slots[i64(cur)].dependents {
+				if (wanted.has(dep)) {
+					return true;
+				}
+				if (self.slots[i64(dep)].alive && visited.add(dep)) {
+					stack.push(dep);
+				}
+			}
+		}
+		return false;
+	}
+
+	/// Adds a leaf node holding `value` and returns its generational `NodeId`.
+	public NodeId addLeaf(GraphValue value, string label = "") {
+		NodeId id = self.allocateSlot();
+		GraphSlot slot = self.slots[i64(id.index)];
+		slot.kind = NodeKind.Leaf;
+		slot.label = label;
+		slot.op = null;
+		slot.leafValue = value;
+		slot.cached = value;
+		slot.dirty = false;
+		slot.params.clear();
+		slot.inputs.clear();
+		slot.dependents.clear();
+		slot.evalCount = 0;
+		self.revision += 1;
+		return id;
+	}
+
+	/// Stores `bytes` in `self.blobs` and adds a `GraphValue.Blob` leaf referencing its SHA-256 hash.
+	public (NodeId, BlobHash) addBlobLeaf(const MemoryRange<u8> bytes, string label = "") {
+		BlobHash hash = self.blobs.put(bytes);
+		NodeId id = self.addLeaf(GraphValue.Blob(hash), label);
+		return (id, hash);
+	}
+
+	/// Adds a transform or aggregate node driven by `op` over `inputs` and `params`.
+	public NodeId addNode(NodeKind kind, IGraphOperator op, Vector<NodeId>? inputs = null, Map<string, GraphValue>? params = null, string label = "") {
+		if (kind == NodeKind.Leaf) {
+			throw InvalidArgumentError("use addLeaf or addBlobLeaf to create a Leaf node");
+		}
+		Vector<NodeId> inputList = inputs || Vector<NodeId>();
+		for inp in inputList {
+			if (!self.isValid(inp)) {
+				throw InvalidArgumentError(f"input NodeId {inp} is invalid or has been removed");
+			}
+		}
+		NodeId id = self.allocateSlot();
+		GraphSlot slot = self.slots[i64(id.index)];
+		slot.kind = kind;
+		slot.label = label;
+		slot.op = op;
+		slot.leafValue = GraphValue.Empty;
+		slot.cached = GraphValue.Empty;
+		slot.dirty = true;
+		slot.params = Map<string, GraphValue>();
+		if (params != null) {
+			for (i64 i = 0; i < params.length; i += 1) {
+				slot.params[params.keyAt(i)] = params.valueAt(i);
+			}
+		}
+		slot.inputs = inputList.clone();
+		slot.dependents.clear();
+		slot.evalCount = 0;
+		for inp in inputList {
+			self.addDependent(inp.index, id.index);
+		}
+		self.revision += 1;
+		return id;
+	}
+
+	/// Replaces the value of a leaf node and marks its transitive dependents dirty.
+	public void setLeafValue(NodeId id, GraphValue value) {
+		GraphSlot slot = self.requireSlot(id);
+		if (slot.kind != NodeKind.Leaf) {
+			throw InvalidArgumentError(f"NodeId {id} is not a Leaf node");
+		}
+		slot.leafValue = value;
+		slot.cached = value;
+		slot.dirty = false;
+		self.markDirtyFrom(id.index, false);
+		self.revision += 1;
+	}
+
+	/// Sets parameter `key` on `id` and marks `id` and its transitive dependents dirty.
+	public void setParam(NodeId id, string key, GraphValue value) {
+		GraphSlot slot = self.requireSlot(id);
+		slot.params[key] = value;
+		if (slot.kind != NodeKind.Leaf) {
+			self.markDirtyFrom(id.index, true);
+		} else {
+			self.markDirtyFrom(id.index, false);
+		}
+		self.revision += 1;
+	}
+
+	/// Swaps the operator of a non-leaf node at runtime and marks `id` and its transitive dependents dirty.
+	public void setOperator(NodeId id, IGraphOperator op) {
+		GraphSlot slot = self.requireSlot(id);
+		if (slot.kind == NodeKind.Leaf) {
+			throw InvalidArgumentError(f"cannot set operator on Leaf NodeId {id}");
+		}
+		slot.op = op;
+		self.markDirtyFrom(id.index, true);
+		self.revision += 1;
+	}
+
+	/// Replaces the input edges of `id`, throwing `InvalidArgumentError` without mutating the graph if a cycle or invalid handle is detected.
+	public void setInputs(NodeId id, Vector<NodeId> inputs) {
+		GraphSlot slot = self.requireSlot(id);
+		if (slot.kind == NodeKind.Leaf) {
+			throw InvalidArgumentError(f"cannot set inputs on Leaf NodeId {id}");
+		}
+		for inp in inputs {
+			if (!self.isValid(inp)) {
+				throw InvalidArgumentError(f"input NodeId {inp} is invalid or has been removed");
+			}
+		}
+		if (self.wouldCreateCycle(id.index, inputs)) {
+			throw InvalidArgumentError(f"setting inputs on NodeId {id} would create a cycle");
+		}
+		for oldInp in slot.inputs {
+			self.removeDependent(oldInp.index, id.index);
+		}
+		slot.inputs = inputs.clone();
+		for newInp in slot.inputs {
+			self.addDependent(newInp.index, id.index);
+		}
+		self.markDirtyFrom(id.index, true);
+		self.revision += 1;
+	}
+
+	/// Removes `id`, recycles its slot on the free list with bumped generation on next allocation, and marks dependents dirty.
+	public void removeNode(NodeId id) {
+		GraphSlot slot = self.requireSlot(id);
+		self.markDirtyFrom(id.index, false);
+		for oldInp in slot.inputs {
+			self.removeDependent(oldInp.index, id.index);
+		}
+		slot.alive = false;
+		slot.label = "";
+		slot.op = null;
+		slot.leafValue = GraphValue.Empty;
+		slot.cached = GraphValue.Empty;
+		slot.params.clear();
+		slot.inputs.clear();
+		slot.dependents.clear();
+		slot.dirty = true;
+		self.freeSlots.push(id.index);
+		self.length -= 1;
+		self.revision += 1;
+	}
+
+	/// Returns whether `id` currently requires re-evaluation.
+	public bool isDirty(NodeId id) {
+		return self.requireSlot(id).dirty;
+	}
+
+	/// Returns how many times `id`'s operator has been invoked.
+	public i64 nodeEvaluationCount(NodeId id) {
+		return self.requireSlot(id).evalCount;
+	}
+
+	/// Returns the label of `id`.
+	public string labelOf(NodeId id) {
+		return self.requireSlot(id).label;
+	}
+
+	/// Returns the kind of `id`.
+	public NodeKind kindOf(NodeId id) {
+		return self.requireSlot(id).kind;
+	}
+
+	/// Evaluates only dirty nodes reachable from `root` in topological order and returns `root`'s cached output.
+	public GraphValue evaluate(NodeId root) {
+		GraphSlot rootSlot = self.requireSlot(root);
+		if (!rootSlot.dirty) {
+			return rootSlot.cached;
+		}
+		// Explicit post-order stack: positive entry = visit inputs first; bitwise-negated (~idx) = evaluate node.
+		Vector<i32> stack = [root.index];
+		while (!stack.isEmpty) {
+			i32? entry = stack.pop();
+			if (entry == null) {
+				break;
+			}
+			if (entry >= 0) {
+				GraphSlot slot = self.slots[i64(entry)];
+				if (!slot.alive) {
+					throw StateError(f"cannot evaluate removed node at slot {entry}");
+				}
+				if (!slot.dirty) {
+					continue;
+				}
+				stack.push(~entry);
+				for (i64 i = slot.inputs.length - 1; i >= 0; i -= 1) {
+					NodeId inp = slot.inputs[i];
+					if (!self.isValid(inp)) {
+						throw StateError(f"node at slot {entry} references removed input NodeId {inp}");
+					}
+					if (self.slots[i64(inp.index)].dirty) {
+						stack.push(inp.index);
+					}
+				}
+			} else {
+				i32 idx = ~entry;
+				GraphSlot slot = self.slots[i64(idx)];
+				if (!slot.dirty) {
+					continue;
+				}
+				if (slot.kind == NodeKind.Leaf) {
+					slot.cached = slot.leafValue;
+					slot.dirty = false;
+					continue;
+				}
+				IGraphOperator? op = slot.op;
+				if (op == null) {
+					throw StateError(f"non-leaf node at slot {idx} has no operator");
+				}
+				Vector<GraphValue> inputVals = Vector<GraphValue>(slot.inputs.length);
+				for inp in slot.inputs {
+					if (!self.isValid(inp)) {
+						throw StateError(f"node at slot {idx} references removed input NodeId {inp}");
+					}
+					inputVals.push(self.slots[i64(inp.index)].cached);
+				}
+				slot.cached = op.evaluate(inputVals, slot.params, self.blobs);
+				slot.dirty = false;
+				slot.evalCount += 1;
+				self.evaluationCount += 1;
+			}
+		}
+		return rootSlot.cached;
+	}
+}

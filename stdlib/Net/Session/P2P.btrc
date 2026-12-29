@@ -1,0 +1,345 @@
+//! P2P: peer candidate discovery (`IRendezvous`), ciphertext-only `BlindRelay`, and E2EE `P2PTransport` with direct UDP and relay fallback.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Collections.Deque;
+import Library.Core.Text.UTF8;
+import Library.Crypto.{Channel, Ed25519Keys, Errors};
+import Library.Net.{IPAddr, SocketAddr, UDP};
+import Library.Net.Session.MultiTransport;
+
+/// Transport connectivity strategy advertised by a peer during P2P negotiation.
+public enum PeerCandidateKind : u8 {
+	/// Direct local-network or loopback UDP endpoint.
+	LanDirect = 0,
+	/// NAT-traversed direct UDP endpoint.
+	UdpHolePunch = 1,
+	/// End-to-end encrypted `SecureChannel` tunnel over an untrusted `BlindRelay`.
+	EncryptedRelay = 2,
+}
+
+/// Reachability endpoint advertised by a peer via an `IRendezvous` service.
+public struct PeerCandidate {
+	/// Path category of this candidate.
+	public const PeerCandidateKind kind;
+	/// Host address or relay hint string.
+	public const string address;
+	/// UDP port number (`0` for relay-only candidates).
+	public const i32 port;
+
+	/// Constructs a `PeerCandidate`.
+	public PeerCandidate(PeerCandidateKind kind, string address, i32 port = 0) {
+		self.kind = kind;
+		self.address = address;
+		self.port = port;
+	}
+}
+
+/// Rendezvous directory allowing peers in a session to exchange candidate endpoints without holding session keys.
+public interface IRendezvous {
+	/// Publishes `candidates` for `peerId` inside `sessionId`, replacing any previous list for that peer.
+	void publish(string sessionId, string peerId, Vector<PeerCandidate> candidates);
+
+	/// Looks up the published candidates for `peerId` inside `sessionId`.
+	Vector<PeerCandidate> lookup(string sessionId, string peerId);
+}
+
+/// In-memory `IRendezvous` implementation for deterministic local testing and loopback peer discovery.
+public class MemoryRendezvous implements IRendezvous {
+	private Map<string, Vector<PeerCandidate>> directory = Map<string, Vector<PeerCandidate>>();
+
+	/// Creates an empty in-memory rendezvous directory.
+	public MemoryRendezvous() {}
+
+	private static string entryKey(string sessionId, string peerId) {
+		return f"{sessionId}\u{1f}{peerId}";
+	}
+
+	/// Stores a copy of `candidates` for `(sessionId, peerId)`.
+	public void publish(string sessionId, string peerId, Vector<PeerCandidate> candidates) {
+		self.directory[MemoryRendezvous.entryKey(sessionId, peerId)] = candidates.clone();
+	}
+
+	/// Returns a copy of the candidates registered for `(sessionId, peerId)`, or an empty vector if absent.
+	public Vector<PeerCandidate> lookup(string sessionId, string peerId) {
+		Vector<PeerCandidate>? found = self.directory[MemoryRendezvous.entryKey(sessionId, peerId)];
+		return found == null ? Vector<PeerCandidate>() : found.clone();
+	}
+}
+
+/// Ciphertext-only blind relay that forwards opaque `SecureChannel` bytes between peers without possessing any keys.
+///
+/// Records every relayed frame in `observedFrames` so tests can verify zero plaintext exposure and inject bit-flips
+/// to test end-to-end cryptographic tamper rejection.
+public class BlindRelay {
+	private Map<string, Deque<MemoryRange<u8>>> mailboxes = Map<string, Deque<MemoryRange<u8>>>();
+	/// Every opaque wire frame that passed through this relay.
+	public const Vector<MemoryRange<u8>> observedFrames = [];
+
+	/// Creates a stateless ciphertext-only relay.
+	public BlindRelay() {}
+
+	private static string boxKey(string sessionId, string peerId) {
+		return f"{sessionId}\u{1f}{peerId}";
+	}
+
+	private Deque<MemoryRange<u8>> inboxOf(string sessionId, string peerId) {
+		string key = BlindRelay.boxKey(sessionId, peerId);
+		Deque<MemoryRange<u8>>? box = self.mailboxes[key];
+		if (box != null) {
+			return box;
+		}
+		Deque<MemoryRange<u8>> created = Deque<MemoryRange<u8>>();
+		self.mailboxes[key] = created;
+		return created;
+	}
+
+	/// Forwards an opaque ciphertext frame to `toPeerId` inside `sessionId`.
+	public void forward(string sessionId, string toPeerId, const MemoryRange<u8> ciphertext) {
+		MemoryRange<u8> copy = ciphertext.clone();
+		self.observedFrames.push(copy.clone());
+		self.inboxOf(sessionId, toPeerId).pushBack(copy);
+	}
+
+	/// Pops the next opaque ciphertext frame queued for `peerId`, or `null` when empty.
+	public MemoryRange<u8>? receive(string sessionId, string peerId) {
+		return self.inboxOf(sessionId, peerId).popFront();
+	}
+
+	/// Flips bits in the next queued frame destined for `toPeerId` at `byteOffset` (for tamper-rejection testing).
+	public bool tamperNext(string sessionId, string toPeerId, i64 byteOffset, u8 xorMask = 0x01) {
+		Deque<MemoryRange<u8>> box = self.inboxOf(sessionId, toPeerId);
+		MemoryRange<u8>? head = box.first();
+		if (head == null || byteOffset < 0 || byteOffset >= head.length) {
+			return false;
+		}
+		head[byteOffset] = head[byteOffset] ^ xorMask;
+		return true;
+	}
+
+	/// Returns whether any relayed frame observed by this blind relay contains `needle` as UTF-8 text.
+	public bool observedContainsText(string needle) {
+		for frame in self.observedFrames {
+			if (UTF8.decodeLossy(frame).contains(needle)) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+/// End-to-end encrypted `IMultiLaneTransport` that negotiates direct UDP when reachable and falls back to `BlindRelay`
+/// wrapped in a mutually authenticated `ChannelHandshake` + `SecureChannel`.
+public class P2PTransport implements IMultiLaneTransport {
+	private const string sessionId;
+	private const string localPeerId;
+	private const string remotePeerId;
+	private const bool isInitiator;
+	private IRendezvous rendezvous;
+	private BlindRelay? relay;
+	private const bool allowDirectUdp;
+	private UDPSocket? udp = null;
+	private SocketAddr? remoteUdpAddr = null;
+	private ChannelHandshake? handshake = null;
+	private SecureChannel? channel = null;
+	private bool handshakeStarted = false;
+	private u64[4] seq = [0, 0, 0, 0];
+
+	/// Connectivity path selected during negotiation (`LanDirect`, `UdpHolePunch`, or `EncryptedRelay`).
+	public PeerCandidateKind activePath { get; private set; } = PeerCandidateKind.EncryptedRelay;
+
+	/// Whether the mutually authenticated `SecureChannel` handshake has completed.
+	public bool isConnected { get; private set; } = false;
+
+	/// Whether this transport has been closed.
+	@realtime public bool isClosed { get; private set; } = false;
+
+	/// Verified Ed25519 public key of the remote peer once connected.
+	public Ed25519PublicKey? remotePeerKey { get => self.channel == null ? null : self.channel.peer; }
+
+	/// Creates a P2P endpoint, optionally binding a local loopback UDP socket and publishing candidates to `rendezvous`.
+	public P2PTransport(string sessionId, string localPeerId, string remotePeerId, Ed25519SigningKey identity, TrustedKeys trusted, bool isInitiator, IRendezvous rendezvous, BlindRelay? relay = null, bool allowDirectUdp = true) {
+		self.sessionId = sessionId;
+		self.localPeerId = localPeerId;
+		self.remotePeerId = remotePeerId;
+		self.isInitiator = isInitiator;
+		self.rendezvous = rendezvous;
+		self.relay = relay;
+		self.allowDirectUdp = allowDirectUdp;
+		self.handshake = isInitiator ? ChannelHandshake.initiator(identity, trusted) : ChannelHandshake.responder(identity, trusted);
+		Vector<PeerCandidate> published = [];
+		if (allowDirectUdp) {
+			UDPSocket sock = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			try {
+				SocketAddr bound = sock.localAddr();
+				published.push(PeerCandidate(PeerCandidateKind.LanDirect, "127.0.0.1", i32(bound.port)));
+			} catch (IError e) {
+				sock.close();
+				throw e;
+			}
+			self.udp = sock;
+		}
+		if (relay != null) {
+			published.push(PeerCandidate(PeerCandidateKind.EncryptedRelay, "blind-relay", 0));
+		}
+		try {
+			rendezvous.publish(sessionId, localPeerId, published);
+		} catch (IError e) {
+			self.abandon();
+			throw e;
+		}
+	}
+
+	~P2PTransport() {
+		self.abandon();
+	}
+
+	private void selectPath() {
+		if (self.handshakeStarted) {
+			return;
+		}
+		Vector<PeerCandidate> remote = self.rendezvous.lookup(self.sessionId, self.remotePeerId);
+		if (self.allowDirectUdp && self.udp != null) {
+			for cand in remote {
+				if (cand.kind == PeerCandidateKind.LanDirect || cand.kind == PeerCandidateKind.UdpHolePunch) {
+					SocketAddr? parsed = SocketAddr.tryParse(f"{cand.address}:{cand.port}");
+					if (parsed != null) {
+						self.remoteUdpAddr = parsed;
+						self.activePath = cand.kind;
+						return;
+					}
+				}
+			}
+		}
+		if (self.relay == null) {
+			throw StateError("no direct UDP candidate reachable and no EncryptedRelay configured");
+		}
+		self.activePath = PeerCandidateKind.EncryptedRelay;
+	}
+
+	private void sendRaw(const MemoryRange<u8> frame) {
+		if (self.activePath != PeerCandidateKind.EncryptedRelay) {
+			UDPSocket? sock = self.udp;
+			SocketAddr? dest = self.remoteUdpAddr;
+			if (sock == null || dest == null) {
+				throw StateError("direct UDP path is not bound");
+			}
+			sock.sendTo(frame, dest);
+			return;
+		}
+		BlindRelay? r = self.relay;
+		if (r == null) {
+			throw StateError("BlindRelay is not configured");
+		}
+		r.forward(self.sessionId, self.remotePeerId, frame);
+	}
+
+	private const MemoryRange<u8>? recvRaw() {
+		if (self.activePath != PeerCandidateKind.EncryptedRelay) {
+			UDPSocket? sock = self.udp;
+			if (sock == null || !sock.pollReadable(0)) {
+				return null;
+			}
+			return sock.recvFrom().data;
+		}
+		BlindRelay? r = self.relay;
+		if (r == null) {
+			return null;
+		}
+		return r.receive(self.sessionId, self.localPeerId);
+	}
+
+	/// Drives the non-blocking `ChannelHandshake` over the chosen path, returning `true` once `SecureChannel` is ready.
+	public bool stepHandshake() {
+		if (self.isClosed) {
+			throw StateError("P2PTransport is closed");
+		}
+		if (self.isConnected) {
+			return true;
+		}
+		ChannelHandshake? hs = self.handshake;
+		if (hs == null) {
+			throw StateError("P2PTransport handshake is missing");
+		}
+		if (!self.handshakeStarted) {
+			self.selectPath();
+			self.handshakeStarted = true;
+			if (self.isInitiator) {
+				self.sendRaw(hs.start());
+			}
+		}
+		while (!hs.isDone) {
+			const MemoryRange<u8>? incoming = self.recvRaw();
+			if (incoming == null) {
+				return false;
+			}
+			MemoryRange<u8> reply = hs.receive(incoming);
+			if (!reply.isEmpty) {
+				self.sendRaw(reply);
+			}
+		}
+		self.channel = hs.finish();
+		self.handshake = null;
+		self.isConnected = true;
+		return true;
+	}
+
+	/// Encrypts `payload` with `SecureChannel` and transmits it on the negotiated direct UDP or blind-relay path.
+	public void send(ChannelKind channelKind, const MemoryRange<u8> payload) {
+		if (self.isClosed) {
+			throw StateError("P2PTransport is closed");
+		}
+		SecureChannel? ch = self.channel;
+		if (!self.isConnected || ch == null) {
+			throw StateError("P2PTransport handshake is not complete");
+		}
+		i64 idx = i64(u8(channelKind));
+		self.seq[idx] += 1;
+		MemoryRange<u8> body = encodePacketBody(channelKind, self.seq[idx], self.localPeerId, payload);
+		MemoryRange<u8> sealed = ch.send(body);
+		self.sendRaw(sealed);
+	}
+
+	/// Receives and decrypts the next frame; throws `AuthenticationError` and closes the channel on any bit-level tampering.
+	public NetPacket? poll() {
+		if (self.isClosed) {
+			return null;
+		}
+		if (!self.isConnected) {
+			self.stepHandshake();
+			return null;
+		}
+		SecureChannel? ch = self.channel;
+		if (ch == null) {
+			return null;
+		}
+		const MemoryRange<u8>? frame = self.recvRaw();
+		if (frame == null) {
+			return null;
+		}
+		try {
+			switch (ch.receive(frame)) {
+				case ChannelReceive.Message(plain):
+					return decodePacketBody(plain);
+				case ChannelReceive.Rekeyed:
+					return self.poll();
+				case ChannelReceive.Closed:
+					self.abandon();
+					return null;
+			}
+		} catch (AuthenticationError e) {
+			self.abandon();
+			throw e;
+		}
+	}
+
+	@noThrow private void abandon() {
+		self.isClosed = true;
+		self.channel?.close();
+		self.udp?.close();
+	}
+
+	/// Closes the encrypted channel and any bound UDP socket.
+	@noThrow public void close() {
+		self.abandon();
+	}
+}

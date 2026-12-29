@@ -1,0 +1,211 @@
+//! MetalSync: Metal timestamp query pools, shared-event timeline semaphores, and Tier 2 bindless argument tables.
+
+import Library.Core.Bytes.Bytes;
+import Library.GPU.Bindless;
+import Library.GPU.FormatMath;
+import Library.GPU.MetalFoundation;
+import Library.GPU.Queries;
+import Library.GPU.RawMetal;
+import Library.GPU.RenderPassDesc;
+
+const u64 MTL_COUNTER_SAMPLING_STAGE_BOUNDARY = 0;
+const u64 MTL_COUNTER_SAMPLING_DRAW_BOUNDARY = 1;
+const u64 MTL_COUNTER_SAMPLING_DISPATCH_BOUNDARY = 2;
+const u64 MTL_COUNTER_SAMPLING_BLIT_BOUNDARY = 4;
+const u64 MTL_COUNTER_DONT_SAMPLE = 0xFFFFFFFFFFFFFFFF;
+const u64 MTL_STORAGE_MODE_SHARED = 0;
+const u64 MTL_RESOURCE_USAGE_READ = 1;
+const u64 MTL_RESOURCE_USAGE_WRITE = 2;
+const u64 MTL_RENDER_STAGE_VERTEX = 1;
+const u64 MTL_RENDER_STAGE_FRAGMENT = 2;
+const u64 MTL_RENDER_STAGE_OBJECT = 8;
+const u64 MTL_RENDER_STAGE_MESH = 16;
+/// `MTLBlitCommandEncoder.resolveCounters:inRange:destinationBuffer:destinationOffset:` requires 256-byte offset alignment.
+const i64 MTL_RESOLVE_ALIGN = 256;
+const u64 MTL_TIMELINE_MAX_WAIT_MS = 60000;
+
+/// Finds Metal's `"timestamp"` counter set on `device`, or returns null if the GPU does not expose GPU timestamps.
+MTLObject? findMetalTimestampCounterSet(MTLObject device) {
+	MTLObject? sets = MTLDevice_counterSets(device);
+	if (sets == null) {
+		return null;
+	}
+	u64 count = NSArray_count(sets);
+	for (u64 i = 0; i < count; i += 1) {
+		MTLObject? cs = NSArray_objectAtIndex(sets, i);
+		if (cs != null && NSString_UTF8String(MTLCounterSet_name(cs)) == "timestamp") {
+			return cs;
+		}
+	}
+	return null;
+}
+
+/// Converts a `SHADER_STAGE_*` bitmask into `MTLRenderStages` flags for `useResource:usage:stages:`.
+@inline @realtime u64 metalRenderStages(u32 stages) {
+	u64 out = 0;
+	if ((stages & SHADER_STAGE_VERTEX) != 0) {
+		out |= MTL_RENDER_STAGE_VERTEX;
+	}
+	if ((stages & SHADER_STAGE_PIXEL) != 0) {
+		out |= MTL_RENDER_STAGE_FRAGMENT;
+	}
+	if ((stages & SHADER_STAGE_TASK) != 0) {
+		out |= MTL_RENDER_STAGE_OBJECT;
+	}
+	if ((stages & SHADER_STAGE_MESH) != 0) {
+		out |= MTL_RENDER_STAGE_MESH;
+	}
+	return out == 0 ? (MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT) : out;
+}
+
+/// A Metal `MTLCounterSampleBuffer` backing a `GPUQueryPool`.
+class MetalQueryPoolEntry {
+	const MTLObject sampleBuffer;
+	const QueryKind kind;
+	const i32 count;
+
+	MetalQueryPoolEntry(MTLObject sampleBuffer, QueryKind kind, i32 count) {
+		self.sampleBuffer = sampleBuffer;
+		self.kind = kind;
+		self.count = count;
+	}
+
+	static MetalQueryPoolEntry create(MTLObject device, MTLObject counterSet, QueryKind kind, i32 count) {
+		MTLObject desc = checkMade(MTLCounterSampleBufferDescriptor_new(), "counter sample buffer descriptor");
+		MTLCounterSampleBufferDescriptor_setCounterSet(desc, counterSet);
+		MTLCounterSampleBufferDescriptor_setStorageMode(desc, MTL_STORAGE_MODE_SHARED);
+		MTLCounterSampleBufferDescriptor_setSampleCount(desc, u64(count));
+		var (made, err) = MTLDevice_newCounterSampleBufferWithDescriptor_error(device, desc);
+		if (made == null) {
+			string reason = describeError(err);
+			throw StateError(f"Metal counter sample buffer creation failed: {reason}");
+		}
+		return MetalQueryPoolEntry(made, kind, count);
+	}
+}
+
+/// A Metal `MTLSharedEvent` backing a 64-bit monotonic `GPUTimelineSemaphore`.
+class MetalTimelineSemaphoreEntry {
+	const MTLObject event;
+
+	MetalTimelineSemaphoreEntry(MTLObject event) {
+		self.event = event;
+	}
+
+	static MetalTimelineSemaphoreEntry create(MTLObject device, u64 initialValue) {
+		MTLObject? ev = MTLDevice_newSharedEvent(device);
+		if (ev == null) {
+			throw StateError("MTLDevice.newSharedEvent returned null");
+		}
+		MTLSharedEvent_setSignaledValue(ev, initialValue);
+		return MetalTimelineSemaphoreEntry(ev);
+	}
+
+	u64 completedValue() {
+		return MTLSharedEvent_signaledValue(self.event);
+	}
+
+	void signalHost(u64 value) {
+		MTLSharedEvent_setSignaledValue(self.event, value);
+	}
+
+	bool waitHost(u64 value, i64 timeoutNanos) {
+		if (MTLSharedEvent_signaledValue(self.event) >= value) {
+			return true;
+		}
+		if (timeoutNanos == 0) {
+			return false;
+		}
+		if (timeoutNanos < 0) {
+			while (!MTLSharedEvent_waitUntilSignaledValue_timeoutMS(self.event, value, MTL_TIMELINE_MAX_WAIT_MS)) {}
+			return true;
+		}
+		u64 ms = u64((timeoutNanos + 999999) / 1000000);
+		return MTLSharedEvent_waitUntilSignaledValue_timeoutMS(self.event, value, ms == 0 ? 1 : ms);
+	}
+}
+
+/// A Metal Tier 2 bindless descriptor table backed by a shared `MTLBuffer` holding 64-bit `MTLResourceID` / `MTLGPUAddress` entries.
+class MetalBindlessTableEntry {
+	const GPUBindlessTableDesc desc;
+	const MTLObject argBuffer;
+	const RawVoidPtr memory;
+	const u64 residencyUsage;
+	const Vector<MTLObject?> resources;
+	MemoryRange<u8> entryBytes = MemoryRange.allocate<u8>(8);
+	i32 highWater = 0;
+	u64 version = 1;
+
+	MetalBindlessTableEntry(GPUBindlessTableDesc desc, MTLObject argBuffer) {
+		self.desc = desc;
+		self.argBuffer = argBuffer;
+		self.memory = MTLBuffer_contents(argBuffer);
+		self.residencyUsage = desc.kind == GPUBindlessKind.SampledTextures ? MTL_RESOURCE_USAGE_READ : (MTL_RESOURCE_USAGE_READ | MTL_RESOURCE_USAGE_WRITE);
+		Vector<MTLObject?> list = Vector<MTLObject?>(i64(desc.capacity));
+		for (i32 i = 0; i < desc.capacity; i += 1) {
+			list.push(null);
+		}
+		self.resources = list;
+	}
+
+	static MetalBindlessTableEntry create(MTLObject device, GPUBindlessTableDesc desc) {
+		i64 byteLength = checkedAlignUp(i64(desc.capacity) * 8, 16);
+		MTLObject? made = MTLDevice_newBufferWithLength_options(device, u64(byteLength), MTL_STORAGE_MODE_SHARED);
+		if (made == null) {
+			throw OutOfMemory(byteLength);
+		}
+		return MetalBindlessTableEntry(desc, made);
+	}
+
+	private void writeSlot(i32 index, u64 gpuId, MTLObject? resource) {
+		Bytes.writeU64LE(self.entryBytes, 0, gpuId);
+		self.memory.asWriteView().writeBytesAt(i64(index) * 8, self.entryBytes);
+		self.resources[i64(index)] = resource;
+		if (resource != null && index + 1 > self.highWater) {
+			self.highWater = index + 1;
+		}
+		self.version += 1;
+	}
+
+	void setTexture(i32 index, MTLObject? tex) {
+		u64 gpuId = tex == null ? 0 : MTLTexture_gpuResourceID(tex).impl;
+		self.writeSlot(index, gpuId, tex);
+	}
+
+	void setBuffer(i32 index, MTLObject? buf, i64 offset) {
+		u64 addr = buf == null ? 0 : (MTLBuffer_gpuAddress(buf) + u64(offset));
+		self.writeSlot(index, addr, buf);
+	}
+
+	void setSampler(i32 index, MTLObject? sampler) {
+		u64 gpuId = sampler == null ? 0 : MTLSamplerState_gpuResourceID(sampler).impl;
+		// `MTLSamplerState` does not conform to `MTLResource`, so it does not take `useResource`.
+		self.writeSlot(index, gpuId, null);
+	}
+
+	/// Declares residency for all populated textures/buffers in a render pass encoder.
+	void declareRenderResidency(MTLObject enc, u64 stages) {
+		if (self.desc.kind == GPUBindlessKind.Samplers) {
+			return;
+		}
+		for (i32 i = 0; i < self.highWater; i += 1) {
+			MTLObject? res = self.resources[i64(i)];
+			if (res != null) {
+				MTLRenderCommandEncoder_useResource_usage_stages(enc, res, self.residencyUsage, stages);
+			}
+		}
+	}
+
+	/// Declares residency for all populated textures/buffers in a compute pass encoder.
+	void declareComputeResidency(MTLObject enc) {
+		if (self.desc.kind == GPUBindlessKind.Samplers) {
+			return;
+		}
+		for (i32 i = 0; i < self.highWater; i += 1) {
+			MTLObject? res = self.resources[i64(i)];
+			if (res != null) {
+				MTLComputeCommandEncoder_useResource_usage(enc, res, self.residencyUsage);
+			}
+		}
+	}
+}

@@ -173,6 +173,7 @@ string domSheet() {
 		cursorRules(),
 		"@media (prefers-reduced-transparency:reduce){.n[data-material],.notice{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background-color:var(--ink1)!important}}",
 		"button.n.danger:enabled{color:var(--ink8)}",
+		"button.n.active:enabled{background-color:var(--ink5);color:var(--ink6);border-color:var(--ink5)}",
 		"button.disclosure{padding:0;border:0;background:none;color:var(--ink4);overflow:visible}",
 		".disclosure::before{content:'';display:block;width:.4em;height:.4em;margin:auto;border:solid;border-width:1.5px 1.5px 0 0;rotate:45deg;transition:rotate .15s}",
 		".disclosure[aria-expanded=true]::before{rotate:135deg}",

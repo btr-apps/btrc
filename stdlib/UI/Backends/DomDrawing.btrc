@@ -9,7 +9,7 @@ import Library.UI.IconCatalog;
 import Library.UI.RawDom;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
-import Library.UI.View.{Canvas, ImageFit, View};
+import Library.UI.View.{Canvas, ImageFit, Paint, View};
 
 /// A picture, and the canvas element that has its pixels.
 class DomPicture {
@@ -171,7 +171,7 @@ class DomPainter {
 				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				string css = cssColor(shape.colorWith((i) => self.look.colorOf(i)));
+				string css = cssColor(shape.paint.kind == PaintKind.Ink ? self.look.colorOf(shape.ink) : shape.paint.from);
 				if (colorNow != css) {
 					colorNow = css;
 					CanvasRenderingContext2D_setFillStyle(pen, css);
@@ -191,7 +191,7 @@ class DomPainter {
 							CanvasRenderingContext2D_stroke(pen);
 						}
 					case ShapeKind.Text:
-						self.text(pen, canvas.texts[shape.content], shape.font, area);
+						self.text(pen, canvas.texts[shape.content], shape.font, shape.customFont, shape.textAlign, area);
 					case ShapeKind.Picture:
 						if (!area.isEmpty) {
 							DomPicture picture = pictureIn(shown.kept, canvas.pictures[shape.content]) || pictureIn(used, canvas.pictures[shape.content]) || DomPicture(canvas.pictures[shape.content]);
@@ -283,20 +283,27 @@ class DomPainter {
 		CanvasRenderingContext2D_stroke(pen);
 	}
 
-	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void text(CanvasRenderingContext2D pen, string text, Font font, Rect area) {
+	/// Writes `text` in the middle of the height of `area`, aligned horizontally by `align`, which cuts it off.
+	private void text(CanvasRenderingContext2D pen, string text, Font font, TextFont? customFont, TextAlign align, Rect area) {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
-		TextFont wanted = self.look.fontOf(font);
+		TextFont wanted = customFont || self.look.fontOf(font);
 		CanvasRenderingContext2D_setFont(pen, penFont(wanted, self.look.sizeOf(wanted)));
-		DomLetters letters = self.lettersOf(pen, font);
+		DomLetters letters = customFont != null ? self.measureLetters(pen) : self.lettersOf(pen, font);
+		f64 w = align == TextAlign.Start ? 0.0 : TextMetrics_width(CanvasRenderingContext2D_measureText(pen, text));
+		f64 x = align == TextAlign.Center ? area.x + (area.width - w) * 0.5 : align == TextAlign.End ? area.right - w : area.x;
 		CanvasRenderingContext2D_save(pen);
 		CanvasRenderingContext2D_beginPath(pen);
 		CanvasRenderingContext2D_rect(pen, area.x, area.y, area.width, area.height);
 		CanvasRenderingContext2D_clip(pen);
-		CanvasRenderingContext2D_fillText(pen, text, area.x, area.y + (area.height + letters.above - letters.below) * 0.5);
+		CanvasRenderingContext2D_fillText(pen, text, x, area.y + (area.height + letters.above - letters.below) * 0.5);
 		CanvasRenderingContext2D_restore(pen);
+	}
+
+	private DomLetters measureLetters(CanvasRenderingContext2D pen) {
+		TextMetrics metrics = CanvasRenderingContext2D_measureText(pen, "x");
+		return DomLetters(TextMetrics_fontBoundingBoxAscent(metrics), TextMetrics_fontBoundingBoxDescent(metrics));
 	}
 
 	/// Measures `font`, which `pen` has already, when it's first used.

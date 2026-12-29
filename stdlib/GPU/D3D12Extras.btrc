@@ -1,0 +1,155 @@
+//! D3D12Extras: Direct3D 12 user timestamp query heaps, fence-backed timeline semaphores, command signatures, and bindless tables.
+
+import Library.Core.Time.Clock;
+import Library.GPU.Bindless;
+import Library.GPU.D3D12Helpers;
+import Library.GPU.Queries;
+import Library.GPU.RawD3D12;
+
+/// A user-managed `ID3D12QueryHeap` for hardware GPU timestamps.
+class D3D12QueryPoolEntry {
+	const ID3D12QueryHeap heap;
+	const QueryKind kind;
+	const i32 count;
+
+	D3D12QueryPoolEntry(ID3D12QueryHeap heap, QueryKind kind, i32 count) {
+		self.heap = heap;
+		self.kind = kind;
+		self.count = count;
+	}
+
+	static D3D12QueryPoolEntry create(ID3D12Device dev, QueryKind kind, i32 count) {
+		D3D12_QUERY_HEAP_DESC qd = D3D12_QUERY_HEAP_DESC();
+		qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+		qd.Count = u32(count);
+		return D3D12QueryPoolEntry(ID3D12Device_CreateQueryHeap(dev, qd, IID_ID3D12QueryHeap), kind, count);
+	}
+}
+
+/// An explicit 64-bit monotonic GPU timeline semaphore backed directly by `ID3D12Fence`.
+class D3D12TimelineSemaphoreEntry {
+	const ID3D12Fence fence;
+
+	D3D12TimelineSemaphoreEntry(ID3D12Fence fence) {
+		self.fence = fence;
+	}
+
+	static D3D12TimelineSemaphoreEntry create(ID3D12Device dev, u64 initialValue) {
+		return D3D12TimelineSemaphoreEntry(ID3D12Device_CreateFence(dev, initialValue, 0, IID_ID3D12Fence));
+	}
+
+	u64 completedValue() {
+		return ID3D12Fence_GetCompletedValue(self.fence);
+	}
+
+	void signalHost(u64 value) {
+		ID3D12Fence_Signal(self.fence, value);
+	}
+
+	bool waitHost(u64 value, i64 timeoutNanos) {
+		if (ID3D12Fence_GetCompletedValue(self.fence) >= value) {
+			return true;
+		}
+		if (timeoutNanos == 0) {
+			return false;
+		}
+		if (timeoutNanos < 0) {
+			ID3D12Fence_SetEventOnCompletion(self.fence, value);
+			return true;
+		}
+		i64 deadline = Clock.monotonicNanos() + timeoutNanos;
+		while (ID3D12Fence_GetCompletedValue(self.fence) < value) {
+			if (Clock.monotonicNanos() >= deadline) {
+				return false;
+			}
+			Clock.sleepMillis(1);
+		}
+		return true;
+	}
+}
+
+/// A shader-visible Direct3D 12 descriptor heap backing a `GPUBindlessTable`.
+class D3D12BindlessTableEntry {
+	const GPUBindlessTableDesc desc;
+	const i32 heapType;
+	const ID3D12DescriptorHeap heap;
+	const u64 cpuStart;
+	const u64 gpuStart;
+	const i64 stride;
+
+	D3D12BindlessTableEntry(GPUBindlessTableDesc desc, i32 heapType, ID3D12DescriptorHeap heap, u64 cpuStart, u64 gpuStart, i64 stride) {
+		self.desc = desc;
+		self.heapType = heapType;
+		self.heap = heap;
+		self.cpuStart = cpuStart;
+		self.gpuStart = gpuStart;
+		self.stride = stride;
+	}
+
+	static D3D12BindlessTableEntry create(ID3D12Device dev, GPUBindlessTableDesc desc) {
+		i32 heapType = desc.kind == GPUBindlessKind.Samplers ? D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER : D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+		D3D12_DESCRIPTOR_HEAP_DESC hd = D3D12_DESCRIPTOR_HEAP_DESC();
+		hd.Type = heapType;
+		hd.NumDescriptors = u32(desc.capacity);
+		hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+		ID3D12DescriptorHeap heap = ID3D12Device_CreateDescriptorHeap(dev, hd, IID_ID3D12DescriptorHeap);
+		u64 cpuStart = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap).ptr;
+		u64 gpuStart = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(heap).ptr;
+		i64 stride = i64(ID3D12Device_GetDescriptorHandleIncrementSize(dev, heapType));
+		return D3D12BindlessTableEntry(desc, heapType, heap, cpuStart, gpuStart, stride);
+	}
+
+	D3D12_CPU_DESCRIPTOR_HANDLE cpuAt(i32 index) {
+		return D3D12_CPU_DESCRIPTOR_HANDLE(self.cpuStart + u64(i64(index) * self.stride));
+	}
+
+	D3D12_GPU_DESCRIPTOR_HANDLE gpuAt(i32 index) {
+		return D3D12_GPU_DESCRIPTOR_HANDLE(self.gpuStart + u64(i64(index) * self.stride));
+	}
+}
+
+/// Creates a Direct3D 12 `ID3D12CommandSignature` for indirect draw, indexed draw, or compute dispatch.
+ID3D12CommandSignature createD3D12CommandSignature(ID3D12Device dev, i32 argType, i32 byteStride) {
+	MemoryRange<D3D12_INDIRECT_ARGUMENT_DESC> args = MemoryRange.allocate<D3D12_INDIRECT_ARGUMENT_DESC>(1);
+	args[0].Type = argType;
+	D3D12_COMMAND_SIGNATURE_DESC desc = D3D12_COMMAND_SIGNATURE_DESC();
+	desc.ByteStride = u32(byteStride);
+	desc.pArgumentDescs = args;
+	return ID3D12Device_CreateCommandSignature(dev, desc, null, IID_ID3D12CommandSignature);
+}
+
+/// Cached `ID3D12CommandSignature` objects for standard indirect draws and dispatches.
+class D3D12CommandSignatures {
+	const ID3D12Device device;
+	ID3D12CommandSignature? drawSig = null;
+	ID3D12CommandSignature? drawIndexedSig = null;
+	ID3D12CommandSignature? dispatchSig = null;
+
+	D3D12CommandSignatures(ID3D12Device device) {
+		self.device = device;
+	}
+
+	ID3D12CommandSignature forDraw(i32 stride) {
+		if (stride == 16) {
+			ID3D12CommandSignature sig = self.drawSig || createD3D12CommandSignature(self.device, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, 16);
+			self.drawSig = sig;
+			return sig;
+		}
+		return createD3D12CommandSignature(self.device, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, stride);
+	}
+
+	ID3D12CommandSignature forDrawIndexed(i32 stride) {
+		if (stride == 20) {
+			ID3D12CommandSignature sig = self.drawIndexedSig || createD3D12CommandSignature(self.device, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, 20);
+			self.drawIndexedSig = sig;
+			return sig;
+		}
+		return createD3D12CommandSignature(self.device, D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, stride);
+	}
+
+	ID3D12CommandSignature forDispatch() {
+		ID3D12CommandSignature sig = self.dispatchSig || createD3D12CommandSignature(self.device, D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, 12);
+		self.dispatchSig = sig;
+		return sig;
+	}
+}

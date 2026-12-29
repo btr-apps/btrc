@@ -8,7 +8,7 @@ import Library.Image.{Color, Image, PixelFormat};
 import Library.UI.Backends.{GtkLibrary, GtkLooks, GtkText};
 import Library.UI.Gtk.RawGtk;
 import Library.UI.ThemeCatalog;
-import Library.UI.View.{Canvas, ImageFit};
+import Library.UI.View.{Canvas, ImageFit, Paint};
 
 /// `color` as GTK takes it.
 GdkRGBA rgbaOf(Color color) {
@@ -64,6 +64,7 @@ struct CanvasText {
 	const string text;
 	const TextFont font;
 	const GtkObject layout;
+	const f64 width;
 	const f64 height;
 }
 
@@ -205,7 +206,11 @@ class GtkDrawing {
 				if (shape.kind == ShapeKind.Clip) {
 					if (shape.content != 0) {
 						Rect cut = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
-						gtk_snapshot_push_clip(into, rectOf(cut));
+						if (shape.radius > 0.0) {
+							gtk_snapshot_push_rounded_clip(into, roundedOf(cut, shape.radius));
+						} else {
+							gtk_snapshot_push_clip(into, rectOf(cut));
+						}
 						clips += 1;
 					} else if (clips > 0) {
 						gtk_snapshot_pop(into);
@@ -228,7 +233,7 @@ class GtkDrawing {
 				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				GdkRGBA ink = rgbaOf(shape.colorWith((i) => self.looks.colorOf(i)));
+				GdkRGBA ink = rgbaOf(shape.paint.kind == PaintKind.Ink ? self.looks.colorOf(shape.ink) : shape.paint.from);
 				switch (shape.kind) {
 					case ShapeKind.Box:
 						GtkDrawing.box(into, area, shape.radius, ink);
@@ -237,7 +242,7 @@ class GtkDrawing {
 					case ShapeKind.Line:
 						GtkDrawing.line(into, shape.from, shape.to, shape.width, ink);
 					case ShapeKind.Text:
-						self.text(into, canvas.texts[shape.content], self.looks.fontOf(shape.font), area, ink);
+						self.text(into, canvas.texts[shape.content], shape.customFont || self.looks.fontOf(shape.font), shape.textAlign, area, ink);
 					case ShapeKind.Picture:
 						self.picture(into, canvas.pictures[shape.content], area);
 					case ShapeKind.Wave:
@@ -363,16 +368,17 @@ class GtkDrawing {
 		GtkDrawing.stroke(into, builder, width, ink);
 	}
 
-	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void text(GtkObject into, string text, TextFont font, Rect area, GdkRGBA ink) {
+	/// Writes `text` in the middle of the height of `area`, aligned horizontally by `align`, which cuts it off.
+	private void text(GtkObject into, string text, TextFont font, TextAlign align, Rect area, GdkRGBA ink) {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
 		CanvasText? known = self.texts.find((kept) => kept.font == font && kept.text == text);
 		CanvasText line = known || self.texts.add(self.setLine(text, font));
+		f64 x = align == TextAlign.Center ? area.x + (area.width - line.width) * 0.5 : align == TextAlign.End ? area.right - line.width : area.x;
 		gtk_snapshot_save(into);
 		gtk_snapshot_push_clip(into, rectOf(area));
-		gtk_snapshot_translate(into, graphene_point_t(f32(area.x), f32(area.y + (area.height - line.height) * 0.5)));
+		gtk_snapshot_translate(into, graphene_point_t(f32(x), f32(area.y + (area.height - line.height) * 0.5)));
 		gtk_snapshot_append_layout(into, line.layout, ink);
 		gtk_snapshot_pop(into);
 		gtk_snapshot_restore(into);
@@ -385,8 +391,8 @@ class GtkDrawing {
 		GtkObject layout = layoutIn(label, text);
 		pango_layout_set_single_paragraph_mode(layout, 1);
 		pango_layout_set_attributes(layout, labelLooks(font, null, self.looks.textScale));
-		var (_width, height) = sizeOf(layout);
-		return CanvasText(text, font, layout, height);
+		var (width, height) = sizeOf(layout);
+		return CanvasText(text, font, layout, width, height);
 	}
 
 	private void picture(GtkObject into, Image picture, Rect area) {

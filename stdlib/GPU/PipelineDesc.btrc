@@ -42,6 +42,8 @@ public struct VertexBufferLayoutDesc {
 /// What a render pipeline is made from. The device reads it when it makes the pipeline, and doesn't need it afterwards.
 ///
 /// Without a color target the pipeline only writes depth and stencil, and it can go without a pixel shader.
+/// Supply either `vertexShader` (with optional `geometryShader` / `tessControlShader` / `tessEvalShader`) or
+/// `meshShader` (with optional `taskShader`).
 public struct RenderPipelineDesc {
 	public const ShaderModule? vertexShader = null;
 	public const ShaderModule? pixelShader = null;
@@ -58,6 +60,18 @@ public struct RenderPipelineDesc {
 	/// They win over the ones that the shaders bring.
 	public const Vector<ShaderSpecConstant> specializationConstants = [];
 	public const string label = "";
+	/// Optional task/object shader stage paired with `meshShader`.
+	public const ShaderModule? taskShader = null;
+	/// Optional mesh shader stage (replaces `vertexShader` for hardware mesh pipelines).
+	public const ShaderModule? meshShader = null;
+	/// Optional geometry shader stage (requires `GPUFeature.GeometryShaders`).
+	public const ShaderModule? geometryShader = null;
+	/// Optional tessellation control (hull) shader stage.
+	public const ShaderModule? tessControlShader = null;
+	/// Optional tessellation evaluation (domain) shader stage.
+	public const ShaderModule? tessEvalShader = null;
+	/// Control points per patch when tessellation shaders are set (`0` when unused).
+	public const i32 patchControlPoints = 0;
 
 	/// How the vertex buffer in a slot is read, or null if nothing describes that slot.
 	VertexBufferLayoutDesc? layoutOf(i32 bufferSlot) {

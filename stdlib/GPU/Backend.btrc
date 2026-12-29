@@ -1,11 +1,14 @@
 //! Backend: what runs the work of a `GPUDevice`: the software device, Metal, Vulkan, Direct3D 12 or CUDA.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatSupport;
 import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
@@ -111,7 +114,10 @@ public interface IGPUBackend {
 	/// those bytes.
 	void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src);
 
-	/// The memory of a buffer with `BUFFER_USAGE_MAP_WRITE`, for the CPU to write into, or null if it can't reach it. Every
+	/// Copies `byteLength` bytes from `src[srcOffset..]` into the buffer at `dstOffset` without temporary subrange allocations.
+	void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength);
+
+	/// The memory of a host-visible or unified-memory buffer, or null if it lives in device-local private memory. Every
 	/// later submission sees what was written. The caller makes sure that none in flight reads those bytes.
 	///
 	/// The CPU reads this memory very slowly on some devices, so a decoder that needs the row above keeps a copy of it.
@@ -121,6 +127,9 @@ public interface IGPUBackend {
 
 	/// Fills `dst` with the bytes of the buffer from `at` on.
 	void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst);
+
+	/// Copies `byteLength` bytes from the buffer at `srcOffset` into `dst[dstOffset..]` without temporary subrange allocations.
+	void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength);
 
 	/// Releases a buffer.
 	@noThrow void destroyBuffer(Handle<GPUBuffer> bufferId);
@@ -160,6 +169,51 @@ public interface IGPUBackend {
 
 	/// Creates a swapchain that shows its frames in `window`, or one with offscreen frames.
 	IGPUSwapchain createSwapchain(SwapchainDesc desc, GPUWindow? window);
+
+	/// Nanoseconds per hardware timestamp query tick.
+	@realtime f64 timestampPeriodNanos { get; }
+
+	/// Creates a GPU query pool of `count` entries of `kind`.
+	Handle<GPUQueryPool> createQueryPool(QueryKind kind, i32 count, string label);
+
+	/// Releases a GPU query pool.
+	@noThrow void destroyQueryPool(Handle<GPUQueryPool> poolId);
+
+	/// Creates a 64-bit timeline semaphore initialized to `initialValue`.
+	Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 initialValue, string label);
+
+	/// Returns the highest value signaled on `semaphoreId` so far.
+	u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> semaphoreId);
+
+	/// Signals `semaphoreId` to `value` from the CPU host.
+	void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value);
+
+	/// Blocks until `semaphoreId` reaches `value` or `timeoutNanos` elapses (`< 0` waits indefinitely).
+	bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value, i64 timeoutNanos);
+
+	/// Releases a timeline semaphore.
+	@noThrow void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId);
+
+	/// Stages timeline semaphore waits and signals to be attached to the very next `submitCommandBuffer`.
+	void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals);
+
+	/// Submits standalone GPU timeline waits and signals on the queue without a command buffer.
+	void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals);
+
+	/// Creates a declarative bindless descriptor table.
+	Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc desc);
+
+	/// Writes a texture handle (or empty handle to clear) into `index` of a bindless table.
+	void setBindlessTexture(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUTexture> textureId);
+
+	/// Writes a buffer handle and offset (or empty handle to clear) into `index` of a bindless table.
+	void setBindlessBuffer(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUBuffer> bufferId, i64 offset);
+
+	/// Writes a sampler handle (or empty handle to clear) into `index` of a bindless table.
+	void setBindlessSampler(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUSampler> samplerId);
+
+	/// Releases a bindless descriptor table.
+	@noThrow void destroyBindlessTable(Handle<GPUBindlessTable> tableId);
 
 	/// Records and submits `cmdBuf`, which `GPUCommandCheck` has let through. The device has finished it when it
 	/// reaches `fenceTicket`. If it throws, nothing was submitted, and the ticket is free for the next one.

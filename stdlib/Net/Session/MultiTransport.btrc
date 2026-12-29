@@ -1,0 +1,622 @@
+//! MultiTransport: 4-lane transport abstraction (`IMultiLaneTransport`), deterministic in-memory pair, stream framing, and encrypted hybrid UDP+TCP transport.
+
+import Library.Core.Bytes.{ByteQueue, ByteReader, ByteStream, ByteWriter, Bytes};
+import Library.Core.Collections.Deque;
+import Library.Crypto.{AEAD, ChaCha20, Digest, Errors, HKDF};
+import Library.Net.{ChannelStream, SocketAddr, Transport, UDP, UnixSocket};
+
+const i64 STREAM_MAX_FRAME_BYTES = 16777216;
+const i64 STREAM_READ_CHUNK_BYTES = 4096;
+const u8 DATAGRAM_MAGIC = 0xB7;
+const i64 DATAGRAM_HEADER_BYTES = 10;
+const i64 DATAGRAM_KEY_BYTES = 32;
+const i64 DATAGRAM_NONCE_BYTES = 12;
+
+/// Independent semantic delivery lane for a session packet.
+public enum ChannelKind : u8 {
+	/// Reliable, strictly ordered delivery for commands, auth handshakes, and control events.
+	ReliableOrdered = 0,
+	/// Unreliable, latest-value delivery for high-rate previews, cursors, and entity snapshots without head-of-line blocking.
+	UnreliableLatest = 1,
+	/// Reliable bulk stream for lazy content-addressed blob transfers.
+	BulkStream = 2,
+	/// Low-latency unreliable media stream for live audio/video monitor frames.
+	RealtimeMedia = 3,
+}
+
+/// Framed message received on one lane of an `IMultiLaneTransport`.
+public struct NetPacket {
+	/// Delivery lane on which this packet arrived.
+	public const ChannelKind channel;
+	/// Per-lane monotonic sender sequence number (starting at `1`).
+	public const u64 seq;
+	/// Logical sender identifier attached to the packet.
+	public const string senderId;
+	/// Opaque payload bytes.
+	public const MemoryRange<u8> payload;
+
+	/// Constructs a `NetPacket`.
+	public NetPacket(ChannelKind channel, u64 seq, string senderId, const MemoryRange<u8> payload) {
+		self.channel = channel;
+		self.seq = seq;
+		self.senderId = senderId;
+		self.payload = payload.clone();
+	}
+}
+
+/// Non-blocking multi-lane transport boundary shared by in-memory, stream, hybrid UDP, and P2P transports.
+public interface IMultiLaneTransport {
+	/// Sends `payload` on `channel`.
+	void send(ChannelKind channel, const MemoryRange<u8> payload);
+
+	/// Polls the next available packet across all lanes without blocking, or returns `null` when none is ready.
+	NetPacket? poll();
+
+	/// Whether this transport has been closed.
+	bool isClosed { get; }
+
+	/// Closes this transport. Safe to call more than once.
+	void close();
+}
+
+/// Deterministic impairment settings for `MemoryMultiTransport` tests.
+public struct NetworkProfile {
+	/// Drops every Nth unreliable/realtime packet (`0` disables modulo drops).
+	public const i64 dropUnreliableEvery = 0;
+	/// Deterministic percentage (`0..100`) of unreliable/realtime packets to drop (`0` disables).
+	public const i64 dropUnreliablePercent = 0;
+	/// Swaps adjacent unreliable packets in flight when true to simulate UDP reordering.
+	public const bool reorderUnreliable = false;
+	/// Maximum queued unreliable/realtime packets before oldest packets are evicted.
+	public const i64 maxUnreliableQueue = 64;
+}
+
+/// Internal unidirectional lane pipe shared by a `MemoryMultiTransport` pair (acyclic ownership).
+class MemoryLanePipe {
+	Deque<NetPacket> reliable = Deque<NetPacket>();
+	Deque<NetPacket> unreliable = Deque<NetPacket>();
+	Deque<NetPacket> bulk = Deque<NetPacket>();
+	Deque<NetPacket> realtime = Deque<NetPacket>();
+	NetworkProfile profile;
+	bool closed = false;
+	i64 droppedUnreliable = 0;
+	i64 pollCursor = 0;
+
+	MemoryLanePipe(NetworkProfile profile) {
+		self.profile = profile;
+	}
+
+	private bool shouldDropUnreliable(u64 seq) {
+		if (self.profile.dropUnreliableEvery > 0 && seq % u64(self.profile.dropUnreliableEvery) == 0) {
+			return true;
+		}
+		if (self.profile.dropUnreliablePercent > 0 && i64((seq * 37) % 100) < self.profile.dropUnreliablePercent) {
+			return true;
+		}
+		return false;
+	}
+
+	void push(NetPacket packet) {
+		switch (packet.channel) {
+			case ChannelKind.ReliableOrdered:
+				self.reliable.pushBack(packet);
+			case ChannelKind.BulkStream:
+				self.bulk.pushBack(packet);
+			case ChannelKind.UnreliableLatest:
+				if (self.shouldDropUnreliable(packet.seq)) {
+					self.droppedUnreliable += 1;
+					return;
+				}
+				i64 cap = Math.max(1, self.profile.maxUnreliableQueue);
+				while (self.unreliable.length >= cap) {
+					self.unreliable.popFront();
+					self.droppedUnreliable += 1;
+				}
+				self.unreliable.pushBack(packet);
+				if (self.profile.reorderUnreliable && self.unreliable.length >= 2) {
+					i64 last = self.unreliable.length - 1;
+					NetPacket prev = self.unreliable[last - 1];
+					self.unreliable[last - 1] = self.unreliable[last];
+					self.unreliable[last] = prev;
+				}
+			case ChannelKind.RealtimeMedia:
+				if (self.shouldDropUnreliable(packet.seq)) {
+					self.droppedUnreliable += 1;
+					return;
+				}
+				i64 cap = Math.max(1, self.profile.maxUnreliableQueue);
+				while (self.realtime.length >= cap) {
+					self.realtime.popFront();
+					self.droppedUnreliable += 1;
+				}
+				self.realtime.pushBack(packet);
+		}
+	}
+
+	NetPacket? popNext() {
+		for (i64 attempt = 0; attempt < 4; attempt += 1) {
+			i64 lane = (self.pollCursor + attempt) & 3;
+			NetPacket? got = null;
+			switch (lane) {
+				case 0:
+					got = self.reliable.popFront();
+				case 1:
+					got = self.unreliable.popFront();
+				case 2:
+					got = self.realtime.popFront();
+				default:
+					got = self.bulk.popFront();
+			}
+			if (got != null) {
+				self.pollCursor = (lane + 1) & 3;
+				return got;
+			}
+		}
+		return null;
+	}
+
+	i64 pendingCount() {
+		return self.reliable.length + self.unreliable.length + self.bulk.length + self.realtime.length;
+	}
+}
+
+/// Paired in-memory multi-lane transport with independent reliable, unreliable, bulk, and realtime queues.
+public class MemoryMultiTransport implements IMultiLaneTransport {
+	private const string localSenderId;
+	private MemoryLanePipe outgoing;
+	private MemoryLanePipe incoming;
+	private u64[4] seq = [0, 0, 0, 0];
+
+	MemoryMultiTransport(string localSenderId, MemoryLanePipe outgoing, MemoryLanePipe incoming) {
+		self.localSenderId = localSenderId;
+		self.outgoing = outgoing;
+		self.incoming = incoming;
+	}
+
+	/// Creates a connected pair `(endA, endB)` with optional independent impairment profiles per direction.
+	public static (MemoryMultiTransport, MemoryMultiTransport) createPair(string senderA, string senderB, NetworkProfile profileA = NetworkProfile(), NetworkProfile profileB = NetworkProfile()) {
+		MemoryLanePipe aToB = MemoryLanePipe(profileA);
+		MemoryLanePipe bToA = MemoryLanePipe(profileB);
+		return (MemoryMultiTransport(senderA, aToB, bToA), MemoryMultiTransport(senderB, bToA, aToB));
+	}
+
+	/// Number of unreliable or realtime packets dropped while sending from this endpoint.
+	@realtime public i64 droppedUnreliableCount { get => self.outgoing.droppedUnreliable; }
+
+	/// Number of inbound packets waiting to be polled on this endpoint.
+	@realtime public i64 inboundPendingCount { get => self.incoming.pendingCount(); }
+
+	/// Whether this endpoint has been closed.
+	@realtime public bool isClosed { get; private set; } = false;
+
+	/// Sends `payload` on `channel`.
+	public void send(ChannelKind channel, const MemoryRange<u8> payload) {
+		if (self.isClosed) {
+			throw StateError("MemoryMultiTransport is closed");
+		}
+		i64 idx = i64(u8(channel));
+		self.seq[idx] += 1;
+		self.outgoing.push(NetPacket(channel, self.seq[idx], self.localSenderId, payload));
+	}
+
+	/// Polls the next packet from any lane without head-of-line blocking across lanes.
+	public NetPacket? poll() {
+		if (self.isClosed) {
+			return null;
+		}
+		return self.incoming.popNext();
+	}
+
+	/// Closes this endpoint without discarding packets already delivered to the peer.
+	@noThrow public void close() {
+		self.isClosed = true;
+		self.outgoing.closed = true;
+	}
+}
+
+/// Encodes a `NetPacket` body (without outer 4-byte length prefix).
+public MemoryRange<u8> encodePacketBody(ChannelKind channel, u64 seq, string senderId, const MemoryRange<u8> payload) {
+	ByteWriter writer = ByteWriter(13 + senderId.length + payload.length);
+	writer.writeU8(u8(channel));
+	writer.writeU64BE(seq);
+	writer.writeU32BE(u32(senderId.length));
+	writer.writeString(senderId);
+	writer.writeBytes(payload);
+	return writer.take();
+}
+
+/// Decodes a `NetPacket` body written by `encodePacketBody`.
+public NetPacket decodePacketBody(const MemoryRange<u8> body) {
+	ByteReader reader = ByteReader(body);
+	ChannelKind? kind = ChannelKind.of(reader.readU8());
+	if (kind == null) {
+		throw FormatError("unknown ChannelKind in packet frame");
+	}
+	u64 seq = reader.readU64BE();
+	i64 senderLen = i64(reader.readU32BE());
+	string senderId = reader.readString(senderLen);
+	MemoryRange<u8> payload = reader.readBytes(reader.remaining).clone();
+	return NetPacket(kind, seq, senderId, payload);
+}
+
+/// Adapts a `UnixStream` to `Library.Net.ITransport` so `StreamMultiTransport` runs over Unix domain sockets.
+public class UnixTransport extends ByteStream implements ITransport {
+	@closes private UnixStream stream;
+
+	/// Wraps an open `UnixStream` as an `ITransport`.
+	public UnixTransport(@closes UnixStream stream) {
+		self.stream = stream;
+	}
+
+	@send ~UnixTransport() {
+		self.stream.close();
+	}
+
+	/// Reads up to `buffer.length` bytes.
+	public override i64 read(MemoryRange<u8> buffer) {
+		return self.stream.read(buffer);
+	}
+
+	/// No implicit read deadline.
+	public i64? readDeadline() {
+		return null;
+	}
+
+	/// Reads before `deadlineNs`.
+	public i64 readBefore(MemoryRange<u8> buffer, i64? deadlineNs) {
+		return self.stream.readBefore(buffer, deadlineNs);
+	}
+
+	/// Writes up to `data.length` bytes.
+	public override i64 write(const MemoryRange<u8> data) {
+		return self.stream.write(data);
+	}
+
+	/// No implicit write deadline.
+	public i64? writeDeadline() {
+		return null;
+	}
+
+	/// Writes all of `data`.
+	public void writeAllBefore(const MemoryRange<u8> data, i64? deadlineNs) {
+		self.stream.writeAll(data);
+	}
+
+	/// Writes all of `data`.
+	public (i64, bool) writeUntilReadable(const MemoryRange<u8> data, i64? deadlineNs) {
+		self.stream.writeAll(data);
+		return (data.length, true);
+	}
+
+	/// Non-blocking read returning `null` if no bytes are immediately available, or `0` on EOF.
+	public i64? readNow(MemoryRange<u8> buffer) {
+		if (self.stream.isClosed) {
+			return 0;
+		}
+		if (!self.stream.pollReadable(0)) {
+			return null;
+		}
+		return self.stream.read(buffer);
+	}
+
+	/// Writes all of `data`.
+	public (i64, bool) writeNow(const MemoryRange<u8> data) {
+		self.stream.writeAll(data);
+		return (data.length, true);
+	}
+
+	/// Whether the underlying Unix socket is closed.
+	@realtime public bool isClosed { get => self.stream.isClosed; }
+
+	/// Closes the underlying Unix socket.
+	@closes @noThrow public void close() {
+		self.stream.close();
+	}
+}
+
+/// Frames all four `ChannelKind` lanes over any `Library.Net.ITransport` (`MemoryTransport`, `TCPStream`, `TLSStream`, or `UnixTransport`).
+public class StreamMultiTransport implements IMultiLaneTransport {
+	private const string localSenderId;
+	private ITransport transport;
+	private ByteQueue incoming = ByteQueue(STREAM_READ_CHUNK_BYTES);
+	private u64[4] seq = [0, 0, 0, 0];
+
+	/// Wraps `transport` for framed multi-lane messaging attributed to `senderId`.
+	public StreamMultiTransport(string senderId, @closes ITransport transport) {
+		self.localSenderId = senderId;
+		self.transport = transport;
+	}
+
+	~StreamMultiTransport() {
+		self.close();
+	}
+
+	/// Convenience factory creating a paired in-memory `StreamMultiTransport` over `MemoryTransport`.
+	public static (StreamMultiTransport, StreamMultiTransport) createMemoryPair(string senderA, string senderB) {
+		MemoryTransport a = MemoryTransport.create();
+		MemoryTransport? b = null;
+		try {
+			b = a.makePeer();
+		} catch (IError e) {
+			a.close();
+			throw e;
+		}
+		StreamMultiTransport? stA = null;
+		try {
+			stA = StreamMultiTransport(senderA, a);
+		} catch (IError e) {
+			b.close();
+			throw e;
+		}
+		StreamMultiTransport stB = StreamMultiTransport(senderB, b);
+		return (stA, stB);
+	}
+
+	/// Convenience factory wrapping a `UnixStream`.
+	public static StreamMultiTransport overUnix(string senderId, @closes UnixStream stream) {
+		return StreamMultiTransport(senderId, UnixTransport(stream));
+	}
+
+	/// Whether this transport or its underlying stream is closed.
+	@realtime public bool isClosed { get; private set; } = false;
+
+	/// Encodes and writes one length-prefixed lane frame to the underlying stream.
+	public void send(ChannelKind channel, const MemoryRange<u8> payload) {
+		if (self.isClosed || self.transport.isClosed) {
+			throw StateError("StreamMultiTransport is closed");
+		}
+		i64 idx = i64(u8(channel));
+		self.seq[idx] += 1;
+		MemoryRange<u8> body = encodePacketBody(channel, self.seq[idx], self.localSenderId, payload);
+		if (body.length > STREAM_MAX_FRAME_BYTES) {
+			throw InvalidArgumentError("StreamMultiTransport frame exceeds maximum length");
+		}
+		MemoryRange<u8> wire = MemoryRange.allocate<u8>(4 + body.length);
+		Bytes.writeU32BE(wire, 0, u32(body.length));
+		wire.copyRange(4, body, 0, body.length);
+		self.transport.writeAllBefore(wire, self.transport.writeDeadline());
+	}
+
+	private void drainAvailable() {
+		while (!self.isClosed) {
+			i64? got = self.transport.readNow(self.incoming.room(STREAM_READ_CHUNK_BYTES));
+			if (got == null) {
+				break;
+			}
+			if (got == 0) {
+				self.isClosed = true;
+				break;
+			}
+			self.incoming.keep(got);
+		}
+	}
+
+	/// Drains immediately available bytes non-blockingly and returns the next complete `NetPacket`, or `null`.
+	public NetPacket? poll() {
+		if (!self.isClosed) {
+			self.drainAvailable();
+		}
+		if (self.incoming.length < 4) {
+			return null;
+		}
+		i64 frameLen = i64(Bytes.readU32BE(self.incoming.waiting(), 0));
+		if (frameLen <= 0 || frameLen > STREAM_MAX_FRAME_BYTES) {
+			self.close();
+			throw FormatError("StreamMultiTransport frame length out of bounds");
+		}
+		if (self.incoming.length < 4 + frameLen) {
+			return null;
+		}
+		MemoryRange<u8> body = self.incoming.take(4 + frameLen).sliceFrom(4).clone();
+		return decodePacketBody(body);
+	}
+
+	/// Closes the underlying stream.
+	@noThrow public void close() {
+		self.isClosed = true;
+		self.transport.close();
+	}
+}
+
+/// Hybrid real-socket transport carrying reliable lanes over an encrypted `ChannelStream` (or `ITransport`)
+/// and unreliable/realtime lanes over `UDPSocket` with ChaCha20-Poly1305 AEAD encryption and monotonic anti-replay.
+public class DatagramMultiTransport implements IMultiLaneTransport {
+	private const string localSenderId;
+	private ChannelStream? reliableChannel;
+	private StreamMultiTransport? reliableStream;
+	private UDPSocket udp;
+	private SocketAddr remoteUdp;
+	private ChaCha20Poly1305 sendCipher;
+	private ChaCha20Poly1305 recvCipher;
+	private const u8 sendDirection;
+	private const u8 recvDirection;
+	private u64[4] sendSeq = [0, 0, 0, 0];
+	private u64[4] recvHighSeq = [0, 0, 0, 0];
+
+	/// Number of replayed or stale UDP datagrams dropped by monotonic anti-replay checks.
+	@realtime public i64 replayedDatagrams { get; private set; } = 0;
+
+	/// Whether this transport is closed.
+	@realtime public bool isClosed { get; private set; } = false;
+	private bool reliableClosed = false;
+
+	private DatagramMultiTransport(string senderId, @closes ChannelStream? reliableChannel, StreamMultiTransport? reliableStream, @closes UDPSocket udp, SocketAddr remoteUdp, ChaCha20Poly1305 sendCipher, ChaCha20Poly1305 recvCipher, bool isInitiator) {
+		self.localSenderId = senderId;
+		self.reliableChannel = reliableChannel;
+		self.reliableStream = reliableStream;
+		self.udp = udp;
+		self.remoteUdp = remoteUdp;
+		self.sendDirection = isInitiator ? u8(1) : u8(2);
+		self.recvDirection = isInitiator ? u8(2) : u8(1);
+		self.sendCipher = sendCipher;
+		self.recvCipher = recvCipher;
+	}
+
+	~DatagramMultiTransport() {
+		self.close();
+	}
+
+	private static (ChaCha20Poly1305, ChaCha20Poly1305) deriveCiphers(const MemoryRange<u8> sharedKey, bool isInitiator) {
+		if (sharedKey.length != DATAGRAM_KEY_BYTES) {
+			throw InvalidKeyError("DatagramMultiTransport sharedKey must be 32 bytes");
+		}
+		MemoryRange<u8> salt = "BTR-DGRAM-V1".toBytes();
+		MemoryRange<u8> keyA = HKDF.deriveKey(HashAlgorithm.SHA256, sharedKey, salt, "initiator-to-responder".toBytes(), DATAGRAM_KEY_BYTES);
+		MemoryRange<u8> keyB = HKDF.deriveKey(HashAlgorithm.SHA256, sharedKey, salt, "responder-to-initiator".toBytes(), DATAGRAM_KEY_BYTES);
+		try {
+			return (ChaCha20Poly1305(isInitiator ? keyA : keyB), ChaCha20Poly1305(isInitiator ? keyB : keyA));
+		} finally {
+			keyA.wipe();
+			keyB.wipe();
+		}
+	}
+
+	/// Creates a hybrid transport pairing an encrypted `ChannelStream` (set a short read timeout such as 5 ms on its socket
+	/// for responsive polling) with an AEAD-encrypted `UDPSocket`.
+	public static DatagramMultiTransport overChannel(string senderId, @closes ChannelStream reliableChannel, @closes UDPSocket udp, SocketAddr remoteUdp, const MemoryRange<u8> sharedKey, bool isInitiator) {
+		ChaCha20Poly1305? sendCipher = null;
+		ChaCha20Poly1305? recvCipher = null;
+		try {
+			var (sc, rc) = DatagramMultiTransport.deriveCiphers(sharedKey, isInitiator);
+			sendCipher = sc;
+			recvCipher = rc;
+		} catch (IError e) {
+			reliableChannel.close();
+			udp.close();
+			throw e;
+		}
+		return DatagramMultiTransport(senderId, reliableChannel, null, udp, remoteUdp, sendCipher, recvCipher, isInitiator);
+	}
+
+	/// Creates a hybrid transport pairing an `ITransport` with an AEAD-encrypted `UDPSocket`.
+	public static DatagramMultiTransport overTransport(string senderId, @closes ITransport reliableTransport, @closes UDPSocket udp, SocketAddr remoteUdp, const MemoryRange<u8> sharedKey, bool isInitiator) {
+		StreamMultiTransport? stream = null;
+		try {
+			stream = StreamMultiTransport(senderId, reliableTransport);
+		} catch (IError e) {
+			udp.close();
+			throw e;
+		}
+		ChaCha20Poly1305? sendCipher = null;
+		ChaCha20Poly1305? recvCipher = null;
+		try {
+			var (sc, rc) = DatagramMultiTransport.deriveCiphers(sharedKey, isInitiator);
+			sendCipher = sc;
+			recvCipher = rc;
+		} catch (IError e) {
+			stream.close();
+			udp.close();
+			throw e;
+		}
+		return DatagramMultiTransport(senderId, null, stream, udp, remoteUdp, sendCipher, recvCipher, isInitiator);
+	}
+
+	private static MemoryRange<u8> buildNonce(ChannelKind channel, u8 direction, u64 seq) {
+		MemoryRange<u8> nonce = MemoryRange.allocate<u8>(DATAGRAM_NONCE_BYTES);
+		nonce[0] = u8(channel);
+		nonce[1] = direction;
+		Bytes.writeU64BE(nonce, 4, seq);
+		return nonce;
+	}
+
+	/// Routes `ReliableOrdered` and `BulkStream` over the reliable stream, and `UnreliableLatest` and `RealtimeMedia` over AEAD UDP.
+	public void send(ChannelKind channel, const MemoryRange<u8> payload) {
+		if (self.isClosed) {
+			throw StateError("DatagramMultiTransport is closed");
+		}
+		if (channel == ChannelKind.ReliableOrdered || channel == ChannelKind.BulkStream) {
+			StreamMultiTransport? st = self.reliableStream;
+			if (st != null) {
+				st.send(channel, payload);
+				return;
+			}
+			ChannelStream? ch = self.reliableChannel;
+			if (ch == null) {
+				throw StateError("DatagramMultiTransport has no reliable channel");
+			}
+			i64 idx = i64(u8(channel));
+			self.sendSeq[idx] += 1;
+			ch.send(encodePacketBody(channel, self.sendSeq[idx], self.localSenderId, payload));
+			return;
+		}
+		i64 idx = i64(u8(channel));
+		self.sendSeq[idx] += 1;
+		u64 seq = self.sendSeq[idx];
+		MemoryRange<u8> header = MemoryRange.allocate<u8>(DATAGRAM_HEADER_BYTES);
+		header[0] = DATAGRAM_MAGIC;
+		header[1] = u8(channel);
+		Bytes.writeU64BE(header, 2, seq);
+		ByteWriter plainWriter = ByteWriter(4 + self.localSenderId.length + payload.length);
+		plainWriter.writeU32BE(u32(self.localSenderId.length));
+		plainWriter.writeString(self.localSenderId);
+		plainWriter.writeBytes(payload);
+		MemoryRange<u8> sealed = self.sendCipher.seal(DatagramMultiTransport.buildNonce(channel, self.sendDirection, seq), plainWriter.take(), header);
+		MemoryRange<u8> wire = MemoryRange.allocate<u8>(DATAGRAM_HEADER_BYTES + sealed.length);
+		wire.copyRange(0, header, 0, DATAGRAM_HEADER_BYTES);
+		wire.copyRange(DATAGRAM_HEADER_BYTES, sealed, 0, sealed.length);
+		self.udp.sendTo(wire, self.remoteUdp);
+	}
+
+	/// Polls encrypted UDP datagrams first (verifying AEAD before updating anti-replay sequence state), then polls the reliable lane.
+	public NetPacket? poll() {
+		if (self.isClosed) {
+			return null;
+		}
+		while (self.udp.pollReadable(0)) {
+			UDPDatagram dgram = self.udp.recvFrom();
+			const MemoryRange<u8> data = dgram.data;
+			if (data.length < DATAGRAM_HEADER_BYTES + AEAD_TAG_BYTES || data[0] != DATAGRAM_MAGIC) {
+				throw AuthenticationError("malformed encrypted UDP datagram header");
+			}
+			ChannelKind? kind = ChannelKind.of(data[1]);
+			if (kind == null || (kind != ChannelKind.UnreliableLatest && kind != ChannelKind.RealtimeMedia)) {
+				throw AuthenticationError("invalid channel kind in encrypted UDP datagram");
+			}
+			u64 seq = Bytes.readU64BE(data, 2);
+			const MemoryRange<u8> header = data.sliceTo(DATAGRAM_HEADER_BYTES);
+			const MemoryRange<u8> ciphertext = data.sliceFrom(DATAGRAM_HEADER_BYTES);
+			// Authenticate ciphertext BEFORE advancing monotonic anti-replay state so forged high-seq packets cannot DoS.
+			MemoryRange<u8> plain = self.recvCipher.open(DatagramMultiTransport.buildNonce(kind, self.recvDirection, seq), ciphertext, header);
+			i64 idx = i64(u8(kind));
+			if (seq <= self.recvHighSeq[idx]) {
+				self.replayedDatagrams += 1;
+				continue;
+			}
+			self.recvHighSeq[idx] = seq;
+			ByteReader reader = ByteReader(plain);
+			i64 senderLen = i64(reader.readU32BE());
+			string senderId = reader.readString(senderLen);
+			MemoryRange<u8> payload = reader.readBytes(reader.remaining).clone();
+			return NetPacket(kind, seq, senderId, payload);
+		}
+		StreamMultiTransport? st = self.reliableStream;
+		if (st != null) {
+			return st.poll();
+		}
+		ChannelStream? ch = self.reliableChannel;
+		if (ch != null && !ch.isClosed && !self.reliableClosed) {
+			try {
+				MemoryRange<u8>? msg = ch.receive();
+				if (msg == null) {
+					self.reliableClosed = true;
+					return null;
+				}
+				return decodePacketBody(msg);
+			} catch (PlatformError e) {
+				if (e.kind == ErrorKind.TimedOut) {
+					return null;
+				}
+				throw e;
+			}
+		}
+		return null;
+	}
+
+	/// Closes both the UDP socket and the reliable channel or stream.
+	@noThrow public void close() {
+		self.isClosed = true;
+		self.udp.close();
+		self.reliableStream?.close();
+		self.reliableChannel?.close();
+	}
+}

@@ -1,0 +1,228 @@
+//! Shared Document Editor (Google Docs) scenario test: MeshP2P with 3 actors (Alice editor, Bob editor, MCP commenter),
+//! offline concurrent NetText + NetOrdered CRDT convergence under shuffled/duplicated op delivery, write auth, and PerActorHistory undo/redo.
+
+import Library.Graph.GraphValue;
+import Library.Net.Session.{Access, Clock, Identity, Merge, MultiTransport, Session};
+import Library.Testing.Expect;
+
+@test void sharedDocMeshP2pConvergenceAuthAndPerActorUndo() {
+	// 1. Setup 3 principals: Alice (editor), Bob (editor), MCP Agent (commenter only).
+	BearerAuthenticator auth = BearerAuthenticator();
+	Principal alice = Principal.fromLists("alice", ["editor"], ["doc:edit", "comment:add"]);
+	Principal bob = Principal.fromLists("bob", ["editor"], ["doc:edit", "comment:add"]);
+	Principal mcp = Principal.fromLists("mcp-agent", ["commenter"], ["comment:add"]);
+	auth.register("tok-alice", alice);
+	auth.register("tok-bob", bob);
+	auth.register("tok-mcp", mcp);
+
+	// 2. MeshP2P session with strict role-based command write auth.
+	NetSession docSession = NetSession(Topology.MeshP2P, auth, "alice");
+	docSession.setAuthorizer((principal, env) => {
+		if (env.commandName == "doc.editBody") {
+			return principal.hasRole("editor");
+		}
+		if (env.commandName == "comment.add") {
+			return principal.hasRole("editor") || principal.hasRole("commenter");
+		}
+		return false;
+	});
+
+	// Three peer replicas of NetText (document body) and NetOrdered<string> (comment thread).
+	NetText aliceDoc = NetText();
+	NetText bobDoc = NetText();
+	NetText mcpDoc = NetText();
+	NetOrdered<string> aliceComments = NetOrdered<string>();
+	NetOrdered<string> bobComments = NetOrdered<string>();
+	NetOrdered<string> mcpComments = NetOrdered<string>();
+
+	HybridLogicalClock aliceClock = HybridLogicalClock("alice", 1000);
+	HybridLogicalClock bobClock = HybridLogicalClock("bob", 1000);
+	HybridLogicalClock mcpClock = HybridLogicalClock("mcp-agent", 1000);
+
+	// Seed shared initial text "Hello World" across all 3 peers.
+	TextOp seedOp = aliceDoc.insertAt(0, "Hello World", aliceClock, 1000);
+	MemoryRange<u8> seedWire = NetText.encodeOpBytes(seedOp);
+	bobDoc.apply(NetText.decodeOpBytes(seedWire));
+	mcpDoc.apply(NetText.decodeOpBytes(seedWire));
+	Expect.equal(aliceDoc.text(), "Hello World");
+	Expect.equal(bobDoc.text(), "Hello World");
+	Expect.equal(mcpDoc.text(), "Hello World");
+
+	// 3. Offline concurrent edits on Alice & Bob (different indices & simultaneous wall clocks!).
+	TextOp aliceInsert1 = aliceDoc.insertAt(5, " BTRC", aliceClock, 1010);
+	TextOp aliceInsert2 = aliceDoc.insertAt(10, " v2", aliceClock, 1012);
+	TextOp bobInsert1 = bobDoc.insertAt(11, "!", bobClock, 1010);
+	TextOp bobInsert2 = bobDoc.insertAt(0, ">> ", bobClock, 1015);
+	TextOp bobDelete = bobDoc.deleteAt(3, 1); // Bob deletes 'H'
+
+	// Concurrent offline comments from Alice, Bob, and MCP agent.
+	OrderedOp<string> c1 = aliceComments.insertAt(0, "alice: looks great", aliceClock, 1020);
+	OrderedOp<string> c2 = bobComments.insertAt(0, "bob: check intro", bobClock, 1020);
+	OrderedOp<string> c3 = mcpComments.insertAt(0, "mcp: grammar suggestion", mcpClock, 1021);
+
+	// Serialize all text ops to bytes and deliver in 3 DIFFERENT orders (including reversed + duplicates!).
+	Vector<MemoryRange<u8>> encodedOps = [
+		NetText.encodeOpBytes(aliceInsert1),
+		NetText.encodeOpBytes(aliceInsert2),
+		NetText.encodeOpBytes(bobInsert1),
+		NetText.encodeOpBytes(bobInsert2),
+		NetText.encodeOpBytes(bobDelete),
+	];
+
+	// Alice receives Bob's ops in reverse + duplicates.
+	aliceDoc.apply(NetText.decodeOpBytes(encodedOps[4]));
+	aliceDoc.apply(NetText.decodeOpBytes(encodedOps[3]));
+	aliceDoc.apply(NetText.decodeOpBytes(encodedOps[2]));
+	aliceDoc.apply(NetText.decodeOpBytes(encodedOps[3])); // duplicate!
+
+	// Bob receives Alice's ops out-of-order (child aliceInsert2 BEFORE parent aliceInsert1!).
+	bobDoc.apply(NetText.decodeOpBytes(encodedOps[1]));
+	bobDoc.apply(NetText.decodeOpBytes(encodedOps[0]));
+	bobDoc.apply(NetText.decodeOpBytes(encodedOps[1])); // duplicate!
+
+	// MCP receives ALL 5 ops in scrambled order with duplicates.
+	mcpDoc.apply(NetText.decodeOpBytes(encodedOps[4]));
+	mcpDoc.apply(NetText.decodeOpBytes(encodedOps[1]));
+	mcpDoc.apply(NetText.decodeOpBytes(encodedOps[2]));
+	mcpDoc.apply(NetText.decodeOpBytes(encodedOps[0]));
+	mcpDoc.apply(NetText.decodeOpBytes(encodedOps[3]));
+	mcpDoc.apply(NetText.decodeOpBytes(encodedOps[0]));
+
+	// Strong Eventual Consistency: all 3 peers converge to byte-identical UTF-8 text!
+	Expect.equal(aliceDoc.text(), bobDoc.text());
+	Expect.equal(bobDoc.text(), mcpDoc.text());
+	Expect.equal(aliceDoc.text(), ">> ello BTRC v2 World!");
+
+	// Deliver comment ops in different orders + duplicates => identical comment list on all 3 peers.
+	aliceComments.apply(c3);
+	aliceComments.apply(c2);
+	aliceComments.apply(c2);
+	bobComments.apply(c1);
+	bobComments.apply(c3);
+	mcpComments.apply(c2);
+	mcpComments.apply(c1);
+	Expect.equalItems(aliceComments.items(), bobComments.items());
+	Expect.equalItems(bobComments.items(), mcpComments.items());
+	Expect.equal(aliceComments.items().length, 3);
+
+	// 4. Write auth + ephemeral cursor preview + PerActorHistory collaborative undo/redo!
+	Vector<string> receivedCursors = [];
+	docSession.onPreview = (actorId, key, payload) => {
+		receivedCursors.push(f"{actorId}:{key}={string.fromBytes(payload)}");
+	};
+	var (mcpToAlice, aliceFromMcp) = MemoryMultiTransport.createPair("mcp-agent", "alice");
+	docSession.sendPreview(mcpToAlice, "cursor", "line:1,col:12".toBytes());
+	NetPacket cursorPkt = Expect.notNull(aliceFromMcp.poll());
+	Expect.isTrue(docSession.handleTransportPacket(aliceFromMcp, cursorPkt));
+	Expect.equalItems(receivedCursors, ["mcp-agent:cursor=line:1,col:12"]);
+	mcpToAlice.close();
+	aliceFromMcp.close();
+
+	// Register collaborative commands that record per-actor CRDT undo/redo steps.
+	docSession.registerHandler("doc.editBody", (principal, env, history) => {
+		i64 index = GraphValues.asInt(env.args["index"]) || 0;
+		string addition = GraphValues.asText(env.args["text"]) || "";
+		HybridLogicalClock clk = principal.actorId == "alice" ? aliceClock : bobClock;
+		TextOp op = aliceDoc.insertAt(index, addition, clk, env.clock.wallMs);
+		bobDoc.apply(op);
+		mcpDoc.apply(op);
+		Vector<HlcTimestamp> ids = NetText.insertedIds(op);
+		HlcTimestamp? opAfter = null;
+		switch (op) {
+			case TextOp.Insert(_, afterId, _):
+				opAfter = afterId;
+			case TextOp.Delete(_):
+				break;
+		}
+		history.record(
+			principal.actorId,
+			f"insert:{addition}",
+			() => {
+				TextOp undoOp = aliceDoc.deleteByIds(ids);
+				bobDoc.apply(undoOp);
+				mcpDoc.apply(undoOp);
+			},
+			() => {
+				TextOp redoOp = aliceDoc.insertAfterId(opAfter, addition, clk, env.clock.wallMs + 100);
+				bobDoc.apply(redoOp);
+				mcpDoc.apply(redoOp);
+			},
+		);
+		return GraphValue.Text(aliceDoc.text());
+	});
+
+	docSession.registerHandler("comment.add", (principal, env, history) => {
+		string body = GraphValues.asText(env.args["body"]) || "";
+		OrderedOp<string> op = aliceComments.insertAt(aliceComments.length, f"{principal.actorId}: {body}", mcpClock, env.clock.wallMs);
+		bobComments.apply(op);
+		mcpComments.apply(op);
+		HlcTimestamp? insertedId = op.kind == OrderedOpKind.Insert ? op.id : null;
+		history.record(
+			principal.actorId,
+			"add-comment",
+			() => {
+				if (insertedId != null) {
+					OrderedOp<string> delOp = aliceComments.delete(insertedId);
+					bobComments.apply(delOp);
+					mcpComments.apply(delOp);
+				}
+			},
+			() => {
+				OrderedOp<string> reOp = aliceComments.insertAt(aliceComments.length, f"{principal.actorId}: {body}", mcpClock, env.clock.wallMs + 50);
+				bobComments.apply(reOp);
+				mcpComments.apply(reOp);
+			},
+		);
+		return GraphValue.Int(aliceComments.length);
+	});
+
+	// MCP agent (commenter) is REJECTED on doc.editBody, ACCEPTED on comment.add!
+	switch (docSession.submit(mcp, CommandEnvelope("m-1", "mcp-agent", mcpClock.tick(2000), "doc.editBody", {"index": GraphValue.Int(0), "text": GraphValue.Text("HACK")}))) {
+		case CommandDecision.Accepted(_):
+			Expect.fail("MCP commenter must be rejected on doc.editBody");
+		case CommandDecision.Rejected(reason):
+			Expect.contains(reason, "unauthorized");
+	}
+	switch (docSession.submit(mcp, CommandEnvelope("m-2", "mcp-agent", mcpClock.tick(2001), "comment.add", {"body": GraphValue.Text("fix typo")}))) {
+		case CommandDecision.Accepted(val):
+			Expect.equal(Expect.notNull(GraphValues.asInt(val)), 4);
+		case CommandDecision.Rejected(reason):
+			Expect.fail(f"MCP commenter should succeed on comment.add: {reason}");
+	}
+
+	// Alice edits doc, then Bob edits doc at another position.
+	switch (docSession.submit(alice, CommandEnvelope("a-1", "alice", aliceClock.tick(2010), "doc.editBody", {"index": GraphValue.Int(aliceDoc.length), "text": GraphValue.Text(" [Alice]")}))) {
+		case CommandDecision.Accepted(_):
+			break;
+		case CommandDecision.Rejected(r):
+			Expect.fail(r);
+	}
+	switch (docSession.submit(bob, CommandEnvelope("b-1", "bob", bobClock.tick(2020), "doc.editBody", {"index": GraphValue.Int(aliceDoc.length), "text": GraphValue.Text(" [Bob]")}))) {
+		case CommandDecision.Accepted(_):
+			break;
+		case CommandDecision.Rejected(r):
+			Expect.fail(r);
+	}
+	Expect.equal(aliceDoc.text(), ">> ello BTRC v2 World! [Alice] [Bob]");
+	Expect.equal(bobDoc.text(), aliceDoc.text());
+	Expect.equal(mcpDoc.text(), aliceDoc.text());
+
+	// PerActorHistory: Alice undoes her edit WITHOUT touching Bob's text or MCP's comment!
+	Expect.equal(docSession.history.undoCount("alice"), 1);
+	Expect.equal(docSession.history.undoCount("bob"), 1);
+	Expect.equal(docSession.history.undoCount("mcp-agent"), 1);
+
+	Expect.isTrue(docSession.undoFor(alice));
+	Expect.equal(aliceDoc.text(), ">> ello BTRC v2 World! [Bob]");
+	Expect.equal(bobDoc.text(), aliceDoc.text());
+	Expect.equal(mcpDoc.text(), aliceDoc.text());
+	Expect.equal(aliceComments.length, 4);
+	Expect.equal(docSession.history.undoCount("bob"), 1);
+
+	// Alice redoes cleanly!
+	Expect.isTrue(docSession.redoFor(alice));
+	Expect.equal(aliceDoc.text(), ">> ello BTRC v2 World! [Alice] [Bob]");
+	Expect.equal(bobDoc.text(), aliceDoc.text());
+	Expect.equal(mcpDoc.text(), aliceDoc.text());
+	docSession.history.clear();
+}

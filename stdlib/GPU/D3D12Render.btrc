@@ -7,6 +7,7 @@ import Library.GPU.BindingSets;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Command;
 import Library.GPU.D3D12Copies;
+import Library.GPU.D3D12Extras;
 import Library.GPU.D3D12Frames;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Mipmaps;
@@ -21,6 +22,7 @@ import Library.GPU.Format;
 import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 import Library.GPU.RawD3D12;
 import Library.GPU.RenderPassDesc;
@@ -56,7 +58,10 @@ class D3D12Encoder {
 	const D3D12SyncRecorder sync;
 	const D3D12CopyEncoder copy;
 	const D3D12Mipmaps mipmaps;
+	const D3D12CommandSignatures commandSignatures;
 	const GPUPassUses uses;
+	GPUPassTimestampWrites? activeRenderTs = null;
+	GPUPassTimestampWrites? activeComputeTs = null;
 	// The number of the next render pass or dispatch in `uses`.
 	i64 pass = 0;
 	// Vertex or compute stage, and pixel stage.
@@ -113,6 +118,7 @@ class D3D12Encoder {
 		D3D12CopyEncoder copies = D3D12CopyEncoder(device, submits);
 		self.copy = copies;
 		self.mipmaps = D3D12Mipmaps(device, heaps, submits, copies);
+		self.commandSignatures = D3D12CommandSignatures(device);
 		self.first = GPUStageBinds();
 		self.pixel = GPUStageBinds();
 		self.views = D3D12ShaderHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_FIRST_VIEWS, D3D12_MOST_VIEWS);
@@ -160,22 +166,46 @@ class D3D12Encoder {
 		return self.counts;
 	}
 
+	private void writePassTimestamp(ID3D12GraphicsCommandList cl, GPUPassTimestampWrites? ts, bool isBegin) {
+		if (ts == null) {
+			return;
+		}
+		i32? idx = isBegin ? ts.beginningOfPassWriteIndex : ts.endOfPassWriteIndex;
+		if (idx != null) {
+			D3D12QueryPoolEntry pool = self.entries.queryPool(ts.queryPool);
+			ID3D12GraphicsCommandList_EndQuery(cl, pool.heap, D3D12_QUERY_TYPE_TIMESTAMP, u32(idx));
+		}
+	}
+
 	private void record(D3D12SubmitSlot slot, ID3D12GraphicsCommandList cl, GPUCommandBuffer cmdBuf, GPUCommand cmd) {
 		switch (cmd) {
 			case GPUCommand.BeginRenderPass(index):
-				self.beginPass(slot, cl, cmdBuf.passDescAt(index));
+				RenderPassDesc desc = cmdBuf.passDescAt(index);
+				self.activeRenderTs = desc.timestampWrites;
+				self.writePassTimestamp(cl, self.activeRenderTs, true);
+				self.beginPass(slot, cl, desc);
 			case GPUCommand.EndRenderPass:
 				self.endPass(cl);
+				self.writePassTimestamp(cl, self.activeRenderTs, false);
+				self.activeRenderTs = null;
 			case GPUCommand.SetRenderPipeline(pipelineId):
 				self.setRenderPipeline(cl, pipelineId);
 			case GPUCommand.BindBuffer(slotIndex, bufferId, offset, stages):
 				bindBufferIn(stages, self.first, self.pixel, i64(slotIndex), bufferId, offset);
 				self.touched = true;
 			case GPUCommand.BindTexture(slotIndex, textureId, stages):
-				bindIn(stages, self.first, self.pixel, GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+				bindIn(stages, self.first, self.pixel, textureBindingNumber(slotIndex), textureId.bits);
 				self.touched = true;
 			case GPUCommand.BindSampler(slotIndex, samplerId, stages):
 				bindIn(stages, self.first, self.pixel, GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+				self.touched = true;
+			case GPUCommand.BindBindlessTable(slotIndex, tableId, stages):
+				if (hasFirstStage(stages)) {
+					self.first.bindBindless(i64(slotIndex), tableId.bits);
+				}
+				if (hasPixelStage(stages)) {
+					self.pixel.bindBindless(i64(slotIndex), tableId.bits);
+				}
 				self.touched = true;
 			case GPUCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 				self.setPushConstants(slot, i64(slotIndex), stageMask, cmdBuf.pushConstantsAt(payloadIndex));
@@ -205,7 +235,36 @@ class D3D12Encoder {
 				self.setStart(cl, u32(baseVertex), u32(firstInstance));
 				ID3D12GraphicsCommandList_DrawIndexedInstanced(cl, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
 				self.counts.draws += 1;
+			case GPUCommand.DrawIndirect(indirectBuffer, indirectOffset):
+				self.prepareDraw(slot, cl);
+				self.setStart(cl, 0, 0);
+				ID3D12GraphicsCommandList_ExecuteIndirect(cl, self.commandSignatures.forDraw(16), 1, self.entries.buffer(indirectBuffer).resource, u64(indirectOffset), null, 0);
+				self.counts.draws += 1;
+			case GPUCommand.DrawIndexedIndirect(indirectBuffer, indirectOffset):
+				self.prepareDraw(slot, cl);
+				self.setStart(cl, 0, 0);
+				ID3D12GraphicsCommandList_ExecuteIndirect(cl, self.commandSignatures.forDrawIndexed(20), 1, self.entries.buffer(indirectBuffer).resource, u64(indirectOffset), null, 0);
+				self.counts.draws += 1;
+			case GPUCommand.DrawIndirectCount(indirectBuffer, indirectOffset, countBuffer, countOffset, maxDrawCount, stride):
+				self.prepareDraw(slot, cl);
+				self.setStart(cl, 0, 0);
+				ID3D12GraphicsCommandList_ExecuteIndirect(cl, self.commandSignatures.forDraw(stride), u32(maxDrawCount), self.entries.buffer(indirectBuffer).resource, u64(indirectOffset), self.entries.buffer(countBuffer).resource, u64(countOffset));
+				self.counts.draws += 1;
+			case GPUCommand.DrawIndexedIndirectCount(indirectBuffer, indirectOffset, countBuffer, countOffset, maxDrawCount, stride):
+				self.prepareDraw(slot, cl);
+				self.setStart(cl, 0, 0);
+				ID3D12GraphicsCommandList_ExecuteIndirect(cl, self.commandSignatures.forDrawIndexed(stride), u32(maxDrawCount), self.entries.buffer(indirectBuffer).resource, u64(indirectOffset), self.entries.buffer(countBuffer).resource, u64(countOffset));
+				self.counts.draws += 1;
+			case GPUCommand.DrawMeshTasks(_, _, _):
+				throw InvalidArgumentError("D3D12Backend does not yet support mesh shader draws");
+			case GPUCommand.DrawMeshTasksIndirect(_, _):
+				throw InvalidArgumentError("D3D12Backend does not yet support mesh shader draws");
 			case GPUCommand.BeginComputePass:
+				self.activeComputeTs = null;
+				self.resetBindings();
+			case GPUCommand.BeginComputePassWithTimestamps(index):
+				self.activeComputeTs = cmdBuf.computeTimestampsAt(index);
+				self.writePassTimestamp(cl, self.activeComputeTs, true);
 				self.resetBindings();
 			case GPUCommand.SetComputePipeline(pipelineId):
 				D3D12ComputePipelineEntry? found = self.entries.computePipelines[pipelineId];
@@ -219,8 +278,26 @@ class D3D12Encoder {
 				self.prepareBindings(slot, cl);
 				ID3D12GraphicsCommandList_Dispatch(cl, u32(groupsX), u32(groupsY), u32(groupsZ));
 				self.counts.dispatches += 1;
+			case GPUCommand.DispatchIndirect(indirectBuffer, indirectOffset):
+				self.sync.nextCommand();
+				self.prepareUses(cl);
+				self.prepareBindings(slot, cl);
+				ID3D12GraphicsCommandList_ExecuteIndirect(cl, self.commandSignatures.forDispatch(), 1, self.entries.buffer(indirectBuffer).resource, u64(indirectOffset), null, 0);
+				self.counts.dispatches += 1;
 			case GPUCommand.EndComputePass:
-				{}
+				self.writePassTimestamp(cl, self.activeComputeTs, false);
+				self.activeComputeTs = null;
+			case GPUCommand.WriteTimestamp(poolId, queryIndex):
+				D3D12QueryPoolEntry pool = self.entries.queryPool(poolId);
+				ID3D12GraphicsCommandList_EndQuery(cl, pool.heap, D3D12_QUERY_TYPE_TIMESTAMP, u32(queryIndex));
+			case GPUCommand.ResolveQueryPool(poolId, firstQuery, queryCount, dstBuffer, dstOffset):
+				D3D12QueryPoolEntry pool = self.entries.queryPool(poolId);
+				D3D12BufferEntry dst = self.entries.buffer(dstBuffer);
+				self.sync.nextCommand();
+				dst.prepare(self.sync, cl, D3D12_RESOURCE_STATE_COPY_DEST);
+				self.sync.flush(cl);
+				ID3D12GraphicsCommandList_ResolveQueryData(cl, pool.heap, D3D12_QUERY_TYPE_TIMESTAMP, u32(firstQuery), u32(queryCount), dst.resource, u64(dstOffset));
+				self.counts.copies += 1;
 			case GPUCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 				self.countCopy();
 				self.copy.bufferToBuffer(cl, self.entries.buffer(srcId), srcOffset, self.entries.buffer(dstId), dstOffset, count);
@@ -676,7 +753,7 @@ class D3D12Encoder {
 	private void describe(D3D12SubmitSlot slot, GPUStageBinds binds, DXILBinding b, D3D12_CPU_DESCRIPTOR_HANDLE to) {
 		i64 at = i64(b.slot);
 		if (slotKindOf(b.kind) == SlotKind.Texture) {
-			D3D12TextureEntry tex = self.entries.texture(Handle<GPUTexture>(binds.ids[GPU_BIND_TEXTURES + at]));
+			D3D12TextureEntry tex = self.entries.texture(Handle<GPUTexture>(binds.ids[textureBindingNumber(b.slot)]));
 			ID3D12Device_CopyDescriptorsSimple(self.device, 1, to, self.heaps.views.at(tex.viewFor(b.kind)), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			return;
 		}
@@ -709,6 +786,7 @@ class D3D12Encoder {
 	}
 	i32 state = (how & (USED_BY_VERTEX_INPUT | USED_AS_UNIFORM)) != 0 ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER : 0;
 	state |= (how & USED_BY_INDEX_INPUT) != 0 ? D3D12_RESOURCE_STATE_INDEX_BUFFER : 0;
+	state |= (how & USED_AS_INDIRECT) != 0 ? D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT : 0;
 	return state | ((how & USED_FOR_READING) != 0 ? D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE : 0);
 }
 

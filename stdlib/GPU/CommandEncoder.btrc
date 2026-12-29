@@ -3,10 +3,12 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.Command;
 import Library.GPU.DescriptionCheck;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.Geometry.Rect;
@@ -145,6 +147,11 @@ public class GPUCommandBuffer implements IIterable<GPUCommand> {
 		return self.list.passes[i64(index)];
 	}
 
+	/// The compute pass timestamp writes that a command names by `index`.
+	GPUPassTimestampWrites computeTimestampsAt(i32 index) {
+		return self.list.computeTimestamps[i64(index)];
+	}
+
 	/// The push constants that a command names by `index`.
 	MemoryRange<u8> pushConstantsAt(i32 index) {
 		PushPlace place = self.list.pushes[i64(index)];
@@ -250,7 +257,7 @@ public class GPUCommandEncoder {
 	public void beginRenderPassWithDesc(RenderPassDesc desc) {
 		self.requireOutside("beginRenderPassWithDesc");
 		requireRenderPassDesc(desc);
-		Vector<ColorAttachmentDesc> colors = self.list.addPass(desc.depthStencilAttachment);
+		Vector<ColorAttachmentDesc> colors = self.list.addPass(desc.depthStencilAttachment, desc.timestampWrites);
 		for color in desc.colorAttachments {
 			colors.push(color);
 		}
@@ -275,10 +282,17 @@ public class GPUCommandEncoder {
 		self.state = EncoderPassState.Outside;
 	}
 
-	/// Starts a compute pass.
-	public void beginComputePass() {
+	/// Starts a compute pass, with optional pass-level timestamp writes.
+	public void beginComputePass(GPUPassTimestampWrites? timestampWrites = null) {
 		self.requireOutside("beginComputePass");
-		self.list.commands.push(GPUCommand.BeginComputePass);
+		if (timestampWrites != null) {
+			if (timestampWrites.queryPool.isNone) {
+				throw InvalidArgumentError("beginComputePass timestampWrites got an empty queryPool ID");
+			}
+			self.list.commands.push(GPUCommand.BeginComputePassWithTimestamps(self.list.addComputeTimestamps(timestampWrites)));
+		} else {
+			self.list.commands.push(GPUCommand.BeginComputePass);
+		}
 		self.state = EncoderPassState.Compute;
 	}
 
@@ -360,6 +374,15 @@ public class GPUCommandEncoder {
 			throw wrongBinding("bindSampler", samplerId.isNone, slot);
 		}
 		self.list.commands.push(GPUCommand.BindSampler(slot, samplerId, there));
+	}
+
+	/// Binds a `GPUBindlessTable` (argument buffer / descriptor array) to buffer `slot` for `stages`.
+	public void bindBindlessTable(i32 slot, GPUBindlessTable table, u32 stages = SHADER_STAGE_ALL) {
+		u32 there = self.requireStages("bindBindlessTable", stages);
+		if (slot < 0 || table.id.isNone) {
+			throw wrongBinding("bindBindlessTable", table.id.isNone, slot);
+		}
+		self.list.commands.push(GPUCommand.BindBindlessTable(slot, table.id, there));
 	}
 
 	/// Reads the vertices of the pipeline's vertex buffer `slot` from this buffer, from byte `offset` on.
@@ -479,6 +502,126 @@ public class GPUCommandEncoder {
 		}
 		self.list.commands.push(GPUCommand.Dispatch(groupsX, groupsY, groupsZ));
 		self.list.counts += GPUCounts(dispatches = 1);
+	}
+
+	/// Draws vertices whose 16-byte indirect argument struct `(vertexCount, instanceCount, firstVertex, firstInstance)`
+	/// is read by the GPU from `indirectBuffer` at `indirectOffset` (a multiple of 4).
+	public void drawIndirect(GPUBuffer indirectBuffer, i64 indirectOffset = 0) {
+		self.requireRender("drawIndirect");
+		if (indirectBuffer.id.isNone || indirectOffset < 0 || (indirectOffset & 3) != 0) {
+			throw InvalidArgumentError(f"drawIndirect needs an open buffer and a 4-byte-aligned non-negative offset, not {indirectOffset}");
+		}
+		self.list.commands.push(GPUCommand.DrawIndirect(indirectBuffer.id, indirectOffset));
+		self.list.counts += GPUCounts(draws = 1);
+	}
+
+	/// Draws indexed vertices whose 20-byte indirect argument struct
+	/// `(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)` is read from `indirectBuffer` at
+	/// `indirectOffset` (a multiple of 4).
+	public void drawIndexedIndirect(GPUBuffer indirectBuffer, i64 indirectOffset = 0) {
+		self.requireRender("drawIndexedIndirect");
+		if (indirectBuffer.id.isNone || indirectOffset < 0 || (indirectOffset & 3) != 0) {
+			throw InvalidArgumentError(f"drawIndexedIndirect needs an open buffer and a 4-byte-aligned non-negative offset, not {indirectOffset}");
+		}
+		self.list.commands.push(GPUCommand.DrawIndexedIndirect(indirectBuffer.id, indirectOffset));
+		self.list.counts += GPUCounts(draws = 1);
+	}
+
+	/// Executes up to `maxDrawCount` indirect draws spaced `stride` bytes apart in `indirectBuffer`, reading the actual
+	/// draw count (`u32`) from `countBuffer` at `countOffset`.
+	public void drawIndirectCount(GPUBuffer indirectBuffer, i64 indirectOffset, GPUBuffer countBuffer, i64 countOffset, i32 maxDrawCount, i32 stride = 16) {
+		self.requireRender("drawIndirectCount");
+		if (indirectBuffer.id.isNone || countBuffer.id.isNone || indirectOffset < 0 || countOffset < 0 || (indirectOffset & 3) != 0 || (countOffset & 3) != 0) {
+			throw InvalidArgumentError("drawIndirectCount needs open buffers and 4-byte-aligned non-negative offsets");
+		}
+		if (maxDrawCount < 0 || stride < 16 || (stride & 3) != 0) {
+			throw InvalidArgumentError(f"drawIndirectCount got maxDrawCount {maxDrawCount} and stride {stride}: stride must be a multiple of 4 and at least 16");
+		}
+		if (maxDrawCount == 0) {
+			return;
+		}
+		self.list.commands.push(GPUCommand.DrawIndirectCount(indirectBuffer.id, indirectOffset, countBuffer.id, countOffset, maxDrawCount, stride));
+		self.list.counts += GPUCounts(draws = 1);
+	}
+
+	/// Executes up to `maxDrawCount` indexed indirect draws spaced `stride` bytes apart in `indirectBuffer`, reading the
+	/// actual draw count (`u32`) from `countBuffer` at `countOffset`.
+	public void drawIndexedIndirectCount(GPUBuffer indirectBuffer, i64 indirectOffset, GPUBuffer countBuffer, i64 countOffset, i32 maxDrawCount, i32 stride = 20) {
+		self.requireRender("drawIndexedIndirectCount");
+		if (indirectBuffer.id.isNone || countBuffer.id.isNone || indirectOffset < 0 || countOffset < 0 || (indirectOffset & 3) != 0 || (countOffset & 3) != 0) {
+			throw InvalidArgumentError("drawIndexedIndirectCount needs open buffers and 4-byte-aligned non-negative offsets");
+		}
+		if (maxDrawCount < 0 || stride < 20 || (stride & 3) != 0) {
+			throw InvalidArgumentError(f"drawIndexedIndirectCount got maxDrawCount {maxDrawCount} and stride {stride}: stride must be a multiple of 4 and at least 20");
+		}
+		if (maxDrawCount == 0) {
+			return;
+		}
+		self.list.commands.push(GPUCommand.DrawIndexedIndirectCount(indirectBuffer.id, indirectOffset, countBuffer.id, countOffset, maxDrawCount, stride));
+		self.list.counts += GPUCounts(draws = 1);
+	}
+
+	/// Dispatches a mesh (and optional task/object) render pipeline for `groupsX` by `groupsY` by `groupsZ` threadgroups.
+	public void drawMeshTasks(i32 groupsX, i32 groupsY = 1, i32 groupsZ = 1) {
+		self.requireRender("drawMeshTasks");
+		if (groupsX < 0 || groupsY < 0 || groupsZ < 0) {
+			throw InvalidArgumentError(f"drawMeshTasks got {groupsX}x{groupsY}x{groupsZ} groups, and none of these can be below 0");
+		}
+		if (groupsX == 0 || groupsY == 0 || groupsZ == 0) {
+			return;
+		}
+		self.list.commands.push(GPUCommand.DrawMeshTasks(groupsX, groupsY, groupsZ));
+		self.list.counts += GPUCounts(draws = 1);
+	}
+
+	/// Dispatches a mesh render pipeline whose 12-byte group count struct `(groupsX, groupsY, groupsZ)` is read from
+	/// `indirectBuffer` at `indirectOffset` (a multiple of 4).
+	public void drawMeshTasksIndirect(GPUBuffer indirectBuffer, i64 indirectOffset = 0) {
+		self.requireRender("drawMeshTasksIndirect");
+		if (indirectBuffer.id.isNone || indirectOffset < 0 || (indirectOffset & 3) != 0) {
+			throw InvalidArgumentError(f"drawMeshTasksIndirect needs an open buffer and a 4-byte-aligned non-negative offset, not {indirectOffset}");
+		}
+		self.list.commands.push(GPUCommand.DrawMeshTasksIndirect(indirectBuffer.id, indirectOffset));
+		self.list.counts += GPUCounts(draws = 1);
+	}
+
+	/// Runs the compute pipeline using a 12-byte indirect dispatch struct `(groupsX, groupsY, groupsZ)` read by the GPU
+	/// from `indirectBuffer` at `indirectOffset` (a multiple of 4).
+	public void dispatchIndirect(GPUBuffer indirectBuffer, i64 indirectOffset = 0) {
+		self.requireCompute("dispatchIndirect");
+		if (indirectBuffer.id.isNone || indirectOffset < 0 || (indirectOffset & 3) != 0) {
+			throw InvalidArgumentError(f"dispatchIndirect needs an open buffer and a 4-byte-aligned non-negative offset, not {indirectOffset}");
+		}
+		self.list.commands.push(GPUCommand.DispatchIndirect(indirectBuffer.id, indirectOffset));
+		self.list.counts += GPUCounts(dispatches = 1);
+	}
+
+	// Queries
+
+	/// Records a hardware GPU timestamp into `pool` at `queryIndex`. May be called outside a pass or inside a pass.
+	public void writeTimestamp(GPUQueryPool pool, i32 queryIndex) {
+		self.requireOpen("writeTimestamp");
+		if (pool.id.isNone || queryIndex < 0 || queryIndex >= pool.count) {
+			throw InvalidArgumentError(f"writeTimestamp got queryIndex {queryIndex} for pool of {pool.count} queries");
+		}
+		self.list.commands.push(GPUCommand.WriteTimestamp(pool.id, queryIndex));
+	}
+
+	/// Resolves `queryCount` 64-bit (`u64`) query results starting at `firstQuery` into `dstBuffer` starting at byte
+	/// `dstOffset` (a multiple of 8).
+	public void resolveQueryPool(GPUQueryPool pool, i32 firstQuery, i32 queryCount, GPUBuffer dstBuffer, i64 dstOffset = 0) {
+		self.requireOutside("resolveQueryPool");
+		if (pool.id.isNone || dstBuffer.id.isNone) {
+			throw InvalidArgumentError("resolveQueryPool got an empty queryPool or dstBuffer ID");
+		}
+		if (firstQuery < 0 || queryCount < 1 || firstQuery > pool.count - queryCount) {
+			throw InvalidArgumentError(f"resolveQueryPool got range [{firstQuery}..{firstQuery + queryCount}) for pool of {pool.count} queries");
+		}
+		if (dstOffset < 0 || (dstOffset & 7) != 0) {
+			throw InvalidArgumentError(f"resolveQueryPool got dstOffset {dstOffset}: offset must be a non-negative multiple of 8");
+		}
+		self.list.commands.push(GPUCommand.ResolveQueryPool(pool.id, firstQuery, queryCount, dstBuffer.id, dstOffset));
+		self.countCopy();
 	}
 
 	// Copies

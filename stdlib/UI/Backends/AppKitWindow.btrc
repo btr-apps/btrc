@@ -452,6 +452,7 @@ public class AppKitWindow implements IUIDrawnWindow {
 	}
 
 	public bool isQuiet { get => self.quietFlag; }
+	public bool isUnifiedTitleBar { get => self.unifiedFlag; }
 
 	/// Enables or disables unified full-bleed macOS titlebar chrome (`NSWindowStyleMaskFullSizeContentView`).
 	public void setUnifiedTitleBar(bool unified) {

@@ -2,6 +2,8 @@
 //! memory, and the queue that lets go of them after the last submission that used them.
 
 import Library.Core.Collections.{Handle, HandleMap};
+import Library.GPU.Bindless;
+import Library.GPU.D3D12Extras;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Memory;
 import Library.GPU.D3D12Pipelines;
@@ -11,6 +13,8 @@ import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
 import Library.GPU.OpenRanges;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RawD3D12;
 import Library.GPU.RenderPassDesc;
@@ -121,10 +125,10 @@ class D3D12BufferEntry {
 		self.sync = D3D12Track(1);
 	}
 
-	/// The buffer's upload memory for as long as somebody has the range, or null if the buffer lies elsewhere.
+	/// The buffer's upload or readback memory for as long as somebody has the range, or null if the buffer is device-local.
 	MemoryRange<u8>? bytes() {
 		ForeignWriteView? view = self.mapped;
-		if (view == null || self.heap != D3D12_HEAP_TYPE_UPLOAD) {
+		if (view == null || self.heap == D3D12_HEAP_TYPE_DEFAULT) {
 			return null;
 		}
 		OpenRanges owner = self.ranges || OpenRanges();
@@ -146,11 +150,12 @@ class D3D12BufferEntry {
 /// The kind of memory for a buffer: what the CPU only writes or only reads, and otherwise GPU memory,
 /// which the CPU reaches through copies.
 @realtime i32 chooseD3D12Heap(u32 usage) {
-	bool gpuWrites = (usage & (BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST)) != 0;
+	bool gpuWrites = (usage & (BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_QUERY_RESOLVE)) != 0;
 	if (!gpuWrites && ((usage & BUFFER_USAGE_MAP_WRITE) != 0 || usage == BUFFER_USAGE_COPY_SRC)) {
 		return D3D12_HEAP_TYPE_UPLOAD;
 	}
-	return usage == (BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ) ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
+	u32 readbackMask = BUFFER_USAGE_COPY_DST | BUFFER_USAGE_QUERY_RESOLVE | BUFFER_USAGE_MAP_READ;
+	return (usage & BUFFER_USAGE_MAP_READ) != 0 && (usage & ~readbackMask) == 0 ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
 }
 
 /// Makes a buffer. What it has at first isn't known until `D3D12SubmitQueue.clear` or a write.
@@ -407,7 +412,7 @@ D3D12TextureEntry createD3D12Texture(D3D12Memory memory, D3D12CPUHeaps heaps, GP
 			entry.sampledView = view;
 			createD3D12SampledView(dev, made, desc, heaps.views.at(view));
 		}
-		if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
+		if ((desc.usage & (TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_STORAGE_ATOMIC)) != 0) {
 			// Without a description it has the texture's format, its first mip level and all of its layers.
 			i32 view = heaps.views.take();
 			entry.storageView = view;
@@ -428,6 +433,9 @@ class D3D12Entries {
 	const HandleMap<GPUSampler, i32> samplers;
 	const HandleMap<GPURenderPipeline, D3D12RenderPipelineEntry> renderPipelines;
 	const HandleMap<GPUComputePipeline, D3D12ComputePipelineEntry> computePipelines;
+	const HandleMap<GPUQueryPool, D3D12QueryPoolEntry> queryPools;
+	const HandleMap<GPUTimelineSemaphore, D3D12TimelineSemaphoreEntry> semaphores;
+	const HandleMap<GPUBindlessTable, D3D12BindlessTableEntry> bindlessTables;
 	// The swapchain that a texture belongs to, if it's one's.
 	const HandleMap<GPUTexture, D3D12SwapchainState> swapchains;
 
@@ -437,6 +445,9 @@ class D3D12Entries {
 		self.samplers = HandleMap<GPUSampler, i32>();
 		self.renderPipelines = HandleMap<GPURenderPipeline, D3D12RenderPipelineEntry>();
 		self.computePipelines = HandleMap<GPUComputePipeline, D3D12ComputePipelineEntry>();
+		self.queryPools = HandleMap<GPUQueryPool, D3D12QueryPoolEntry>();
+		self.semaphores = HandleMap<GPUTimelineSemaphore, D3D12TimelineSemaphoreEntry>();
+		self.bindlessTables = HandleMap<GPUBindlessTable, D3D12BindlessTableEntry>();
 		self.swapchains = HandleMap<GPUTexture, D3D12SwapchainState>();
 	}
 
@@ -452,6 +463,30 @@ class D3D12Entries {
 		D3D12TextureEntry? entry = self.textures[id];
 		if (entry == null) {
 			throw StateError("the texture is closed");
+		}
+		return entry;
+	}
+
+	D3D12QueryPoolEntry queryPool(Handle<GPUQueryPool> id) {
+		D3D12QueryPoolEntry? entry = self.queryPools[id];
+		if (entry == null) {
+			throw StateError("the query pool is closed");
+		}
+		return entry;
+	}
+
+	D3D12TimelineSemaphoreEntry semaphore(Handle<GPUTimelineSemaphore> id) {
+		D3D12TimelineSemaphoreEntry? entry = self.semaphores[id];
+		if (entry == null) {
+			throw StateError("the timeline semaphore is closed");
+		}
+		return entry;
+	}
+
+	D3D12BindlessTableEntry bindlessTable(Handle<GPUBindlessTable> id) {
+		D3D12BindlessTableEntry? entry = self.bindlessTables[id];
+		if (entry == null) {
+			throw StateError("the bindless table is closed");
 		}
 		return entry;
 	}

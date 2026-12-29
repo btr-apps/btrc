@@ -124,7 +124,8 @@ public class ApplicationStatics extends RuntimeObject {
 			(ForeignReadView id, u64 result) => {
 				id.copyBytesAt(0, around.asked);
 				return around.ask(result);
-			}));
+			},
+		));
 		var (inside, object) = IWinRT_Microsoft_UI_Xaml_IApplicationFactory_CreateInstance(self.iApplicationFactory(), objectOfOuterApplication(kept.handler));
 		around.begin(inside);
 		Application made = Application(asMicrosoft_UI_Xaml_IApplication(madeObject(object, "Microsoft.UI.Xaml.Application")));
@@ -155,14 +156,10 @@ public class ResourceDictionary extends DependencyObject {
 	}
 
 	/// `MergedDictionaries`.
-	public VectorOfResourceDictionary? mergedDictionaries {
-		get => vectorOfResourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_MergedDictionaries(self.iResourceDictionary()));
-	}
+	public VectorOfResourceDictionary? mergedDictionaries { get => vectorOfResourceDictionaryOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_MergedDictionaries(self.iResourceDictionary())); }
 
 	/// `ThemeDictionaries`.
-	public MapOfObjectAndObject? themeDictionaries {
-		get => mapOfObjectAndObjectOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_ThemeDictionaries(self.iResourceDictionary()));
-	}
+	public MapOfObjectAndObject? themeDictionaries { get => mapOfObjectAndObjectOf(IWinRT_Microsoft_UI_Xaml_IResourceDictionary_get_ThemeDictionaries(self.iResourceDictionary())); }
 
 	/// `Lookup`.
 	public RuntimeObject? lookup(RuntimeObject? key) {
@@ -210,9 +207,7 @@ public class UnhandledExceptionEventArgs extends RuntimeObject {
 	}
 
 	/// `Message`.
-	public string message {
-		get => givenText(IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_get_Message(self.iUnhandledExceptionEventArgs()));
-	}
+	public string message { get => givenText(IWinRT_Microsoft_UI_Xaml_IUnhandledExceptionEventArgs_get_Message(self.iUnhandledExceptionEventArgs())); }
 
 	/// `Handled`.
 	public bool handled {
@@ -248,9 +243,7 @@ public class VectorOfResourceDictionary extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_get_Size(self.iVector());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_ResourceDictionary_get_Size(self.iVector()); }
 
 	/// `GetView`.
 	public VectorViewOfResourceDictionary? getView() {
@@ -319,9 +312,7 @@ public class VectorViewOfResourceDictionary extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary_get_Size(self.iVectorView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_ResourceDictionary_get_Size(self.iVectorView()); }
 
 	/// `IndexOf`.
 	public (u32, bool) indexOf(ResourceDictionary? value) {
@@ -355,9 +346,7 @@ public class MapOfObjectAndObject extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IMap_Object_Object_get_Size(self.iMap());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IMap_Object_Object_get_Size(self.iMap()); }
 
 	/// `HasKey`.
 	public bool hasKey(RuntimeObject? key) {
@@ -410,9 +399,7 @@ public class MapViewOfObjectAndObject extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_get_Size(self.iMapView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IMapView_Object_Object_get_Size(self.iMapView()); }
 
 	/// `HasKey`.
 	public bool hasKey(RuntimeObject? key) {
@@ -524,9 +511,7 @@ public class GradientStopCollection extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop_get_Size(self.iVector());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Media_GradientStop_get_Size(self.iVector()); }
 }
 
 /// The object as a `GradientStopCollection`. Using it is an error if it isn't one.
@@ -924,9 +909,7 @@ public class UIElement extends DependencyObject {
 	}
 
 	/// `FocusState`.
-	public FocusState focusState {
-		get => FocusState(IWinRT_Microsoft_UI_Xaml_IUIElement_get_FocusState(self.iuiElement()));
-	}
+	public FocusState focusState { get => FocusState(IWinRT_Microsoft_UI_Xaml_IUIElement_get_FocusState(self.iuiElement())); }
 
 	/// `UpdateLayout`.
 	public void updateLayout() {
@@ -939,9 +922,7 @@ public class UIElement extends DependencyObject {
 	}
 
 	/// `DesiredSize`.
-	public Size desiredSize {
-		get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_DesiredSize(self.iuiElement());
-	}
+	public Size desiredSize { get => IWinRT_Microsoft_UI_Xaml_IUIElement_get_DesiredSize(self.iuiElement()); }
 
 	/// `Translation`.
 	public Vector3 translation {
@@ -970,9 +951,7 @@ public class UIElement extends DependencyObject {
 	}
 
 	/// `PointerCaptures`.
-	public VectorViewOfPointer? pointerCaptures {
-		get => vectorViewOfPointerOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_PointerCaptures(self.iuiElement()));
-	}
+	public VectorViewOfPointer? pointerCaptures { get => vectorViewOfPointerOf(IWinRT_Microsoft_UI_Xaml_IUIElement_get_PointerCaptures(self.iuiElement())); }
 
 	/// Calls `handler` at each `PointerPressed` as long as `handlers` is there, or until `offPointerPressed` gets the number that this gives.
 	public i64 onPointerPressed(RuntimeHandlers handlers, @ui Function<void(RuntimeObject? sender, PointerRoutedEventArgs? e)> handler) {
@@ -1439,9 +1418,7 @@ public class Window extends RuntimeObject {
 	}
 
 	/// `AppWindow`.
-	public AppWindow? appWindow {
-		get => appWindowOf(IWinRT_Microsoft_UI_Xaml_IWindow2_get_AppWindow(self.iWindow2()));
-	}
+	public AppWindow? appWindow { get => appWindowOf(IWinRT_Microsoft_UI_Xaml_IWindow2_get_AppWindow(self.iWindow2())); }
 }
 
 /// The object as a `Window`. Using it is an error if it isn't one.
@@ -1486,9 +1463,7 @@ public class XamlRoot extends RuntimeObject {
 	}
 
 	/// `RasterizationScale`.
-	public f64 rasterizationScale {
-		get => IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale(self.iXamlRoot());
-	}
+	public f64 rasterizationScale { get => IWinRT_Microsoft_UI_Xaml_IXamlRoot_get_RasterizationScale(self.iXamlRoot()); }
 }
 
 /// The object as a `XamlRoot`. Using it is an error if it isn't one.
@@ -1511,9 +1486,7 @@ public class WindowActivatedEventArgs extends RuntimeObject {
 	}
 
 	/// `WindowActivationState`.
-	public WindowActivationState windowActivationState {
-		get => WindowActivationState(IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState(self.iWindowActivatedEventArgs()));
-	}
+	public WindowActivationState windowActivationState { get => WindowActivationState(IWinRT_Microsoft_UI_Xaml_IWindowActivatedEventArgs_get_WindowActivationState(self.iWindowActivatedEventArgs())); }
 }
 
 /// The object as a `WindowActivatedEventArgs`. Using it is an error if it isn't one.
@@ -1536,9 +1509,7 @@ public class MenuBar extends Control {
 	}
 
 	/// `Items`.
-	public VectorOfMenuBarItem? items {
-		get => vectorOfMenuBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBar_get_Items(self.iMenuBar()));
-	}
+	public VectorOfMenuBarItem? items { get => vectorOfMenuBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBar_get_Items(self.iMenuBar())); }
 }
 
 /// The object as a `MenuBar`. Using it is an error if it isn't one.
@@ -1588,9 +1559,7 @@ public class VectorOfMenuBarItem extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVector());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVector()); }
 
 	/// `GetView`.
 	public VectorViewOfMenuBarItem? getView() {
@@ -1668,9 +1637,7 @@ public class MenuBarItem extends Control {
 	}
 
 	/// `Items`.
-	public VectorOfMenuFlyoutItemBase? items {
-		get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Items(self.iMenuBarItem()));
-	}
+	public VectorOfMenuFlyoutItemBase? items { get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuBarItem_get_Items(self.iMenuBarItem())); }
 }
 
 /// The object as a `MenuBarItem`. Using it is an error if it isn't one.
@@ -1698,9 +1665,7 @@ public class VectorViewOfMenuBarItem extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVectorView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuBarItem_get_Size(self.iVectorView()); }
 
 	/// `IndexOf`.
 	public (u32, bool) indexOf(MenuBarItem? value) {
@@ -1756,9 +1721,7 @@ public class VectorOfMenuFlyoutItemBase extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVector());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVector()); }
 
 	/// `GetView`.
 	public VectorViewOfMenuFlyoutItemBase? getView() {
@@ -1847,9 +1810,7 @@ public class VectorViewOfMenuFlyoutItemBase extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVectorView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_MenuFlyoutItemBase_get_Size(self.iVectorView()); }
 
 	/// `IndexOf`.
 	public (u32, bool) indexOf(MenuFlyoutItemBase? value) {
@@ -2000,9 +1961,7 @@ public class VectorViewOfPointer extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_get_Size(self.iVectorView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_Pointer_get_Size(self.iVectorView()); }
 
 	/// `IndexOf`.
 	public (u32, bool) indexOf(Pointer? value) {
@@ -2031,9 +1990,7 @@ public class PointerRoutedEventArgs extends RoutedEventArgs {
 	}
 
 	/// `Pointer`.
-	public Pointer? pointer {
-		get => pointerOf(IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_get_Pointer(self.iPointerRoutedEventArgs()));
-	}
+	public Pointer? pointer { get => pointerOf(IWinRT_Microsoft_UI_Xaml_Input_IPointerRoutedEventArgs_get_Pointer(self.iPointerRoutedEventArgs())); }
 
 	/// `Handled`.
 	public bool handled {
@@ -2069,9 +2026,7 @@ public class RoutedEventArgs extends RuntimeObject {
 	}
 
 	/// `OriginalSource`.
-	public RuntimeObject? originalSource {
-		get => objectOf(IWinRT_Microsoft_UI_Xaml_IRoutedEventArgs_get_OriginalSource(self.iRoutedEventArgs()));
-	}
+	public RuntimeObject? originalSource { get => objectOf(IWinRT_Microsoft_UI_Xaml_IRoutedEventArgs_get_OriginalSource(self.iRoutedEventArgs())); }
 }
 
 /// The object as a `RoutedEventArgs`. Using it is an error if it isn't one.
@@ -2094,14 +2049,10 @@ public class KeyRoutedEventArgs extends RoutedEventArgs {
 	}
 
 	/// `Key`.
-	public VirtualKey key {
-		get => VirtualKey(IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_Key(self.iKeyRoutedEventArgs()));
-	}
+	public VirtualKey key { get => VirtualKey(IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_Key(self.iKeyRoutedEventArgs())); }
 
 	/// `KeyStatus`.
-	public CorePhysicalKeyStatus keyStatus {
-		get => IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_KeyStatus(self.iKeyRoutedEventArgs());
-	}
+	public CorePhysicalKeyStatus keyStatus { get => IWinRT_Microsoft_UI_Xaml_Input_IKeyRoutedEventArgs_get_KeyStatus(self.iKeyRoutedEventArgs()); }
 
 	/// `Handled`.
 	public bool handled {
@@ -2194,19 +2145,13 @@ public class PointerPoint extends RuntimeObject {
 	}
 
 	/// `Position`.
-	public Point position {
-		get => IWinRT_Microsoft_UI_Input_IPointerPoint_get_Position(self.iPointerPoint());
-	}
+	public Point position { get => IWinRT_Microsoft_UI_Input_IPointerPoint_get_Position(self.iPointerPoint()); }
 
 	/// `Timestamp`.
-	public u64 timestamp {
-		get => IWinRT_Microsoft_UI_Input_IPointerPoint_get_Timestamp(self.iPointerPoint());
-	}
+	public u64 timestamp { get => IWinRT_Microsoft_UI_Input_IPointerPoint_get_Timestamp(self.iPointerPoint()); }
 
 	/// `Properties`.
-	public PointerPointProperties? properties {
-		get => pointerPointPropertiesOf(IWinRT_Microsoft_UI_Input_IPointerPoint_get_Properties(self.iPointerPoint()));
-	}
+	public PointerPointProperties? properties { get => pointerPointPropertiesOf(IWinRT_Microsoft_UI_Input_IPointerPoint_get_Properties(self.iPointerPoint())); }
 }
 
 /// The object as a `PointerPoint`. Using it is an error if it isn't one.
@@ -2294,9 +2239,7 @@ public class ValuePatternIdentifiersStatics extends RuntimeObject {
 	}
 
 	/// `ValueProperty`.
-	public AutomationProperty? valueProperty {
-		get => automationPropertyOf(IWinRT_Microsoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics_get_ValueProperty(self.iValuePatternIdentifiersStatics()));
-	}
+	public AutomationProperty? valueProperty { get => automationPropertyOf(IWinRT_Microsoft_UI_Xaml_Automation_IValuePatternIdentifiersStatics_get_ValueProperty(self.iValuePatternIdentifiersStatics())); }
 }
 
 /// `Microsoft.UI.Xaml.Automation.Provider.IValueProvider`.
@@ -2409,9 +2352,7 @@ public class Panel extends FrameworkElement {
 	}
 
 	/// `Children`.
-	public UIElementCollection? children {
-		get => uiElementCollectionOf(IWinRT_Microsoft_UI_Xaml_Controls_IPanel_get_Children(self.iPanel()));
-	}
+	public UIElementCollection? children { get => uiElementCollectionOf(IWinRT_Microsoft_UI_Xaml_Controls_IPanel_get_Children(self.iPanel())); }
 
 	/// `Background`.
 	public Brush? background {
@@ -2854,9 +2795,7 @@ public class ContentDialogClosingEventArgs extends RuntimeObject {
 	}
 
 	/// `Result`.
-	public ContentDialogResult result {
-		get => ContentDialogResult(IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosingEventArgs_get_Result(self.iContentDialogClosingEventArgs()));
-	}
+	public ContentDialogResult result { get => ContentDialogResult(IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosingEventArgs_get_Result(self.iContentDialogClosingEventArgs())); }
 
 	/// `Cancel`.
 	public bool cancel {
@@ -2887,9 +2826,7 @@ public class ContentDialogClosedEventArgs extends RuntimeObject {
 	}
 
 	/// `Result`.
-	public ContentDialogResult result {
-		get => ContentDialogResult(IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosedEventArgs_get_Result(self.iContentDialogClosedEventArgs()));
-	}
+	public ContentDialogResult result { get => ContentDialogResult(IWinRT_Microsoft_UI_Xaml_Controls_IContentDialogClosedEventArgs_get_Result(self.iContentDialogClosedEventArgs())); }
 }
 
 /// The object as a `ContentDialogClosedEventArgs`. Using it is an error if it isn't one.
@@ -3058,9 +2995,7 @@ public class FlyoutBase extends DependencyObject {
 	}
 
 	/// `IsOpen`.
-	public bool isOpen {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_get_IsOpen(self.iFlyoutBase());
-	}
+	public bool isOpen { get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IFlyoutBase_get_IsOpen(self.iFlyoutBase()); }
 
 	/// `Hide`.
 	public void hide() {
@@ -3310,14 +3245,10 @@ public class TextBox extends Control {
 	}
 
 	/// `CanUndo`.
-	public bool canUndo {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_CanUndo(self.iTextBox());
-	}
+	public bool canUndo { get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_CanUndo(self.iTextBox()); }
 
 	/// `CanRedo`.
-	public bool canRedo {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_CanRedo(self.iTextBox());
-	}
+	public bool canRedo { get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBox_get_CanRedo(self.iTextBox()); }
 
 	/// `Undo`.
 	public void undo() {
@@ -3458,9 +3389,7 @@ public class InputScope extends DependencyObject {
 	}
 
 	/// `Names`.
-	public VectorOfInputScopeName? names {
-		get => vectorOfInputScopeNameOf(IWinRT_Microsoft_UI_Xaml_Input_IInputScope_get_Names(self.iInputScope()));
-	}
+	public VectorOfInputScopeName? names { get => vectorOfInputScopeNameOf(IWinRT_Microsoft_UI_Xaml_Input_IInputScope_get_Names(self.iInputScope())); }
 }
 
 /// The object as a `InputScope`. Using it is an error if it isn't one.
@@ -3601,9 +3530,7 @@ public class VectorOfInputScopeName extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_get_Size(self.iVector());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Input_InputScopeName_get_Size(self.iVector()); }
 
 	/// `GetView`.
 	public VectorViewOfInputScopeName? getView() {
@@ -3700,9 +3627,7 @@ public class VectorViewOfInputScopeName extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName_get_Size(self.iVectorView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Input_InputScopeName_get_Size(self.iVectorView()); }
 
 	/// `IndexOf`.
 	public (u32, bool) indexOf(InputScopeName? value) {
@@ -3893,7 +3818,8 @@ public class SliderStatics extends RuntimeObject {
 			(ForeignReadView id, u64 result) => {
 				id.copyBytesAt(0, around.asked);
 				return around.ask(result);
-			}));
+			},
+		));
 		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Controls_ISliderFactory_CreateInstance(self.iSliderFactory(), objectOfOuterSlider(kept.handler));
 		around.begin(inside);
 		Slider made = Slider(asMicrosoft_UI_Xaml_Controls_ISlider(madeObject(object, "Microsoft.UI.Xaml.Controls.Slider")));
@@ -3929,9 +3855,7 @@ public class Thumb extends Control {
 	}
 
 	/// `IsDragging`.
-	public bool isDragging {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IThumb_get_IsDragging(self.iThumb());
-	}
+	public bool isDragging { get => IWinRT_Microsoft_UI_Xaml_Controls_Primitives_IThumb_get_IsDragging(self.iThumb()); }
 }
 
 /// The object as a `Thumb`. Using it is an error if it isn't one.
@@ -4031,9 +3955,7 @@ public class ItemsControl extends Control {
 	}
 
 	/// `Items`.
-	public ItemCollection? items {
-		get => itemCollectionOf(IWinRT_Microsoft_UI_Xaml_Controls_IItemsControl_get_Items(self.iItemsControl()));
-	}
+	public ItemCollection? items { get => itemCollectionOf(IWinRT_Microsoft_UI_Xaml_Controls_IItemsControl_get_Items(self.iItemsControl())); }
 }
 
 /// The object as a `ItemsControl`. Using it is an error if it isn't one.
@@ -4120,9 +4042,7 @@ public class SelectorBar extends Control {
 	}
 
 	/// `Items`.
-	public VectorOfSelectorBarItem? items {
-		get => vectorOfSelectorBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_get_Items(self.iSelectorBar()));
-	}
+	public VectorOfSelectorBarItem? items { get => vectorOfSelectorBarItemOf(IWinRT_Microsoft_UI_Xaml_Controls_ISelectorBar_get_Items(self.iSelectorBar())); }
 
 	/// `SelectedItem`.
 	public SelectorBarItem? selectedItem {
@@ -4201,9 +4121,7 @@ public class VectorOfSelectorBarItem extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size(self.iVector());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVector_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size(self.iVector()); }
 
 	/// `GetView`.
 	public VectorViewOfSelectorBarItem? getView() {
@@ -4306,9 +4224,7 @@ public class VectorViewOfSelectorBarItem extends RuntimeObject {
 	}
 
 	/// `Size`.
-	public u32 size {
-		get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size(self.iVectorView());
-	}
+	public u32 size { get => IWinRT_Windows_Foundation_Collections_IVectorView_Microsoft_UI_Xaml_Controls_SelectorBarItem_get_Size(self.iVectorView()); }
 
 	/// `IndexOf`.
 	public (u32, bool) indexOf(SelectorBarItem? value) {
@@ -4483,9 +4399,7 @@ public class TextBlock extends FrameworkElement {
 	}
 
 	/// `IsTextTrimmed`.
-	public bool isTextTrimmed {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextTrimmed(self.iTextBlock());
-	}
+	public bool isTextTrimmed { get => IWinRT_Microsoft_UI_Xaml_Controls_ITextBlock_get_IsTextTrimmed(self.iTextBlock()); }
 
 	/// `MaxLines`.
 	public i32 maxLines {
@@ -4750,9 +4664,7 @@ public class WriteableBitmap extends BitmapSource {
 	}
 
 	/// `PixelBuffer`.
-	public BufferInterface? pixelBuffer {
-		get => bufferInterfaceOf(IWinRT_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmap_get_PixelBuffer(self.iWriteableBitmap()));
-	}
+	public BufferInterface? pixelBuffer { get => bufferInterfaceOf(IWinRT_Microsoft_UI_Xaml_Media_Imaging_IWriteableBitmap_get_PixelBuffer(self.iWriteableBitmap())); }
 
 	/// `Invalidate`.
 	public void invalidate() {
@@ -4904,14 +4816,10 @@ public class ScrollViewer extends ContentControl {
 	}
 
 	/// `HorizontalOffset`.
-	public f64 horizontalOffset {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_HorizontalOffset(self.iScrollViewer());
-	}
+	public f64 horizontalOffset { get => IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_HorizontalOffset(self.iScrollViewer()); }
 
 	/// `VerticalOffset`.
-	public f64 verticalOffset {
-		get => IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_VerticalOffset(self.iScrollViewer());
-	}
+	public f64 verticalOffset { get => IWinRT_Microsoft_UI_Xaml_Controls_IScrollViewer_get_VerticalOffset(self.iScrollViewer()); }
 
 	/// `HorizontalScrollMode`.
 	public ScrollMode horizontalScrollMode {
@@ -5040,9 +4948,7 @@ public class MenuFlyout extends FlyoutBase {
 	}
 
 	/// `Items`.
-	public VectorOfMenuFlyoutItemBase? items {
-		get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyout_get_Items(self.iMenuFlyout()));
-	}
+	public VectorOfMenuFlyoutItemBase? items { get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyout_get_Items(self.iMenuFlyout())); }
 
 	/// `ShowAt`.
 	public void showAt(UIElement? targetElement, Point point) {
@@ -5267,14 +5173,10 @@ public class PointerPointProperties extends RuntimeObject {
 	}
 
 	/// `IsLeftButtonPressed`.
-	public bool isLeftButtonPressed {
-		get => IWinRT_Microsoft_UI_Input_IPointerPointProperties_get_IsLeftButtonPressed(self.iPointerPointProperties());
-	}
+	public bool isLeftButtonPressed { get => IWinRT_Microsoft_UI_Input_IPointerPointProperties_get_IsLeftButtonPressed(self.iPointerPointProperties()); }
 
 	/// `MouseWheelDelta`.
-	public i32 mouseWheelDelta {
-		get => IWinRT_Microsoft_UI_Input_IPointerPointProperties_get_MouseWheelDelta(self.iPointerPointProperties());
-	}
+	public i32 mouseWheelDelta { get => IWinRT_Microsoft_UI_Input_IPointerPointProperties_get_MouseWheelDelta(self.iPointerPointProperties()); }
 }
 
 /// The object as a `PointerPointProperties`. Using it is an error if it isn't one.
@@ -5369,9 +5271,7 @@ public class MenuFlyoutSubItem extends MenuFlyoutItemBase {
 	}
 
 	/// `Items`.
-	public VectorOfMenuFlyoutItemBase? items {
-		get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_get_Items(self.iMenuFlyoutSubItem()));
-	}
+	public VectorOfMenuFlyoutItemBase? items { get => vectorOfMenuFlyoutItemBaseOf(IWinRT_Microsoft_UI_Xaml_Controls_IMenuFlyoutSubItem_get_Items(self.iMenuFlyoutSubItem())); }
 }
 
 /// The object as a `MenuFlyoutSubItem`. Using it is an error if it isn't one.
@@ -5543,7 +5443,8 @@ public class SliderAutomationPeerStatics extends RuntimeObject {
 			(ForeignReadView id, u64 result) => {
 				id.copyBytesAt(0, around.asked);
 				return around.ask(result);
-			}));
+			},
+		));
 		var (inside, object) = IWinRT_Microsoft_UI_Xaml_Automation_Peers_ISliderAutomationPeerFactory_CreateInstanceWithOwner(self.iSliderAutomationPeerFactory(), owner?.iSlider(), objectOfOuterSliderAutomationPeer(kept.handler));
 		around.begin(inside);
 		SliderAutomationPeer made = SliderAutomationPeer(asMicrosoft_UI_Xaml_Automation_Peers_ISliderAutomationPeer(madeObject(object, "Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer")));
@@ -5675,33 +5576,34 @@ class KeptOwnValueProvider implements IKeptHandler {
 /// Makes an object of the program that is a `Microsoft.UI.Xaml.Automation.Provider.IValueProvider`. Its functions work as long as this object is there.
 public ValueProvider makeValueProvider(@ui Function<bool()> isReadOnly, @ui Function<string()> value, @ui Function<void(string value)> setValue) {
 	KeptOwnValueProvider kept = KeptOwnValueProvider(OwnValueProvider(
-			(u64 count, u64 ids) => -2147467263,
-			(u64 result) => -2147467263,
-			(u64 result) => -2147467263,
-			(ForeignWriteView value0) => {
-				try {
-					value0.writeByteAt(0, isReadOnly() ? 1 : 0);
-					return 0;
-				} catch (IError error) {
-					return statusOf(error);
-				}
-			},
-			(u64 value0) => {
-				try {
-					return giveText(value(), value0);
-				} catch (IError error) {
-					return statusOf(error);
-				}
-			},
-			(u64 value0) => {
-				try {
-					setValue(lentText(value0));
-					return 0;
-				} catch (IError error) {
-					return statusOf(error);
-				}
-			},
-			(ForeignReadView id, u64 result) => -2147467262));
+		(u64 count, u64 ids) => -2147467263,
+		(u64 result) => -2147467263,
+		(u64 result) => -2147467263,
+		(ForeignWriteView value0) => {
+			try {
+				value0.writeByteAt(0, isReadOnly() ? 1 : 0);
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		},
+		(u64 value0) => {
+			try {
+				return giveText(value(), value0);
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		},
+		(u64 value0) => {
+			try {
+				setValue(lentText(value0));
+				return 0;
+			} catch (IError error) {
+				return statusOf(error);
+			}
+		},
+		(ForeignReadView id, u64 result) => -2147467262,
+	));
 	ValueProvider made = ValueProvider(madeObject(objectOfOwnValueProvider(kept.handler), "Microsoft.UI.Xaml.Automation.Provider.IValueProvider"));
 	made.keep(kept);
 	return made;

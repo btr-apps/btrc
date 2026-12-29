@@ -1,0 +1,15 @@
+//! Fallback backend for iOS, iPadOS, and Web where W^X JIT executable memory is unavailable.
+
+import Library.System.Memory.MemoryTypes;
+
+bool platformExecSupported() {
+	return false;
+}
+
+IExecutableBacking platformAllocExec(i64 _bytes) {
+	throw PlatformError("ExecutableMemory.allocate", kind = ErrorKind.Unsupported, detail = "W^X executable JIT memory is unsupported on this platform");
+}
+
+IArenaBacking platformAllocArena(i64 _bytes, bool _readable, bool _writable) {
+	throw PlatformError("VirtualArena.reserve", kind = ErrorKind.Unsupported, detail = "OS virtual memory arenas are unsupported on this platform");
+}

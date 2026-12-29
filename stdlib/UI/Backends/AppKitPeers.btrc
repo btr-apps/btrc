@@ -167,6 +167,23 @@ void removeScrollChildIn(HandleMap<View, NodePeer> peers, Handle<View> parent, H
 	}
 }
 
+/// Re-syncs bezel and appearance on effectively visible `NSSearchField` peers before capture
+/// so macOS 26 search fields never blank white after an ancestor hides and unhides.
+void refreshVisibleSearchFields(HandleMap<View, NodePeer> peers, AppKitColors colors, ViewTree? tree) {
+	NSAppearance? app = appearanceForTheme(colors.currentMode);
+	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
+		Handle<View> node = peers.handleAt(slot);
+		NodePeer? peer = node.isNone ? null : peers[node];
+		if (peer != null && peer.kind == ControlKind.SearchField && (tree == null || !tree.isValid(node) || isPeerShown(tree, node))) {
+			NSAppearanceCustomization_setAppearance(peer.view, app);
+			NSTextField_setBezeled(peer.view, false);
+			NSTextField_setBezeled(peer.view, true);
+			NSTextField_setDrawsBackground(peer.view, false);
+			NSView_setNeedsDisplay(peer.view, true);
+		}
+	}
+}
+
 /// Refreshes colors, glass/reduced-transparency surfaces, and form parts across all live peers.
 void refreshPeerColors(HandleMap<View, NodePeer> peers, AppKitColors colors, ViewTree? tree, bool lessTransparency, bool moreContrast) {
 	for (i64 slot = 0; slot < peers.slotCount; slot += 1) {
@@ -186,6 +203,16 @@ void refreshPeerColors(HandleMap<View, NodePeer> peers, AppKitColors colors, Vie
 		}
 		if (peer.kind == ControlKind.SearchField) {
 			NSAppearanceCustomization_setAppearance(peer.view, appearanceForTheme(colors.currentMode));
+			NSTextField_setDrawsBackground(peer.view, false);
+		}
+		if (peer.kind == ControlKind.Slider) {
+			NSSlider_setTrackFillColor(peer.view, nsColorOf(colors.colorOf(Ink.Accent)));
+		} else if (peer.kind == ControlKind.SegmentedControl) {
+			tintControl(peer.kind, peer.view, colors.ownOf(Ink.Accent), colors.currentMode);
+		} else if (peer.kind == ControlKind.Disclosure) {
+			NSButton_setContentTintColor(peer.view, nsColorOf(colors.colorOf(Ink.TextSecondary)));
+		} else if (peer.kind == ControlKind.Button && tree != null && tree.isValid(node) && tree.isChecked(node)) {
+			syncControlVisualProps(tree, node, peer.kind, peer.view, PROP_BIT_CHECKED | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND, colors, peer.content, null, lessTransparency, moreContrast);
 		}
 		if (isInteractiveAppKitControl(peer.kind)) {
 			NSView_setNeedsDisplay(peer.view, true);
@@ -201,7 +228,7 @@ void paintThemePeers(AppKitWindow? window, HandleMap<View, NodePeer> peers, AppK
 	Color? accent = colors.ownOf(Ink.Accent);
 	for peer in peers.slots {
 		if (peer != null) {
-			tintControl(peer.kind, peer.view, accent);
+			tintControl(peer.kind, peer.view, accent, colors.currentMode);
 		}
 	}
 }
@@ -341,6 +368,20 @@ void releasePeerRecord(HandleMap<View, NodePeer> peers, HandleMap<View, NodePlac
 	if (peer != null) {
 		peer.end();
 	}
+}
+
+/// Vertical midpoint of the top unified toolbar for traffic-light placement in offscreen captures.
+f64 toolbarLightCenterY(ViewTree? tree, HandleMap<View, NodePlace> places, Handle<View> windowNode) {
+	if (tree != null && tree.isValid(windowNode)) {
+		Handle<View> first = tree.firstChildOf(windowNode);
+		if (!first.isNone && tree.isValid(first) && tree.kindOf(first) == ControlKind.Toolbar) {
+			Rect? tb = places[first].rect;
+			if (tb != null && tb.height > 16.0) {
+				return tb.y + tb.height * 0.5;
+			}
+		}
+	}
+	return 14.0;
 }
 
 /// Closes every active AppKit peer and clears peer, place, and scroller tables.

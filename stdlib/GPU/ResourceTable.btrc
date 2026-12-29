@@ -4,6 +4,7 @@
 //! what a command may do with a resource, so that `GPUCommandCheck` can refuse it before a backend sees it.
 
 import Library.Core.Collections.Handle;
+import Library.GPU.Bindless;
 import Library.GPU.BindingSets;
 import Library.GPU.Device;
 import Library.GPU.DeviceLoss;
@@ -13,13 +14,26 @@ import Library.GPU.FormatSupport;
 import Library.GPU.Format;
 import Library.GPU.PassUses;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 import Library.GPU.TextureContents;
 
-/// Which stage's bindings a need is about. A compute shader has the first set for itself.
-enum BindingStage { First, Pixel }
+/// Which stage's bindings a need is about. A compute shader or mesh shader has the first set for itself,
+/// and a task/object shader uses `Task`.
+enum BindingStage { First, Pixel, Task }
+
+struct GPUQueryPoolFacts {
+	QueryKind kind;
+	i32 count;
+}
+
+struct GPUBindlessTableFacts {
+	GPUBindlessKind kind;
+	i32 capacity;
+}
 
 struct GPUSamplerFacts {
 	/// Whether it takes the mean of several texels as they are. One that compares takes it of the results.
@@ -84,7 +98,7 @@ struct GPUTextureFacts {
 		case SlotKind.Buffer:
 			return i64(slot);
 		case SlotKind.Texture:
-			return GPU_BIND_TEXTURES + i64(slot);
+			return textureBindingNumber(slot);
 		case SlotKind.Sampler:
 			return GPU_BIND_SAMPLERS + i64(slot);
 	}
@@ -135,6 +149,8 @@ class GPUPipelineFacts {
 	i32 sampleCount = 1;
 	/// Whether this is a render pipeline, and not a compute one.
 	bool draws = false;
+	/// Whether this render pipeline uses a mesh shader instead of a vertex shader.
+	bool isMesh = false;
 	bool isStrip = false;
 	bool isTriangles = true;
 	/// Why a draw can't start at another vertex or instance than 0, if the backend can't tell the shader.
@@ -142,8 +158,9 @@ class GPUPipelineFacts {
 	string? fixedInstanceBase = null;
 	/// The entry name of a shader that the device doesn't have yet.
 	string? missingShader = null;
-	/// The functions that run in the first stage and for the pixels, by name.
+	/// The functions that run in the first stage, optional task stage, and for the pixels, by name.
 	string firstShader = "";
+	string taskShader = "";
 	string pixelShader = "";
 	/// Whether a function that the program registered with the software device is among the shaders. It doesn't say what it
 	/// reads and writes, so that can be every texture that is bound.
@@ -157,6 +174,7 @@ class GPUPipelineFacts {
 	static GPUPipelineFacts ofRender(RenderPipelineDesc desc) {
 		GPUPipelineFacts facts = GPUPipelineFacts();
 		facts.draws = true;
+		facts.isMesh = desc.meshShader != null;
 		for target in desc.colorTargets {
 			facts.colorFormats.push(target.format);
 		}
@@ -170,7 +188,15 @@ class GPUPipelineFacts {
 		for attribute in desc.vertexAttributes {
 			facts.addAttribute(attribute);
 		}
-		facts.addNeeds(desc.vertexShader.reflection, BindingStage.First);
+		if (desc.meshShader != null) {
+			facts.addNeeds(desc.taskShader.reflection, BindingStage.Task);
+			facts.addNeeds(desc.meshShader.reflection, BindingStage.First);
+		} else {
+			facts.addNeeds(desc.vertexShader.reflection, BindingStage.First);
+			facts.addNeeds(desc.geometryShader.reflection, BindingStage.First);
+			facts.addNeeds(desc.tessControlShader.reflection, BindingStage.First);
+			facts.addNeeds(desc.tessEvalShader.reflection, BindingStage.First);
+		}
 		facts.addNeeds(desc.pixelShader.reflection, BindingStage.Pixel);
 		return facts;
 	}
@@ -193,7 +219,9 @@ class GPUPipelineFacts {
 		}
 		if (stage == BindingStage.Pixel) {
 			self.pixelShader = shader.name;
-		} else {
+		} else if (stage == BindingStage.Task) {
+			self.taskShader = shader.name;
+		} else if (self.firstShader.isEmpty) {
 			self.firstShader = shader.name;
 		}
 		for b in shader.bindings {
@@ -269,9 +297,14 @@ public class GPUResourceTable {
 	const HandleAllocator<GPUSampler> samplerIds = HandleAllocator<GPUSampler>();
 	const HandleAllocator<GPURenderPipeline> renderIds = HandleAllocator<GPURenderPipeline>();
 	const HandleAllocator<GPUComputePipeline> computeIds = HandleAllocator<GPUComputePipeline>();
+	const HandleAllocator<GPUQueryPool> queryPoolIds = HandleAllocator<GPUQueryPool>();
+	const HandleAllocator<GPUTimelineSemaphore> semaphoreIds = HandleAllocator<GPUTimelineSemaphore>();
+	const HandleAllocator<GPUBindlessTable> bindlessIds = HandleAllocator<GPUBindlessTable>();
 	const Vector<GPUBufferFacts> buffers = [];
 	const Vector<GPUTextureFacts> textures = [];
 	const Vector<GPUSamplerFacts> samplers = [];
+	const Vector<GPUQueryPoolFacts> queryPools = [];
+	const Vector<GPUBindlessTableFacts> bindlessTables = [];
 	/// Which parts of the textures have content.
 	const GPUTextureContents contents = GPUTextureContents();
 	/// Whether the device is lost, for everything that has this table.
@@ -322,6 +355,22 @@ public class GPUResourceTable {
 		return id;
 	}
 
+	Handle<GPUQueryPool> addQueryPool(QueryKind kind, i32 count) {
+		Handle<GPUQueryPool> id = self.queryPoolIds.allocate();
+		putAt(self.queryPools, id.slot, GPUQueryPoolFacts(kind, count));
+		return id;
+	}
+
+	Handle<GPUTimelineSemaphore> addTimelineSemaphore() {
+		return self.semaphoreIds.allocate();
+	}
+
+	Handle<GPUBindlessTable> addBindlessTable(GPUBindlessKind kind, i32 capacity) {
+		Handle<GPUBindlessTable> id = self.bindlessIds.allocate();
+		putAt(self.bindlessTables, id.slot, GPUBindlessTableFacts(kind, capacity));
+		return id;
+	}
+
 	@noThrow void removeBuffer(Handle<GPUBuffer> id) {
 		self.bufferIds.release(id);
 	}
@@ -342,6 +391,40 @@ public class GPUResourceTable {
 	@noThrow void removeComputePipeline(Handle<GPUComputePipeline> id) {
 		dropAt(self.computePipelines, self.computeIds.slotOf(id));
 		self.computeIds.release(id);
+	}
+
+	@noThrow void removeQueryPool(Handle<GPUQueryPool> id) {
+		self.queryPoolIds.release(id);
+	}
+
+	@noThrow void removeTimelineSemaphore(Handle<GPUTimelineSemaphore> id) {
+		self.semaphoreIds.release(id);
+	}
+
+	@noThrow void removeBindlessTable(Handle<GPUBindlessTable> id) {
+		self.bindlessIds.release(id);
+	}
+
+	GPUQueryPoolFacts queryPoolFacts(Handle<GPUQueryPool> id, string what) {
+		i64 slot = self.queryPoolIds.slotOf(id);
+		if (slot < 0) {
+			throw refused(self.queryPoolIds, id, what);
+		}
+		return self.queryPools[slot];
+	}
+
+	void requireTimelineSemaphore(Handle<GPUTimelineSemaphore> id, string what) {
+		if (self.semaphoreIds.slotOf(id) < 0) {
+			throw refused(self.semaphoreIds, id, what);
+		}
+	}
+
+	GPUBindlessTableFacts bindlessTableFacts(Handle<GPUBindlessTable> id, string what, i32? binding = null) {
+		i64 slot = self.bindlessIds.slotOf(id);
+		if (slot < 0) {
+			throw refused(self.bindlessIds, id, named(what, binding));
+		}
+		return self.bindlessTables[slot];
 	}
 
 	/// Notes what the device can do with the format of the new texture `id`.

@@ -239,9 +239,19 @@ public struct KeyChord {
 		return KeyChord.parse(keys)?.format(isApple) || keys;
 	}
 
-	/// How the system writes the key called `key`.
+	/// How the system writes the key called `key`, including modifier-only chords like `"Ctrl+Alt"`.
 	private static string written(string key, bool isApple) {
 		switch (key) {
+			case "ctrl", "control":
+				return isApple ? "⌃" : "Ctrl";
+			case "alt", "option", "opt":
+				return isApple ? "⌥" : "Alt";
+			case "shift":
+				return isApple ? "⇧" : "Shift";
+			case "cmd", "command", "meta", "super":
+				return isApple ? "⌘" : "Meta";
+			case "primary":
+				return isApple ? "⌘" : "Ctrl";
 			case "return", "enter":
 				return isApple ? "↩" : "Enter";
 			case "escape":

@@ -576,7 +576,7 @@ public class DrawnUIBackend implements IUIBackend, IFrameCapture, IUICapture, IU
 				if (customBg != null) {
 					painter.box(Rect(x, y, w, h), rad, customBg, borderColor, borderW, op);
 				}
-				painter.shapesWith(drawing, Rect(x, y, w, h), (ink) => self.colorOf(ink), op);
+				painter.shapesIn(drawing, Rect(x, y, w, h), self.themeMode, self.theme, op);
 			} else if (attachedImg != null) {
 				painter.picture(attachedImg, Rect(x, y, w, h), kind == ControlKind.Image ? tree.imageFitOf(handle) : ImageFit.Stretch, rad, customBg || Color(0, 0, 0, 0), borderColor, borderW, op);
 			} else if (kind == ControlKind.Image && tree.iconOf(handle) != IconKind.None) {

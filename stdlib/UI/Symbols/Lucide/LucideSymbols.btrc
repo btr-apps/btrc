@@ -1,7 +1,7 @@
 //! LucideSymbols: the icons of Lucide, by its contributors.
 
 import Library.UI.IconCatalog;
-import Library.UI.Symbols.SymbolSet;
+import Library.UI.Symbols.{OwnSymbols, SymbolSet};
 
 /// The drawings of Lucide: center lines on a grid of 24 for a pen of any width, with round ends. Those of a player, a folder and a file can be
 /// filled.
@@ -90,7 +90,7 @@ public class LucideSymbols extends SymbolSet {
 			case IconKind.Send:
 				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
-				return Symbol("");
+				return ownSymbolOf(icon, false);
 		}
 	}
 

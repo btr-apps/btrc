@@ -95,22 +95,24 @@ class Win32ControlLook {
 	/// The box of a button or a picker, which gets lighter or darker with the pointer.
 	private void box(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
 		Color? own = tree.backgroundOf(node);
+		bool isCheckedBtn = tree.kindOf(node) == ControlKind.Button && tree.isChecked(node) && own == null && !tree.isDestructive(node);
+		Color? filled = own || (isCheckedBtn ? self.colors.of(Ink.Accent) as Color? : null);
 		Color ink = self.colors.of(Ink.TextPrimary);
 		bool isIconOnly = tree.kindOf(node) == ControlKind.Button && tree.titleOf(node).isEmpty && tree.iconOf(node) != IconKind.None && !opensMenu(tree, node);
 		bool isInvalid = !wrongOf(tree, node).isEmpty;
 		f64 radius = tree.cornerRadiusOf(node);
 		f64 round = isIconOnly && radius <= DEFAULT_CORNER_RADIUS ? FULL_CORNER : radius > 0.0 ? radius : CONTROL_RADIUS;
-		if (isIconOnly && own == null && tree.borderColorOf(node) == null && !isInvalid && self.colors.theme != ThemeMode.HighContrast) {
+		if (isIconOnly && filled == null && tree.borderColorOf(node) == null && !isInvalid && self.colors.theme != ThemeMode.HighContrast) {
 			// Subtle Fluent 2 flat circular icon button that reveals its pill surface on hover/press.
 			if (state.isPressed || state.isHovered) {
 				painter.fill(area, round, ink, opacity * (state.isPressed ? 0.12 : 0.06));
 			}
 			return;
 		}
-		Color rest = own || self.colors.of(Ink.Elevated);
+		Color rest = filled || self.colors.of(Ink.Elevated);
 		Color fill = state.isPressed ? mixed(ink, 0.12, rest) : (state.isHovered ? mixed(ink, 0.06, rest) : rest);
 		painter.fill(area, round, fill, opacity);
-		if (own == null || tree.borderColorOf(node) != null || isInvalid) {
+		if (filled == null || tree.borderColorOf(node) != null || isInvalid) {
 			Color lineColor = isInvalid ? self.colors.of(Ink.Danger) : (tree.borderColorOf(node) || self.colors.of(Ink.Border));
 			painter.outline(area, round, Math.max(isInvalid ? 1.5 : 1.0, tree.borderWidthOf(node)), lineColor, opacity);
 		}
@@ -121,7 +123,8 @@ class Win32ControlLook {
 	private void button(Win32Painter painter, ViewTree tree, Handle<View> node, Rect area, ControlState state, f64 opacity) {
 		self.box(painter, tree, node, area, state, opacity);
 		bool isPlain = tree.backgroundOf(node) == null;
-		Color ink = tree.foregroundOf(node) || self.colors.of(isPlain && tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
+		bool isCheckedBtn = isPlain && tree.isChecked(node) && !tree.isDestructive(node);
+		Color ink = tree.foregroundOf(node) || self.colors.of(isCheckedBtn ? Ink.AccentForeground : isPlain && tree.isDestructive(node) ? Ink.Danger : Ink.TextPrimary);
 		f64 shown = opacity * (state.isPressed ? 0.75 : 1.0);
 		string title = tree.titleOf(node);
 		IconKind icon = tree.iconOf(node);

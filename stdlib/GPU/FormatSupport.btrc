@@ -41,6 +41,9 @@ GPUFormatSupport everyFormatSupport(GPUFormat format) {
 	if (!isDepth(format) && !isSRGB(format)) {
 		usages |= TEXTURE_USAGE_STORAGE;
 	}
+	if (format == GPUFormat.R32Uint || format == GPUFormat.R32Sint) {
+		usages |= TEXTURE_USAGE_STORAGE_ATOMIC;
+	}
 	bool mixes = !isInteger(format);
 	return GPUFormatSupport(usages, EVERY_SAMPLE_COUNT, mixes, mixes && !isDepth(format), mixes && !isDepth(format));
 }
@@ -69,8 +72,8 @@ GPUFormatSupport promisedFormatSupport(GPUFormat format) {
 
 /// The `TEXTURE_USAGE_` flags in `usages`, for an error.
 string usageFlags(u32 usages) {
-	Vector<u32> flags = [TEXTURE_USAGE_COPY_SRC, TEXTURE_USAGE_COPY_DST, TEXTURE_USAGE_SAMPLED, TEXTURE_USAGE_STORAGE, TEXTURE_USAGE_RENDER_TARGET];
-	Vector<string> names = ["COPY_SRC", "COPY_DST", "SAMPLED", "STORAGE", "RENDER_TARGET"];
+	Vector<u32> flags = [TEXTURE_USAGE_COPY_SRC, TEXTURE_USAGE_COPY_DST, TEXTURE_USAGE_SAMPLED, TEXTURE_USAGE_STORAGE, TEXTURE_USAGE_RENDER_TARGET, TEXTURE_USAGE_STORAGE_ATOMIC];
+	Vector<string> names = ["COPY_SRC", "COPY_DST", "SAMPLED", "STORAGE", "RENDER_TARGET", "STORAGE_ATOMIC"];
 	Vector<string> found = [];
 	for (i64 i = 0; i < flags.length; i += 1) {
 		if ((usages & flags[i]) != 0) {
@@ -82,6 +85,9 @@ string usageFlags(u32 usages) {
 
 /// The name of one of the `TEXTURE_USAGE_` flags in `usages`, for an error.
 string usageName(u32 usages) {
+	if ((usages & TEXTURE_USAGE_STORAGE_ATOMIC) != 0) {
+		return "STORAGE_ATOMIC";
+	}
 	if ((usages & TEXTURE_USAGE_STORAGE) != 0) {
 		return "STORAGE";
 	}

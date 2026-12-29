@@ -1,0 +1,150 @@
+//! BlobStore: content-addressed SHA-256 hashes (`BlobHash`) and an LRU-bounded immutable leaf blob store (`BlobStore`).
+
+import Library.Core.Bytes.{Hash, Hex};
+import Library.Core.Collections.WeightedCache;
+import Library.Crypto.{ConstantTime, SHA256};
+
+/// Byte length of a SHA-256 content address.
+public const i64 BLOB_HASH_BYTES = 32;
+
+/// Default memory budget of a `BlobStore` in bytes (64 MiB).
+public const i64 DEFAULT_BLOB_BUDGET_BYTES = 67108864;
+
+/// Immutable 32-byte SHA-256 content address identifying an immutable leaf blob.
+public struct BlobHash implements IFormattable, IHashable {
+	private const MemoryRange<u8> raw;
+
+	/// Wraps a defensive copy of a 32-byte SHA-256 digest.
+	public BlobHash(const MemoryRange<u8> digest) {
+		if (digest.length != BLOB_HASH_BYTES) {
+			throw InvalidArgumentError(f"BlobHash requires {BLOB_HASH_BYTES} bytes, got {digest.length}");
+		}
+		self.raw = digest.clone();
+	}
+
+	/// Computes the SHA-256 content address of `data`.
+	public static BlobHash fromBytes(const MemoryRange<u8> data) {
+		return BlobHash(SHA256.hash(data));
+	}
+
+	/// Decodes a 64-character hexadecimal string into a `BlobHash`.
+	public static BlobHash fromHex(string hex) {
+		if (hex.length != BLOB_HASH_BYTES * 2) {
+			throw InvalidArgumentError(f"BlobHash hex string must be {BLOB_HASH_BYTES * 2} characters, got {hex.length}");
+		}
+		return BlobHash(Hex.decode(hex));
+	}
+
+	/// Encodes this content address as a 64-character lowercase hexadecimal string.
+	public string toHex() {
+		return Hex.encode(self.raw);
+	}
+
+	/// Formats this content address as lowercase hexadecimal text.
+	public string toString() {
+		return self.toHex();
+	}
+
+	/// Returns a defensive copy of the 32 digest bytes.
+	public MemoryRange<u8> bytes() {
+		return self.raw.clone();
+	}
+
+	/// Constant-time equality over the 32-byte SHA-256 digest.
+	public bool operator ==(BlobHash other) {
+		return ConstantTime.equals(self.raw, other.raw);
+	}
+
+	/// Deterministic 64-bit hash code consistent with `operator ==`.
+	public u64 hashCode() {
+		return Hash.ofBytes(self.raw);
+	}
+}
+
+/// Content-addressed store of immutable byte blobs bounded by a byte budget with LRU eviction.
+public class BlobStore {
+	private WeightedCache<BlobHash, MemoryRange<u8>> cache;
+
+	/// Creates a blob store allowing at most `maxBytes` of resident blob payloads.
+	public BlobStore(i64 maxBytes = DEFAULT_BLOB_BUDGET_BYTES) {
+		if (maxBytes < 0) {
+			throw InvalidArgumentError("BlobStore maxBytes must be non-negative");
+		}
+		self.cache = WeightedCache<BlobHash, MemoryRange<u8>>(maxBytes);
+	}
+
+	/// Maximum combined byte size of blobs kept in this store.
+	@inline @realtime public i64 maxBytes { get => self.cache.maxWeight; }
+
+	/// Total payload bytes currently resident in this store.
+	@inline @realtime public i64 usedBytes { get => self.cache.totalWeight; }
+
+	/// Number of distinct blobs currently resident in this store.
+	@inline @realtime public i64 length { get => self.cache.length; }
+
+	/// Number of blobs evicted by LRU budget enforcement since creation.
+	@inline @realtime public i64 evictions { get => self.cache.evictions; }
+
+	/// Hashes `data` with SHA-256, stores a defensive copy (deduplicating identical blobs), and returns its `BlobHash`.
+	public BlobHash put(const MemoryRange<u8> data) {
+		BlobHash hash = BlobHash.fromBytes(data);
+		if (self.cache.has(hash)) {
+			MemoryRange<u8>? _touched = self.cache[hash];
+			return hash;
+		}
+		if (data.length > self.maxBytes) {
+			throw InvalidArgumentError(f"blob of {data.length} bytes exceeds BlobStore budget of {self.maxBytes} bytes");
+		}
+		self.cache.put(hash, data.clone(), data.length);
+		return hash;
+	}
+
+	/// Verifies that the SHA-256 of `data` equals `expected` before storing it; throws `InvalidArgumentError` on mismatch.
+	public void putVerified(BlobHash expected, const MemoryRange<u8> data) {
+		BlobHash actual = BlobHash.fromBytes(data);
+		if (actual != expected) {
+			throw InvalidArgumentError(f"blob integrity check failed: expected {expected.toHex()}, got {actual.toHex()}");
+		}
+		if (self.cache.has(expected)) {
+			MemoryRange<u8>? _touched = self.cache[expected];
+			return;
+		}
+		if (data.length > self.maxBytes) {
+			throw InvalidArgumentError(f"blob of {data.length} bytes exceeds BlobStore budget of {self.maxBytes} bytes");
+		}
+		self.cache.put(expected, data.clone(), data.length);
+	}
+
+	/// Returns a defensive copy of the blob addressed by `hash`, or `null` if absent. Marks the entry recently used.
+	public MemoryRange<u8>? get(BlobHash hash) {
+		MemoryRange<u8>? found = self.cache[hash];
+		return found == null ? null : found.clone();
+	}
+
+	/// Returns whether `hash` is currently resident in this store without altering LRU recency.
+	public bool has(BlobHash hash) {
+		return self.cache.has(hash);
+	}
+
+	/// Removes `hash` from this store, returning whether it was present.
+	public bool remove(BlobHash hash) {
+		return self.cache.remove(hash) != null;
+	}
+
+	/// Evicts all blobs currently held in this store.
+	public void clear() {
+		self.cache.clear();
+	}
+
+	/// Returns the deduplicated subset of `hashes` that are not currently resident in this store, preserving first-seen order.
+	public Vector<BlobHash> missing(Vector<BlobHash> hashes) {
+		Vector<BlobHash> absent = [];
+		Set<BlobHash> seen = Set<BlobHash>();
+		for hash in hashes {
+			if (!self.cache.has(hash) && seen.add(hash)) {
+				absent.push(hash);
+			}
+		}
+		return absent;
+	}
+}

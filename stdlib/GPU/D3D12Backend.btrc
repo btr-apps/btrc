@@ -3,9 +3,11 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.D3D12Copies;
 import Library.GPU.D3D12Device;
+import Library.GPU.D3D12Extras;
 import Library.GPU.D3D12Frames;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Memory;
@@ -21,6 +23,8 @@ import Library.GPU.Format;
 import Library.GPU.FrameClock;
 import Library.GPU.OpenRanges;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RawD3D12;
 import Library.GPU.RenderPassDesc;
@@ -51,6 +55,13 @@ public class D3D12Backend implements IGPUBackend {
 		// A view of a multisampled array would need another kind of table.
 		table.features.stencilReferencePerFace = false;
 		table.features.sampledMultisampledArrays = false;
+		table.features.indirectDraw = true;
+		table.features.timestampQueries = true;
+		table.features.timelineSemaphores = true;
+		table.features.bindlessResources = true;
+		table.features.meshShaders = false;
+		table.features.geometryShaders = true;
+		table.features.textureAtomics = true;
 		self.resources = table;
 		D3D12Objects made = D3D12Objects(gpu, table.uses);
 		self.finishTimes = made.submits.finishTimes;
@@ -98,16 +109,20 @@ public class D3D12Backend implements IGPUBackend {
 
 	/// Writes mapped memory directly. A write to GPU memory runs before the next submission's commands.
 	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
+		self.writeBufferRange(bufferId, at, src, 0, src.length);
+	}
+
+	public void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
 		D3D12Objects d3d = self.live();
 		D3D12BufferEntry buf = d3d.entries.buffer(bufferId);
-		if (src.isEmpty) {
+		if (byteLength <= 0) {
 			return;
 		}
 		ForeignWriteView? mapped = buf.mapped;
 		if (mapped != null && buf.heap == D3D12_HEAP_TYPE_UPLOAD) {
-			mapped.writeBytesAt(at, src);
+			mapped.writeBytesRangeAt(dstOffset, src, srcOffset, byteLength);
 		} else {
-			d3d.submits.stage(buf, at, src);
+			d3d.submits.stageRange(buf, dstOffset, src, srcOffset, byteLength);
 		}
 	}
 
@@ -141,21 +156,25 @@ public class D3D12Backend implements IGPUBackend {
 	/// Reads a buffer after the last submission that uses it. A buffer in GPU memory is copied first, which
 	/// also waits for the submissions in between: `COPY_DST | MAP_READ` buffers have no such copy.
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
+		self.readBufferRange(bufferId, at, dst, 0, dst.length);
+	}
+
+	public void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
 		D3D12Objects d3d = self.live();
 		D3D12BufferEntry buf = d3d.entries.buffer(bufferId);
-		if (dst.isEmpty) {
+		if (byteLength <= 0) {
 			return;
 		}
 		if (buf.heap != D3D12_HEAP_TYPE_DEFAULT) {
 			d3d.submits.waitForSerial(buf.sync.lastSerial);
-			self.requireMapped(buf).copyBytesRangeAt(at, dst, 0, dst.length);
+			self.requireMapped(buf).copyBytesRangeAt(srcOffset, dst, dstOffset, byteLength);
 			return;
 		}
-		D3D12BufferEntry staging = self.readbackOf(d3d, dst.length);
+		D3D12BufferEntry staging = self.readbackOf(d3d, byteLength);
 		D3D12SubmitSlot slot = d3d.submits.begin();
 		try {
 			d3d.submits.sync.nextCommand();
-			d3d.encoder.copy.bufferToBuffer(d3d.submits.recording, buf, at, staging, 0, dst.length);
+			d3d.encoder.copy.bufferToBuffer(d3d.submits.recording, buf, srcOffset, staging, 0, byteLength);
 			d3d.submits.submit(slot, 0);
 			d3d.submits.addedCopies += 1;
 		} catch (IError err) {
@@ -163,7 +182,7 @@ public class D3D12Backend implements IGPUBackend {
 			throw err;
 		}
 		d3d.submits.waitForSerial(staging.sync.lastSerial);
-		self.requireMapped(staging).copyBytesRangeAt(0, dst, 0, dst.length);
+		self.requireMapped(staging).copyBytesRangeAt(0, dst, dstOffset, byteLength);
 	}
 
 	@noThrow public void destroyBuffer(Handle<GPUBuffer> bufferId) {
@@ -345,6 +364,126 @@ public class D3D12Backend implements IGPUBackend {
 		return D3D12Swapchain(D3D12SwapchainState.open(self.live(), self.resources, desc, windowAddress(window, GPUWindowKind.Win32)));
 	}
 
+	@inline @realtime public f64 timestampPeriodNanos {
+		get {
+			D3D12Objects? d3d = self.objects;
+			return d3d == null ? 1.0 : d3d.gpu.nanosPerTick;
+		}
+	}
+
+	public Handle<GPUQueryPool> createQueryPool(QueryKind kind, i32 count, string label) {
+		D3D12Objects d3d = self.live();
+		D3D12QueryPoolEntry entry = D3D12QueryPoolEntry.create(d3d.gpu.device, kind, count);
+		Handle<GPUQueryPool> id = self.resources.addQueryPool(kind, count);
+		d3d.entries.queryPools[id] = entry;
+		return id;
+	}
+
+	@noThrow public void destroyQueryPool(Handle<GPUQueryPool> poolId) {
+		D3D12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		d3d.entries.queryPools.remove(poolId);
+		self.resources.removeQueryPool(poolId);
+	}
+
+	public Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 initialValue, string label) {
+		D3D12Objects d3d = self.live();
+		D3D12TimelineSemaphoreEntry entry = D3D12TimelineSemaphoreEntry.create(d3d.gpu.device, initialValue);
+		Handle<GPUTimelineSemaphore> id = self.resources.addTimelineSemaphore();
+		d3d.entries.semaphores[id] = entry;
+		return id;
+	}
+
+	public u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> semaphoreId) {
+		return self.live().entries.semaphore(semaphoreId).completedValue();
+	}
+
+	public void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value) {
+		self.live().entries.semaphore(semaphoreId).signalHost(value);
+	}
+
+	public bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value, i64 timeoutNanos) {
+		return self.live().entries.semaphore(semaphoreId).waitHost(value, timeoutNanos);
+	}
+
+	@noThrow public void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId) {
+		D3D12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		d3d.entries.semaphores.remove(semaphoreId);
+		self.resources.removeTimelineSemaphore(semaphoreId);
+	}
+
+	public void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.live().submits.stageTimelineOps(waits, signals);
+	}
+
+	public void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		D3D12Objects d3d = self.live();
+		d3d.submits.submitTimelineOnly(d3d.entries, waits, signals);
+	}
+
+	public Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc desc) {
+		D3D12Objects d3d = self.live();
+		D3D12BindlessTableEntry entry = D3D12BindlessTableEntry.create(d3d.gpu.device, desc);
+		Handle<GPUBindlessTable> id = self.resources.addBindlessTable(desc.kind, desc.capacity);
+		d3d.entries.bindlessTables[id] = entry;
+		return id;
+	}
+
+	public void setBindlessTexture(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUTexture> textureId) {
+		D3D12Objects d3d = self.live();
+		D3D12BindlessTableEntry tbl = d3d.entries.bindlessTable(tableId);
+		if (textureId.isNone) {
+			return;
+		}
+		D3D12TextureEntry tex = d3d.entries.texture(textureId);
+		ShaderBindingKind kind = tbl.desc.kind == GPUBindlessKind.StorageTextures ? ShaderBindingKind.StorageTexture : ShaderBindingKind.SampledTexture;
+		ID3D12Device_CopyDescriptorsSimple(d3d.gpu.device, 1, tbl.cpuAt(index), d3d.heaps.views.at(tex.viewFor(kind)), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	}
+
+	public void setBindlessBuffer(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUBuffer> bufferId, i64 offset) {
+		D3D12Objects d3d = self.live();
+		D3D12BindlessTableEntry tbl = d3d.entries.bindlessTable(tableId);
+		if (bufferId.isNone) {
+			return;
+		}
+		D3D12BufferEntry buf = d3d.entries.buffer(bufferId);
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uav = D3D12_UNORDERED_ACCESS_VIEW_DESC();
+		uav.Format = DXGI_FORMAT_R32_TYPELESS;
+		uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		uav.Buffer = D3D12_BUFFER_UAV(u64(offset / 4), u32((buf.byteLength - offset + 3) / 4), 0, 0, D3D12_BUFFER_UAV_FLAG_RAW);
+		ID3D12Device_CreateUnorderedAccessView(d3d.gpu.device, buf.resource, uav, tbl.cpuAt(index));
+	}
+
+	public void setBindlessSampler(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUSampler> samplerId) {
+		D3D12Objects d3d = self.live();
+		D3D12BindlessTableEntry tbl = d3d.entries.bindlessTable(tableId);
+		if (samplerId.isNone) {
+			return;
+		}
+		i32? slot = d3d.entries.samplers[samplerId];
+		if (slot != null) {
+			ID3D12Device_CopyDescriptorsSimple(d3d.gpu.device, 1, tbl.cpuAt(index), d3d.heaps.samplers.at(slot), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+		}
+	}
+
+	@noThrow public void destroyBindlessTable(Handle<GPUBindlessTable> tableId) {
+		D3D12Objects? d3d = self.objects;
+		if (d3d == null) {
+			return;
+		}
+		D3D12BindlessTableEntry? entry = d3d.entries.bindlessTables[tableId];
+		d3d.entries.bindlessTables.remove(tableId);
+		self.resources.removeBindlessTable(tableId);
+		if (entry != null) {
+			d3d.submits.retire(d3d.submits.lastSerial, null, null, entry.heap);
+		}
+	}
+
 	/// The submission also puts the back buffer of `frame` in the state for presenting, so `present` has nothing left
 	/// to submit.
 	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
@@ -357,7 +496,7 @@ public class D3D12Backend implements IGPUBackend {
 			if (target != null && frame != null) {
 				target.recordHandover(d3d.submits.recording, frame);
 			}
-			d3d.submits.submit(slot, fenceTicket);
+			d3d.submits.submit(slot, fenceTicket, d3d.entries);
 			self.executed += counts;
 			self.ownWork += filling;
 		} catch (IError err) {

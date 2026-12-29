@@ -1,0 +1,4 @@
+# Tests for Library.Graph (BlobStore, GraphValue, DataGraph).
+[package]
+name = "GraphTests"
+stdlib = ["Library.Core", "Library.Crypto", "Library.Graph", "Library.Testing"]

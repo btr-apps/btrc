@@ -54,6 +54,8 @@ public class UISession implements IUIDriverTarget, IFrameCapture, IWriteWatcher 
 	private Handle<View> focusBefore = Handle();
 	f64 viewportW;
 	f64 viewportH;
+	/// Minimum logical window size declared via `Window.minSize(...)`, or `(0, 0)` when unconstrained.
+	public Size windowMinSize = Size();
 	/// The display that the window is on.
 	public const Display display;
 	/// The theme that the window shows. A binding that reads it follows it.

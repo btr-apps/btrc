@@ -17,10 +17,47 @@ const i32 MAX_STAGE_VARIABLES = 16;
 
 /// Checks `desc` against what WebGPU allows and what the device can do.
 void requirePipeline(RenderPipelineDesc desc, GPULimits limits, GPUFeatures features) {
-	requireShader(desc.vertexShader, GPUShaderStage.Vertex, "vertexShader");
 	requireShader(desc.pixelShader, GPUShaderStage.Pixel, "pixelShader");
-	if (desc.vertexShader == null) {
-		throw missingVertexShader();
+	bool isMesh = desc.meshShader != null;
+	if (isMesh) {
+		if (!features.meshShaders) {
+			throw InvalidArgumentError("this device has no mesh shaders");
+		}
+		if (desc.vertexShader != null) {
+			throw InvalidArgumentError("a mesh render pipeline cannot also set vertexShader");
+		}
+		if (desc.geometryShader != null || desc.tessControlShader != null || desc.tessEvalShader != null) {
+			throw InvalidArgumentError("a mesh render pipeline cannot also set geometry or tessellation shaders");
+		}
+		requireShader(desc.meshShader, GPUShaderStage.Mesh, "meshShader");
+		requireShader(desc.taskShader, GPUShaderStage.Task, "taskShader");
+	} else {
+		if (desc.taskShader != null) {
+			throw InvalidArgumentError("taskShader requires meshShader");
+		}
+		requireShader(desc.vertexShader, GPUShaderStage.Vertex, "vertexShader");
+		if (desc.vertexShader == null) {
+			throw missingVertexShader();
+		}
+		if (desc.geometryShader != null) {
+			if (!features.geometryShaders) {
+				throw InvalidArgumentError("this device has no geometry shaders");
+			}
+			requireShader(desc.geometryShader, GPUShaderStage.Geometry, "geometryShader");
+		}
+		if (desc.tessControlShader != null || desc.tessEvalShader != null) {
+			if (!features.geometryShaders) {
+				throw InvalidArgumentError("this device has no tessellation shaders");
+			}
+			if (desc.tessControlShader == null || desc.tessEvalShader == null) {
+				throw InvalidArgumentError("tessellation requires both tessControlShader and tessEvalShader");
+			}
+			requireShader(desc.tessControlShader, GPUShaderStage.TessControl, "tessControlShader");
+			requireShader(desc.tessEvalShader, GPUShaderStage.TessEval, "tessEvalShader");
+			if (desc.patchControlPoints < 1 || desc.patchControlPoints > 32) {
+				throw InvalidArgumentError(f"patchControlPoints must be 1 to 32, not {desc.patchControlPoints}");
+			}
+		}
 	}
 	if (desc.pixelShader == null && !desc.colorTargets.isEmpty) {
 		throw InvalidArgumentError("a render pipeline with a color target needs a pixelShader");
@@ -33,9 +70,11 @@ void requirePipeline(RenderPipelineDesc desc, GPULimits limits, GPUFeatures feat
 	}
 	requireColorTargets(desc.colorTargets, limits, features);
 	requireDepthStencil(desc, features);
-	requireVertexLayout(desc, limits, features);
 	requireConstants(desc.specializationConstants, features);
-	requireInterfaces(desc, desc.vertexShader.reflection.inputs, desc.vertexShader.reflection.outputs, desc.pixelShader.reflection.inputs, desc.pixelShader.reflection.outputs);
+	if (!isMesh) {
+		requireVertexLayout(desc, limits, features);
+		requireInterfaces(desc, desc.vertexShader.reflection.inputs, desc.vertexShader.reflection.outputs, desc.pixelShader.reflection.inputs, desc.pixelShader.reflection.outputs);
+	}
 }
 
 InvalidArgumentError missingVertexShader() {
@@ -233,9 +272,10 @@ void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures featur
 	if (facts.workgroupBytes > limits.maxComputeWorkgroupStorageBytes) {
 		throw InvalidArgumentError(f"the threads of a workgroup share {facts.workgroupBytes} bytes in this shader, and the device allows {limits.maxComputeWorkgroupStorageBytes}");
 	}
-	for stage in [BindingStage.First, BindingStage.Pixel] {
+	for stage in [BindingStage.First, BindingStage.Pixel, BindingStage.Task] {
 		i32 buffers = 0;
-		i32 textures = 0;
+		i32 storageTextures = 0;
+		i32 sampledTextures = 0;
 		bool writes = false;
 		for need in facts.needs {
 			if (need.stage != stage) {
@@ -243,15 +283,20 @@ void requireStages(GPUPipelineFacts? facts, GPULimits limits, GPUFeatures featur
 			}
 			bool storageBuffer = need.kind == ShaderBindingKind.StorageBuffer;
 			bool storageTexture = need.kind == ShaderBindingKind.StorageTexture;
+			bool sampledTexture = need.kind == ShaderBindingKind.SampledTexture || need.kind == ShaderBindingKind.Texture;
 			buffers += storageBuffer ? 1 : 0;
-			textures += storageTexture ? 1 : 0;
+			storageTextures += storageTexture ? 1 : 0;
+			sampledTextures += sampledTexture ? 1 : 0;
 			writes = writes || ((storageBuffer || storageTexture) && !need.readOnly);
 			if (need.kind == ShaderBindingKind.UniformBuffer && need.byteSize > limits.maxUniformBufferBindingBytes) {
 				throw InvalidArgumentError(f"the shader's uniform block {need.slot} has {need.byteSize} bytes, and the device allows {limits.maxUniformBufferBindingBytes}");
 			}
 		}
-		if (buffers > limits.maxStorageBuffersPerStage || textures > limits.maxStorageTexturesPerStage) {
-			throw InvalidArgumentError(f"one shader uses {buffers} storage buffers and {textures} storage textures, and the device allows {limits.maxStorageBuffersPerStage} and {limits.maxStorageTexturesPerStage}");
+		if (buffers > limits.maxStorageBuffersPerStage || storageTextures > limits.maxStorageTexturesPerStage) {
+			throw InvalidArgumentError(f"one shader uses {buffers} storage buffers and {storageTextures} storage textures, and the device allows {limits.maxStorageBuffersPerStage} and {limits.maxStorageTexturesPerStage}");
+		}
+		if (sampledTextures > limits.maxSampledTexturesPerStage) {
+			throw InvalidArgumentError(f"one shader uses {sampledTextures} sampled textures, and the device allows {limits.maxSampledTexturesPerStage}");
 		}
 		if (writes && facts.draws && !(stage == BindingStage.Pixel ? features.pixelStorageWrites : features.vertexStorageWrites)) {
 			throw InvalidArgumentError(f"this device's {stage == BindingStage.Pixel ? "pixel" : "vertex"} shaders can't write to storage");

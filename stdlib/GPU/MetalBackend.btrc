@@ -2,6 +2,7 @@
 
 import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
@@ -14,8 +15,11 @@ import Library.GPU.MetalRender;
 import Library.GPU.MetalResources;
 import Library.GPU.MetalShaderCache;
 import Library.GPU.MetalSwapchain;
+import Library.GPU.MetalSync;
 import Library.GPU.MetalTransfer;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RawApplePool;
 import Library.GPU.RawMetal;
@@ -27,6 +31,7 @@ import Library.GPU.ShaderModule;
 const u64 MTL_TEXTURE_USAGE_SHADER_READ = 1;
 const u64 MTL_TEXTURE_USAGE_SHADER_WRITE = 2;
 const u64 MTL_TEXTURE_USAGE_RENDER_TARGET = 4;
+const u64 MTL_TEXTURE_USAGE_SHADER_ATOMIC = 32;
 // From Apple's table of what each GPU family can do, for Apple5 (A12) and Mac2 and later.
 const i32 MTL_MAX_TEXTURE_LAYERS = 2048;
 const i32 MTL_MAX_TEXTURE_3D_SIDE = 2048;
@@ -53,11 +58,15 @@ public class MetalBackend implements IGPUBackend {
 	MetalQueueTracker queueTracker;
 	MetalShaderCache shaderCache = MetalShaderCache();
 	MetalObjects objects;
+	MTLObject? timestampCounterSet;
 	Vector<MTLObject> libraries = [];
+	Vector<GPUTimelineOp> pendingWaits = [];
+	Vector<GPUTimelineOp> pendingSignals = [];
 	i64 cmdBuffersCount = 0;
 
-	private MetalBackend(MetalEncoder encoder, GPUAdapterInfo adapterInfo, GPULimits limits) {
+	private MetalBackend(MetalEncoder encoder, MTLObject? timestampCounterSet, GPUAdapterInfo adapterInfo, GPULimits limits) {
 		self.encoder = encoder;
+		self.timestampCounterSet = timestampCounterSet;
 		self.queueTracker = encoder.batch.tracker;
 		self.adapterInfo = adapterInfo;
 		self.limits = limits;
@@ -68,6 +77,13 @@ public class MetalBackend implements IGPUBackend {
 		table.features.multisampledArrays = encoder.gpu.layersSamples;
 		table.features.sampledMultisampledArrays = encoder.gpu.layersSamples;
 		table.features.borderColors = encoder.gpu.hasBorders;
+		table.features.indirectDraw = true;
+		table.features.timestampQueries = encoder.gpu.hasTimestamps;
+		table.features.timelineSemaphores = true;
+		table.features.bindlessResources = encoder.gpu.hasBindless;
+		table.features.meshShaders = encoder.gpu.supportsMesh;
+		table.features.geometryShaders = false;
+		table.features.textureAtomics = encoder.gpu.hasTextureAtomics;
 		self.resources = table;
 		self.objects = encoder.objects;
 	}
@@ -76,7 +92,7 @@ public class MetalBackend implements IGPUBackend {
 		i64 maxBytes = i64(Math.min(MTLDevice_maxBufferLength(dev), u64(I64_MAX)));
 		MTLSize most = MTLDevice_maxThreadsPerThreadgroup(dev);
 		// Apple states no smaller number for the product than for a side.
-		return GPULimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxStorageBuffersPerStage = MTL_BIND_SLOTS, maxStorageTexturesPerStage = MTL_BIND_SLOTS, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes, maxStorageBufferBindingBytes = maxBytes, maxComputeWorkgroupStorageBytes = i64(MTLDevice_maxThreadgroupMemoryLength(dev)));
+		return GPULimits(maxBytes, gpu.maxTextureSide, MTL_MAX_TEXTURE_LAYERS, MTL_UNIFORM_OFFSET_ALIGNMENT, MTL_STORAGE_OFFSET_ALIGNMENT, MTL_ROW_PITCH_ALIGNMENT, MTL_BIND_SLOTS, i32(MTL_VERTEX_BUFFERS), i32(most.width), i32(most.height), i32(most.depth), i32(Math.max(most.width, Math.max(most.height, most.depth))), MTL_MAX_WORKGROUPS, MTL_COLOR_ATTACHMENTS, MTL_MAX_TEXTURE_3D_SIDE, maxStorageBuffersPerStage = MTL_BIND_SLOTS, maxStorageTexturesPerStage = MTL_BIND_SLOTS, maxSampledTexturesPerStage = gpu.maxTextureSlots, maxColorAttachmentBytesPerSample = gpu.maxTargetBytes, maxStorageBufferBindingBytes = maxBytes, maxComputeWorkgroupStorageBytes = i64(MTLDevice_maxThreadgroupMemoryLength(dev)));
 	}
 
 	/// Opens the system's GPU.
@@ -92,10 +108,11 @@ public class MetalBackend implements IGPUBackend {
 				throw StateError("Metal gave no command queue");
 			}
 			string name = NSString_UTF8String(MTLDevice_name(device)) || "Apple Metal GPU";
-			MetalFacts gpu = MetalFacts(device);
+			MTLObject? tsSet = findMetalTimestampCounterSet(device);
+			MetalFacts gpu = MetalFacts(device, tsSet != null);
 			MetalEncoder encoder = MetalEncoder(device, gpu, MetalObjects(), MetalCommandBatch(MetalQueueTracker(queue)));
 			GPUAdapterInfo info = GPUAdapterInfo(name, "Apple", GPUBackendKind.Metal, isSoftware = false, unifiedMemory = MTLDevice_hasUnifiedMemory(device));
-			return MetalBackend(encoder, info, MetalBackend.readLimits(device, gpu));
+			return MetalBackend(encoder, tsSet, info, MetalBackend.readLimits(device, gpu));
 		} finally {
 			drainPool(pool);
 		}
@@ -173,11 +190,11 @@ public class MetalBackend implements IGPUBackend {
 			throw StateError("Metal doesn't tell what the function of the compute pipeline reads");
 		}
 		Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-		u64 bytes = addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), BindingStage.First);
+		bool readsBytes = addMetalNeeds(found, MTLComputePipelineReflection_bindings(reflection), BindingStage.First);
 		self.shaderCache.addSampling(found, shader, BindingStage.First);
 		facts.compiled(found);
 		facts.workgroupBytes = i64(MTLComputePipelineState_staticThreadgroupMemoryLength(pso));
-		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, bytes, x, y, z);
+		MetalComputePipelineEntry entry = MetalComputePipelineEntry(pso, facts, readsBytes, x, y, z);
 		Handle<GPUComputePipeline> id = self.resources.addComputePipeline(facts);
 		self.objects.computePipelines[id] = entry;
 		return id;
@@ -205,6 +222,13 @@ public class MetalBackend implements IGPUBackend {
 		self.objects.buffer(bufferId).memory.asWriteView().writeBytesAt(at, src);
 	}
 
+	public void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		self.requireOpen("write a buffer");
+		if (byteLength > 0) {
+			self.objects.buffer(bufferId).memory.asWriteView().writeBytesRangeAt(dstOffset, src, srcOffset, byteLength);
+		}
+	}
+
 	/// The range keeps the Metal buffer, and with it the memory.
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		self.requireOpen("map a buffer");
@@ -218,6 +242,15 @@ public class MetalBackend implements IGPUBackend {
 		self.queueTracker.waitForCommit(entry.lastCommit);
 		if (!dst.isEmpty) {
 			entry.memory.asWriteView().copyBytesRangeAt(at, dst, 0, dst.length);
+		}
+	}
+
+	public void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
+		self.requireOpen("read a buffer");
+		MetalBufferEntry entry = self.objects.buffer(bufferId);
+		self.queueTracker.waitForCommit(entry.lastCommit);
+		if (byteLength > 0) {
+			entry.memory.asWriteView().copyBytesRangeAt(srcOffset, dst, dstOffset, byteLength);
 		}
 	}
 
@@ -247,6 +280,9 @@ public class MetalBackend implements IGPUBackend {
 		u64 usage = MTL_TEXTURE_USAGE_SHADER_READ;
 		if ((desc.usage & TEXTURE_USAGE_STORAGE) != 0) {
 			usage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
+		}
+		if ((desc.usage & TEXTURE_USAGE_STORAGE_ATOMIC) != 0) {
+			usage |= MTL_TEXTURE_USAGE_SHADER_WRITE | MTL_TEXTURE_USAGE_SHADER_ATOMIC;
 		}
 		// A new depth texture gets its zeros from a render pass.
 		if ((desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0 || isDepth(desc.format)) {
@@ -331,7 +367,7 @@ public class MetalBackend implements IGPUBackend {
 		MetalEncoder open = self.requireOpen("create sampler");
 		PoolRef? pool = pushPool();
 		try {
-			MTLObject made = buildMetalSampler(open.device, desc);
+			MTLObject made = buildMetalSampler(open.device, desc, open.gpu.hasBindless);
 			Handle<GPUSampler> id = self.resources.addSampler(desc);
 			self.objects.samplers[id] = made;
 			return id;
@@ -410,17 +446,156 @@ public class MetalBackend implements IGPUBackend {
 		return self.createMetalSwapchain(desc, windowAddress(window, GPUWindowKind.MetalLayer));
 	}
 
+	@inline @realtime public f64 timestampPeriodNanos { get => 1.0; }
+
+	public Handle<GPUQueryPool> createQueryPool(QueryKind kind, i32 count, string label) {
+		MetalEncoder open = self.requireOpen("create query pool");
+		MTLObject? tsSet = self.timestampCounterSet;
+		if (tsSet == null) {
+			throw InvalidArgumentError("Metal GPU does not expose the timestamp counter set");
+		}
+		PoolRef? pool = pushPool();
+		try {
+			MetalQueryPoolEntry entry = MetalQueryPoolEntry.create(open.device, tsSet, kind, count);
+			Handle<GPUQueryPool> id = self.resources.addQueryPool(kind, count);
+			self.objects.queryPools[id] = entry;
+			return id;
+		} finally {
+			drainPool(pool);
+		}
+	}
+
+	@noThrow public void destroyQueryPool(Handle<GPUQueryPool> poolId) {
+		PoolRef? pool = pushPool();
+		self.objects.queryPools.remove(poolId);
+		drainPool(pool);
+		self.resources.removeQueryPool(poolId);
+	}
+
+	public Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 initialValue, string label) {
+		MetalEncoder open = self.requireOpen("create timeline semaphore");
+		PoolRef? pool = pushPool();
+		try {
+			MetalTimelineSemaphoreEntry entry = MetalTimelineSemaphoreEntry.create(open.device, initialValue);
+			Handle<GPUTimelineSemaphore> id = self.resources.addTimelineSemaphore();
+			self.objects.semaphores[id] = entry;
+			return id;
+		} finally {
+			drainPool(pool);
+		}
+	}
+
+	public u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> semaphoreId) {
+		self.requireOpen("read timeline semaphore value");
+		return self.objects.semaphore(semaphoreId).completedValue();
+	}
+
+	public void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value) {
+		self.requireOpen("signal timeline semaphore");
+		self.objects.semaphore(semaphoreId).signalHost(value);
+	}
+
+	public bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value, i64 timeoutNanos) {
+		self.requireOpen("wait on timeline semaphore");
+		return self.objects.semaphore(semaphoreId).waitHost(value, timeoutNanos);
+	}
+
+	@noThrow public void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId) {
+		PoolRef? pool = pushPool();
+		self.objects.semaphores.remove(semaphoreId);
+		drainPool(pool);
+		self.resources.removeTimelineSemaphore(semaphoreId);
+	}
+
+	public void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.pendingWaits.clear();
+		self.pendingSignals.clear();
+		for op in waits {
+			self.pendingWaits.push(op);
+		}
+		for op in signals {
+			self.pendingSignals.push(op);
+		}
+	}
+
+	public void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		if (waits.isEmpty && signals.isEmpty) {
+			return;
+		}
+		MetalEncoder open = self.requireOpen("submit timeline operations");
+		PoolRef? pool = pushPool();
+		try {
+			open.batch.begin();
+			for op in waits {
+				open.batch.encodeWaitEvent(self.objects.semaphore(op.semaphore).event, op.value);
+			}
+			for op in signals {
+				open.batch.encodeSignalEvent(self.objects.semaphore(op.semaphore).event, op.value);
+			}
+			if (open.batch.commit(self.queueTracker.completedFence, null, false)) {
+				self.cmdBuffersCount += 1;
+			}
+		} finally {
+			open.batch.abort();
+			drainPool(pool);
+		}
+	}
+
+	public Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc desc) {
+		MetalEncoder open = self.requireOpen("create bindless table");
+		if (!open.gpu.hasBindless) {
+			throw InvalidArgumentError("Metal GPU does not support Tier 2 argument buffers for bindless tables");
+		}
+		PoolRef? pool = pushPool();
+		try {
+			MetalBindlessTableEntry entry = MetalBindlessTableEntry.create(open.device, desc);
+			Handle<GPUBindlessTable> id = self.resources.addBindlessTable(desc.kind, desc.capacity);
+			self.objects.bindlessTables[id] = entry;
+			return id;
+		} finally {
+			drainPool(pool);
+		}
+	}
+
+	public void setBindlessTexture(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUTexture> textureId) {
+		self.requireOpen("update bindless texture");
+		MTLObject? tex = textureId.isNone ? null : self.objects.texture(textureId).live();
+		self.objects.bindlessTable(tableId).setTexture(index, tex);
+	}
+
+	public void setBindlessBuffer(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUBuffer> bufferId, i64 offset) {
+		self.requireOpen("update bindless buffer");
+		MTLObject? buf = bufferId.isNone ? null : self.objects.buffer(bufferId).buffer;
+		self.objects.bindlessTable(tableId).setBuffer(index, buf, offset);
+	}
+
+	public void setBindlessSampler(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUSampler> samplerId) {
+		self.requireOpen("update bindless sampler");
+		MTLObject? smp = samplerId.isNone ? null : self.objects.sampler(samplerId);
+		self.objects.bindlessTable(tableId).setSampler(index, smp);
+	}
+
+	@noThrow public void destroyBindlessTable(Handle<GPUBindlessTable> tableId) {
+		PoolRef? pool = pushPool();
+		self.objects.bindlessTables.remove(tableId);
+		drainPool(pool);
+		self.resources.removeBindlessTable(tableId);
+	}
+
 	@noThrow public void closeBackend() {
 		if (self.isClosed) {
 			return;
 		}
 		PoolRef? pool = pushPool();
 		self.encoder = null;
+		self.timestampCounterSet = null;
 		self.queueTracker.close();
 		self.objects.close();
 		self.shaderCache.clear();
 		try {
 			self.libraries.clear();
+			self.pendingWaits.clear();
+			self.pendingSignals.clear();
 		} catch (IError ignored) {}
 		drainPool(pool);
 	}
@@ -431,8 +606,14 @@ public class MetalBackend implements IGPUBackend {
 		PoolRef? pool = pushPool();
 		try {
 			open.batch.begin();
+			for op in self.pendingWaits {
+				open.batch.encodeWaitEvent(self.objects.semaphore(op.semaphore).event, op.value);
+			}
 			GPUCounts filling = zeros == null ? GPUCounts() : open.encode(zeros);
 			GPUCounts counts = open.encode(cmdBuf);
+			for op in self.pendingSignals {
+				open.batch.encodeSignalEvent(self.objects.semaphore(op.semaphore).event, op.value);
+			}
 			MetalSwapchainState? chain = frame != null ? self.objects.swapchains[frame.textureId] : null;
 			MTLObject? drawable = frame != null ? chain?.takeDrawable(frame) : null;
 			if (open.batch.commit(fenceTicket, drawable, chain.isWithWindow == true)) {
@@ -441,6 +622,8 @@ public class MetalBackend implements IGPUBackend {
 			self.executed += counts;
 			self.added += filling;
 		} finally {
+			self.pendingWaits.clear();
+			self.pendingSignals.clear();
 			open.batch.abort();
 			drainPool(pool);
 		}

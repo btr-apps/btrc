@@ -1,0 +1,7 @@
+//! Test runner entry point for Library.Net.Session.
+
+import Library.Testing.TestProgram;
+
+i32 main(Vector<string> args) {
+	return TestProgram.run(@tests(), args);
+}

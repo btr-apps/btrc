@@ -2,10 +2,10 @@
 
 /// Canonical cross-platform studio and system icons. `Library` is all the music that a person has, and `Playlist` a list of songs. `ChevronUpDown` says that one of
 /// several things is chosen here, on the control of a picker.
-public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28, Star = 29, Heart = 30, Filter = 31, Sort = 32, ChevronLeft = 33, Chat = 34, Sparkles = 35, Send = 36 }
+public enum IconKind : u8 { None = 0, Play = 1, Pause = 2, Stop = 3, Record = 4, Undo = 5, Redo = 6, Search = 7, Settings = 8, Folder = 9, File = 10, Save = 11, Export = 12, Add = 13, Remove = 14, Trash = 15, Close = 16, Check = 17, Warning = 18, Error = 19, Info = 20, ChevronRight = 21, ChevronDown = 22, Sidebar = 23, Inspector = 24, Library = 25, Album = 26, Playlist = 27, ChevronUpDown = 28, Star = 29, Heart = 30, Filter = 31, Sort = 32, ChevronLeft = 33, Chat = 34, Sparkles = 35, Send = 36, Loop = 37, Rewind = 38, Forward = 39, Sliders = 40, Wand = 41, Crop = 42, Photo = 43, Clock = 44, Share = 45, Duplicate = 46, Restart = 47, Terminal = 48, Display = 49, Keyboard = 50, Usb = 51, Speaker = 52, SpeakerMuted = 53, Camera = 54, Grid = 55, Waveform = 56, Cpu = 57, HardDrive = 58 }
 
 /// The last of them, for a loop over all.
-public const IconKind LAST_ICON = IconKind.Send;
+public const IconKind LAST_ICON = IconKind.HardDrive;
 
 struct IconNames {
 	string sfSymbol;
@@ -58,7 +58,7 @@ struct IconNames {
 		case IconKind.Error:
 			return IconNames("xmark.octagon.fill", "EA39", "dialog-error", "error", "M5 2H11L14 5V11L11 14H5L2 11V5Z");
 		case IconKind.Info:
-			return IconNames("info.circle.fill", "E946", "dialog-information", "info", "M8 2a6 6 0 1 0 0 12a6 6 0 1 0 0-12ZM8 7V11M8 5V5.5");
+			return IconNames("info.circle", "E946", "dialog-information", "info", "M8 2a6 6 0 1 0 0 12a6 6 0 1 0 0-12ZM8 7V11M8 5V5.5");
 		case IconKind.ChevronRight:
 			return IconNames("chevron.right", "E76C", "go-next", "chevron_right", "M6 3L11 8L6 13");
 		case IconKind.ChevronDown:
@@ -93,6 +93,50 @@ struct IconNames {
 			return IconNames("sparkles", "E734", "starred", "auto_awesome", "M7 2L8.5 6.5L13 8L8.5 9.5L7 14L5.5 9.5L1 8L5.5 6.5ZM12.5 1.5L13.2 3.3L15 4L13.2 4.7L12.5 6.5L11.8 4.7L10 4L11.8 3.3Z");
 		case IconKind.Send:
 			return IconNames("paperplane.fill", "E724", "mail-send", "send", "M2 3L14 8L2 13L4.5 8Z");
+		case IconKind.Loop:
+			return IconNames("repeat", "E8EE", "media-playlist-repeat", "repeat", "M3 6H12L10 4M13 10H4L6 12");
+		case IconKind.Rewind:
+			return IconNames("backward.fill", "EB9E", "media-seek-backward", "fast_rewind", "M8 4L2 8L8 12ZM14 4L8 8L14 12Z");
+		case IconKind.Forward:
+			return IconNames("forward.fill", "EB9D", "media-seek-forward", "fast_forward", "M2 4L8 8L2 12ZM8 4L14 8L8 12Z");
+		case IconKind.Sliders:
+			return IconNames("slider.horizontal.3", "E9E9", "preferences-other", "tune", "M2 4H14M5 2V6M2 8H14M11 6V10M2 12H14M7 10V14");
+		case IconKind.Wand:
+			return IconNames("wand.and.stars", "E734", "tools-wizard", "auto_fix_high", "M3 13L11 5M10 3V5M13 6H11M8 2L8.5 3.5");
+		case IconKind.Crop:
+			return IconNames("crop", "E7A8", "transform-crop", "crop", "M5 2V11H14M2 5H11V14");
+		case IconKind.Photo:
+			return IconNames("photo.fill", "EB9F", "image-x-generic", "photo", "M2 3H14V13H2ZM3 11L6 8L9 10L11 8L13 11");
+		case IconKind.Clock:
+			return IconNames("clock", "E823", "document-open-recent", "schedule", "M8 2a6 6 0 1 0 0 12a6 6 0 1 0 0-12ZM8 5V8L10.5 9.5");
+		case IconKind.Share:
+			return IconNames("person.2.fill", "E716", "system-users", "group", "M6 7a2.5 2.5 0 1 0 0-5a2.5 2.5 0 1 0 0 5ZM2 13a4 4 0 0 1 8 0M11 7.5a2 2 0 1 0 0-4M11.5 9.5a3 3 0 0 1 2.5 3.5");
+		case IconKind.Duplicate:
+			return IconNames("plus.square.on.square", "E8C8", "edit-copy", "content_copy", "M5 2H14V11H5ZM2 5V14H11");
+		case IconKind.Restart:
+			return IconNames("arrow.clockwise", "E72C", "view-refresh", "refresh", "M13 8a5 5 0 1 1-1.5-3.5L13 3V7H9");
+		case IconKind.Terminal:
+			return IconNames("terminal.fill", "E756", "utilities-terminal", "terminal", "M2 3H14V13H2ZM4.5 6.5L7 8.5L4.5 10.5M8.5 10.5H11.5");
+		case IconKind.Display:
+			return IconNames("display", "E7F4", "video-display", "desktop_windows", "M2 3H14V10.5H2ZM6 13H10M8 10.5V13");
+		case IconKind.Keyboard:
+			return IconNames("keyboard", "E765", "input-keyboard", "keyboard", "M2 4H14V12H2ZM4 7H5M7 7H8M10 7H12M5 10H11");
+		case IconKind.Usb:
+			return IconNames("cable.connector.horizontal", "ECF0", "drive-removable-media-usb", "usb", "M8 2V14M8 2L6 4H10ZM8 9L5 7V5M8 10L11 8V6");
+		case IconKind.Speaker:
+			return IconNames("speaker.wave.2.fill", "E767", "audio-volume-high", "volume_up", "M2 6H5L9 3V13L5 10H2ZM11.5 5.5a3.5 3.5 0 0 1 0 5");
+		case IconKind.SpeakerMuted:
+			return IconNames("speaker.slash.fill", "E74F", "audio-volume-muted", "volume_off", "M2 6H5L9 3V13L5 10H2ZM11 6L14 10M14 6L11 10");
+		case IconKind.Camera:
+			return IconNames("camera.fill", "E722", "camera-photo", "photo_camera", "M2 5H5L6.5 3H9.5L11 5H14V13H2ZM8 7a2 2 0 1 0 0 4a2 2 0 1 0 0-4Z");
+		case IconKind.Grid:
+			return IconNames("square.grid.2x2.fill", "F0E2", "view-grid", "grid_view", "M2 2H7V7H2ZM9 2H14V7H9ZM2 9H7V14H2ZM9 9H14V14H9Z");
+		case IconKind.Waveform:
+			return IconNames("waveform", "E994", "audio-x-generic", "graphic_eq", "M2 8V8M4.5 5V11M7 3V13M9.5 6V10M12 4V12M14 7V9");
+		case IconKind.Cpu:
+			return IconNames("cpu", "E950", "computer", "memory", "M4 4H12V12H4ZM6 2V4M10 2V4M6 12V14M10 12V14M2 6H4M2 10H4M12 6H14M12 10H14");
+		case IconKind.HardDrive:
+			return IconNames("internaldrive.fill", "EDA2", "drive-harddisk", "storage", "M2 5H14V12H2ZM4 9.5H5.5M11 9.5H12");
 	}
 }
 
@@ -173,6 +217,50 @@ struct IconNames {
 			return "Sparkles";
 		case IconKind.Send:
 			return "Send";
+		case IconKind.Loop:
+			return "Loop";
+		case IconKind.Rewind:
+			return "Rewind";
+		case IconKind.Forward:
+			return "Forward";
+		case IconKind.Sliders:
+			return "Sliders";
+		case IconKind.Wand:
+			return "Wand";
+		case IconKind.Crop:
+			return "Crop";
+		case IconKind.Photo:
+			return "Photo";
+		case IconKind.Clock:
+			return "Clock";
+		case IconKind.Share:
+			return "Share";
+		case IconKind.Duplicate:
+			return "Duplicate";
+		case IconKind.Restart:
+			return "Restart";
+		case IconKind.Terminal:
+			return "Terminal";
+		case IconKind.Display:
+			return "Display";
+		case IconKind.Keyboard:
+			return "Keyboard";
+		case IconKind.Usb:
+			return "Usb";
+		case IconKind.Speaker:
+			return "Speaker";
+		case IconKind.SpeakerMuted:
+			return "SpeakerMuted";
+		case IconKind.Camera:
+			return "Camera";
+		case IconKind.Grid:
+			return "Grid";
+		case IconKind.Waveform:
+			return "Waveform";
+		case IconKind.Cpu:
+			return "Cpu";
+		case IconKind.HardDrive:
+			return "HardDrive";
 	}
 }
 
@@ -251,6 +339,50 @@ public IconKind iconKindNamed(string name) {
 			return IconKind.Sparkles;
 		case "send":
 			return IconKind.Send;
+		case "loop":
+			return IconKind.Loop;
+		case "rewind":
+			return IconKind.Rewind;
+		case "forward":
+			return IconKind.Forward;
+		case "sliders":
+			return IconKind.Sliders;
+		case "wand":
+			return IconKind.Wand;
+		case "crop":
+			return IconKind.Crop;
+		case "photo":
+			return IconKind.Photo;
+		case "clock":
+			return IconKind.Clock;
+		case "share":
+			return IconKind.Share;
+		case "duplicate":
+			return IconKind.Duplicate;
+		case "restart":
+			return IconKind.Restart;
+		case "terminal":
+			return IconKind.Terminal;
+		case "display":
+			return IconKind.Display;
+		case "keyboard":
+			return IconKind.Keyboard;
+		case "usb":
+			return IconKind.Usb;
+		case "speaker":
+			return IconKind.Speaker;
+		case "speakermuted":
+			return IconKind.SpeakerMuted;
+		case "camera":
+			return IconKind.Camera;
+		case "grid":
+			return IconKind.Grid;
+		case "waveform":
+			return IconKind.Waveform;
+		case "cpu":
+			return IconKind.Cpu;
+		case "harddrive":
+			return IconKind.HardDrive;
 		default:
 			return IconKind.None;
 	}

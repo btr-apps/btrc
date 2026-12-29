@@ -1,0 +1,228 @@
+//! Access: interest-management visibility filters (`IInterestFilter`, `SpatialInterestFilter`) and independent `PerActorHistory`.
+
+/// Determines whether `viewer` is permitted to receive replicated updates about `target`.
+public interface IInterestFilter<TViewer, TTarget> {
+	/// Returns `true` if `target` should be replicated to `viewer`, or `false` to omit it from the wire entirely.
+	bool canSee(TViewer viewer, TTarget target);
+}
+
+/// 3D world-space coordinate for spatial interest management.
+public struct SpatialPoint {
+	/// X coordinate in world units (meters).
+	public const f64 x;
+	/// Y coordinate in world units (meters).
+	public const f64 y;
+	/// Z coordinate in world units (meters).
+	public const f64 z;
+
+	/// Constructs a 3D point.
+	@noThrow @realtime public SpatialPoint(f64 x = 0.0, f64 y = 0.0, f64 z = 0.0) {
+		self.x = x;
+		self.y = y;
+		self.z = z;
+	}
+
+	/// Returns squared Euclidean distance to `other` without a square root.
+	@inline @realtime public f64 distanceSquaredTo(SpatialPoint other) {
+		f64 dx = self.x - other.x;
+		f64 dy = self.y - other.y;
+		f64 dz = self.z - other.z;
+		return dx * dx + dy * dy + dz * dz;
+	}
+
+	/// Returns Euclidean distance to `other`.
+	@inline @realtime public f64 distanceTo(SpatialPoint other) {
+		return Math.sqrt(self.distanceSquaredTo(other));
+	}
+}
+
+/// Visibility metadata describing an actor in 3D space for `SpatialInterestFilter`.
+public struct SpatialActor {
+	/// Unique actor identifier.
+	public const string actorId;
+	/// Current world-space position.
+	public const SpatialPoint position;
+	/// Whether this actor is currently stealthed from non-allied observers.
+	public const bool stealthed;
+	/// Optional party/raid/team identifier whose members can always see stealthed allies within range.
+	public const string groupId;
+	/// Whether this actor can detect stealthed targets even outside their group.
+	public const bool canDetectStealth;
+
+	/// Constructs a `SpatialActor`.
+	public SpatialActor(string actorId, SpatialPoint position, bool stealthed = false, string groupId = "", bool canDetectStealth = false) {
+		self.actorId = actorId;
+		self.position = position;
+		self.stealthed = stealthed;
+		self.groupId = groupId;
+		self.canDetectStealth = canDetectStealth;
+	}
+}
+
+/// Radius- and stealth-aware 3D interest filter ensuring out-of-range or hidden entities are never replicated over the wire.
+public class SpatialInterestFilter implements IInterestFilter<SpatialActor, SpatialActor> {
+	/// Maximum visibility distance in world units.
+	public const f64 maxRadius;
+	private const f64 maxRadiusSquared;
+	private Function<bool(SpatialActor, SpatialActor)>? extraPredicate;
+
+	/// Creates a spatial interest filter with `maxRadius` and an optional additional visibility predicate.
+	public SpatialInterestFilter(f64 maxRadius, Function<bool(SpatialActor, SpatialActor)>? predicate = null) {
+		if (!Math.isFinite(maxRadius) || maxRadius < 0.0) {
+			throw InvalidArgumentError("SpatialInterestFilter maxRadius must be finite and non-negative");
+		}
+		self.maxRadius = maxRadius;
+		self.maxRadiusSquared = maxRadius * maxRadius;
+		self.extraPredicate = predicate;
+	}
+
+	/// Returns `true` when `target` is within `maxRadius`, passes stealth/group visibility, and satisfies any extra predicate.
+	public bool canSee(SpatialActor viewer, SpatialActor target) {
+		if (viewer.actorId == target.actorId) {
+			return true;
+		}
+		if (viewer.position.distanceSquaredTo(target.position) > self.maxRadiusSquared) {
+			return false;
+		}
+		if (target.stealthed && !viewer.canDetectStealth) {
+			bool sameGroup = !viewer.groupId.isEmpty && viewer.groupId == target.groupId;
+			if (!sameGroup) {
+				return false;
+			}
+		}
+		Function<bool(SpatialActor, SpatialActor)>? pred = self.extraPredicate;
+		if (pred != null && !pred(viewer, target)) {
+			return false;
+		}
+		return true;
+	}
+}
+
+struct HistoryAction {
+	string label;
+	Function<void()> undoFn;
+	Function<void()> redoFn;
+
+	HistoryAction(string label, Function<void()> undoFn, Function<void()> redoFn) {
+		self.label = label;
+		self.undoFn = undoFn;
+		self.redoFn = redoFn;
+	}
+}
+
+class ActorHistoryStack {
+	Vector<HistoryAction> undoStack = [];
+	Vector<HistoryAction> redoStack = [];
+
+	ActorHistoryStack() {}
+}
+
+/// Independent per-actor undo and redo stacks so collaborative participants never undo another actor's work.
+public class PerActorHistory {
+	private Map<string, ActorHistoryStack> actors = Map<string, ActorHistoryStack>();
+
+	/// Maximum undo actions retained per actor.
+	public const i64 maxEntriesPerActor;
+
+	/// Creates a per-actor history retaining up to `maxEntriesPerActor` undo steps per actor.
+	public PerActorHistory(i64 maxEntriesPerActor = 256) {
+		if (maxEntriesPerActor <= 0) {
+			throw InvalidArgumentError("PerActorHistory maxEntriesPerActor must be positive");
+		}
+		self.maxEntriesPerActor = maxEntriesPerActor;
+	}
+
+	private ActorHistoryStack stackFor(string actorId) {
+		ActorHistoryStack? existing = self.actors[actorId];
+		if (existing != null) {
+			return existing;
+		}
+		ActorHistoryStack created = ActorHistoryStack();
+		self.actors[actorId] = created;
+		return created;
+	}
+
+	/// Records an undoable step for `actorId`, clearing only `actorId`'s redo stack.
+	public void record(string actorId, string label, Function<void()> undoFn, Function<void()> redoFn) {
+		if (actorId.isEmpty) {
+			throw InvalidArgumentError("PerActorHistory actorId must not be empty");
+		}
+		ActorHistoryStack stack = self.stackFor(actorId);
+		stack.undoStack.push(HistoryAction(label, undoFn, redoFn));
+		if (stack.undoStack.length > self.maxEntriesPerActor) {
+			stack.undoStack.removeAt(0);
+		}
+		stack.redoStack.clear();
+	}
+
+	/// Undoes the most recent action recorded for `actorId`, returning `false` when its stack is empty.
+	public bool undo(string actorId) {
+		ActorHistoryStack? stack = self.actors[actorId];
+		if (stack == null) {
+			return false;
+		}
+		HistoryAction? action = stack.undoStack.pop();
+		if (action == null) {
+			return false;
+		}
+		action.undoFn();
+		stack.redoStack.push(action);
+		return true;
+	}
+
+	/// Redoes the most recently undone action for `actorId`, returning `false` when its redo stack is empty.
+	public bool redo(string actorId) {
+		ActorHistoryStack? stack = self.actors[actorId];
+		if (stack == null) {
+			return false;
+		}
+		HistoryAction? action = stack.redoStack.pop();
+		if (action == null) {
+			return false;
+		}
+		action.redoFn();
+		stack.undoStack.push(action);
+		return true;
+	}
+
+	/// Number of undoable steps currently stored for `actorId`.
+	public i64 undoCount(string actorId) {
+		ActorHistoryStack? stack = self.actors[actorId];
+		return stack == null ? 0 : stack.undoStack.length;
+	}
+
+	/// Number of redoable steps currently stored for `actorId`.
+	public i64 redoCount(string actorId) {
+		ActorHistoryStack? stack = self.actors[actorId];
+		return stack == null ? 0 : stack.redoStack.length;
+	}
+
+	/// Label of the next step `undo(actorId)` will revert, or `null` if none.
+	public string? lastUndoLabel(string actorId) {
+		ActorHistoryStack? stack = self.actors[actorId];
+		if (stack == null) {
+			return null;
+		}
+		HistoryAction? top = stack.undoStack.last();
+		return top == null ? null : top.label;
+	}
+
+	/// Label of the next step `redo(actorId)` will reapply, or `null` if none.
+	public string? lastRedoLabel(string actorId) {
+		ActorHistoryStack? stack = self.actors[actorId];
+		if (stack == null) {
+			return null;
+		}
+		HistoryAction? top = stack.redoStack.last();
+		return top == null ? null : top.label;
+	}
+
+	/// Clears history for `actorId`, or for all actors when `actorId == null`.
+	public void clear(string? actorId = null) {
+		if (actorId == null) {
+			self.actors.clear();
+		} else {
+			self.actors.remove(actorId);
+		}
+	}
+}

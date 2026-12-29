@@ -18,6 +18,14 @@ const f64 STEPPER_WIDTH = 15.0;
 const f64 STEPPER_GAP = 3.0;
 const f64 STEPPER_HEIGHT = 22.0;
 
+/// Keeps AppKit's shared `NSTextView` field editor aligned with `mode` and transparent over dark search/text fields.
+void themeFieldEditor(NSView? editor, ThemeMode mode) {
+	if (editor != null) {
+		NSAppearanceCustomization_setAppearance(editor, appearanceForTheme(mode));
+		NSTextField_setDrawsBackground(editor, false);
+	}
+}
+
 /// AppKit's own field for a text of this `kind`.
 NSView? makeAppKitField(ControlKind kind) {
 	switch (kind) {
@@ -25,6 +33,7 @@ NSView? makeAppKitField(ControlKind kind) {
 			NSView? search = NSSearchField_new();
 			if (search != null) {
 				NSSearchField_setSendsSearchStringImmediately(search, true);
+				NSTextField_setDrawsBackground(search, false);
 			}
 			return search;
 		case ControlKind.PasswordField:
@@ -214,7 +223,7 @@ class NumberPeer {
 	}
 
 	/// Synchronizes dirty tree properties onto both `field` and `stepper`.
-	void show(ViewTree tree, Handle<View> handle, u64 dirtyMask, AppKitColors colors, bool boldText = false) {
+	void show(ViewTree tree, Handle<View> handle, u64 dirtyMask, AppKitColors colors, bool boldText = false, f64 textScale = 1.0) {
 		if ((dirtyMask & PROP_BIT_ENABLED) != 0) {
 			bool enabled = tree.isEnabled(handle);
 			NSControl_setEnabled(self.field, enabled);
@@ -241,7 +250,7 @@ class NumberPeer {
 			NSControl_setDoubleValue(self.stepper, val);
 		}
 		if ((dirtyMask & PROP_BIT_FONT) != 0) {
-			NSFont? font = appKitFontOf(tree.fontOf(handle), boldText);
+			NSFont? font = appKitFontOf(tree.fontOf(handle), boldText, textScale);
 			if (font != null) {
 				NSControl_setFont(self.field, font);
 			}

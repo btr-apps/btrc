@@ -35,7 +35,7 @@ struct FormPart {
 
 	/// What belongs to `view` as a `kind`, or null for one without anything around it.
 	static FormPart? of(NSView view, ControlKind kind) {
-		if (kind != ControlKind.Section && kind != ControlKind.Row) {
+		if (kind != ControlKind.Section && kind != ControlKind.Row && kind != ControlKind.Toolbar) {
 			return null;
 		}
 		CALayer own = layerOf(view);
@@ -71,6 +71,8 @@ struct FormPart {
 				CALayer_setBackgroundColor(self.layer, colors.of(Ink.Elevated));
 			case ControlKind.Row:
 				CALayer_setBackgroundColor(self.layer, cgColorOf(colors.lineColor));
+			case ControlKind.Toolbar:
+				CALayer_setBackgroundColor(self.layer, colors.of(Ink.Border));
 			default:
 				CALayer_setBackgroundColor(self.layer, cgColorOf(colors.fillColor));
 				self.arrows?.show(colors);
@@ -81,6 +83,8 @@ struct FormPart {
 	void place(Size size, f64 inset) {
 		if (self.kind == ControlKind.Row) {
 			CALayer_setFrame(self.layer, CGRect(CGPoint(inset, -LINE_HEIGHT), CGSize(Math.max(0.0, size.width - 2.0 * inset), LINE_HEIGHT)));
+		} else if (self.kind == ControlKind.Toolbar) {
+			CALayer_setFrame(self.layer, CGRect(CGPoint(0.0, Math.max(0.0, size.height - LINE_HEIGHT)), CGSize(size.width, LINE_HEIGHT)));
 		} else if (self.kind == ControlKind.Picker) {
 			f64 half = PICKER_BUTTON / 2.0;
 			CALayer_setFrame(self.layer, CGRect(CGPoint(size.width - PICKER_ARROWS_AT - half, size.height / 2.0 - half), CGSize(PICKER_BUTTON, PICKER_BUTTON)));

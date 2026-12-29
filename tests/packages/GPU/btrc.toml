@@ -15,4 +15,4 @@ file = "OtherGPUsNone.btrc"
 
 [[platform.modules]]
 os = ["macos"]
-modules = ["MetalBackendTest.btrc", "MetalFeaturesTest.btrc", "MetalSceneTest.btrc", "MetalShapesTest.btrc"]
+modules = ["MetalAdvancedTest.btrc", "MetalBackendTest.btrc", "MetalFeaturesTest.btrc", "MetalSceneTest.btrc", "MetalShapesTest.btrc"]

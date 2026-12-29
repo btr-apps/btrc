@@ -1,0 +1,558 @@
+//! MMO (World of Warcraft) scenario test: ServerAuthoritative, 30% unreliable drop, real loopback DatagramMultiTransport,
+//! Ed25519 SessionTicket auth, client-side movement prediction + forced knockback reconciliation, command auth, and spatial/stealth interest filtering.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter, Bytes, Hex};
+import Library.Core.Concurrency.Task;
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Crypto.{Ed25519Keys, Errors, SystemRandom};
+import Library.Graph.GraphValue;
+import Library.Net.{ChannelStream, IPAddr, SocketAddr, TCP, Transport, UDP};
+import Library.Net.Session.{Access, Clock, Identity, Merge, MultiTransport, Session};
+import Library.Testing.{Expect, Test};
+
+struct PlayerTransform {
+	f64 x;
+	f64 y;
+
+	PlayerTransform(f64 x = 0.0, f64 y = 0.0) {
+		self.x = x;
+		self.y = y;
+	}
+}
+
+struct MoveInput {
+	f64 dx;
+	f64 dy;
+
+	MoveInput(f64 dx = 0.0, f64 dy = 0.0) {
+		self.dx = dx;
+		self.dy = dy;
+	}
+}
+
+struct PlayerPublic {
+	string actorId;
+	f64 x;
+	f64 y;
+	i64 health;
+
+	PlayerPublic(string actorId, f64 x, f64 y, i64 health) {
+		self.actorId = actorId;
+		self.x = x;
+		self.y = y;
+		self.health = health;
+	}
+}
+
+struct PlayerPrivate {
+	i64 gold;
+	string bagContents;
+
+	PlayerPrivate(i64 gold, string bagContents) {
+		self.gold = gold;
+		self.bagContents = bagContents;
+	}
+}
+
+MemoryRange<u8> encodePublicSnapshot(PlayerPublic pub) {
+	ByteWriter w = ByteWriter();
+	w.writeU32BE(u32(pub.actorId.length));
+	w.writeString(pub.actorId);
+	w.writeF64BE(pub.x);
+	w.writeF64BE(pub.y);
+	w.writeI64BE(pub.health);
+	return w.take();
+}
+
+@test void mmoTicketsAuthPredictionInterestAndLossyMemoryTransport() {
+	Ed25519SigningKey authIssuer = Ed25519SigningKey.generate();
+	Ed25519SigningKey forgedIssuer = Ed25519SigningKey.generate();
+	i64 nowSec = 1700000000;
+
+	// 1. Ed25519 SessionTicket verification: valid leader, valid member, expired, and forged.
+	TicketAuthenticator ticketAuth = TicketAuthenticator(authIssuer.publicKey());
+	SessionTicket leaderTicket = SessionTicket.sign(authIssuer, "acct-1", "thrall", ["raid_leader", "member"], ["raid:mark"], nowSec + 300);
+	SessionTicket memberTicket = SessionTicket.sign(authIssuer, "acct-2", "leeroy", ["member"], ["party:chat"], nowSec + 300);
+	SessionTicket expiredTicket = SessionTicket.sign(authIssuer, "acct-3", "old-hero", ["member"], [], nowSec - 10);
+	SessionTicket forgedTicket = SessionTicket.sign(forgedIssuer, "acct-4", "cheater", ["raid_leader"], ["raid:mark"], nowSec + 300);
+
+	Principal leader = ticketAuth.authenticate(leaderTicket.toBytes(), nowSec);
+	Principal member = ticketAuth.authenticate(memberTicket.toBytes(), nowSec);
+	Expect.equal(leader.actorId, "thrall");
+	Expect.isTrue(leader.hasRole("raid_leader"));
+	Expect.equal(member.actorId, "leeroy");
+	Expect.isFalse(member.hasRole("raid_leader"));
+
+	Expect.throws(() => {
+		ticketAuth.authenticate(expiredTicket.toBytes(), nowSec);
+	}, "expired");
+	Expect.throws(() => {
+		ticketAuth.authenticate(forgedTicket.toBytes(), nowSec);
+	}, "signature");
+
+	// Tampered ticket byte also fails signature verification.
+	MemoryRange<u8> tamperedBytes = leaderTicket.toBytes();
+	tamperedBytes[tamperedBytes.length - 1] = tamperedBytes[tamperedBytes.length - 1] ^ u8(0xFF);
+	Expect.throws(() => {
+		ticketAuth.authenticate(tamperedBytes, nowSec);
+	}, "signature");
+
+	// 2. ServerAuthoritative NetSession with default-deny write auth.
+	NetSession realm = NetSession(Topology.ServerAuthoritative, ticketAuth, "realm-server");
+	string raidIconTarget = "";
+	i64 memberHealth = 1000;
+
+	realm.registerHandler("raid.setIcon", (_principal, env, _hist) => {
+		string target = GraphValues.asText(env.args["target"]) || "";
+		string icon = GraphValues.asText(env.args["icon"]) || "";
+		raidIconTarget = f"{icon}:{target}";
+		return GraphValue.Text(raidIconTarget);
+	});
+	realm.registerHandler("player.setHealth", (_principal, env, _hist) => {
+		memberHealth = GraphValues.asInt(env.args["health"]) || memberHealth;
+		return GraphValue.Int(memberHealth);
+	});
+
+	// Before setting an authorizer, default-deny rejects even the raid leader.
+	HybridLogicalClock leaderClock = HybridLogicalClock("thrall", 1000);
+	CommandEnvelope defaultDenied = CommandEnvelope("op-0", "thrall", leaderClock.tick(1000), "raid.setIcon", {"target": GraphValue.Text("boss"), "icon": GraphValue.Text("skull")});
+	switch (realm.submit(leader, defaultDenied)) {
+		case CommandDecision.Accepted(_):
+			Expect.fail("default-deny must reject commands when no authorizer is installed");
+		case CommandDecision.Rejected(reason):
+			Expect.contains(reason, "unauthorized");
+	}
+
+	// Install server-authoritative RBAC policy: only raid_leader may set raid icons; no client may directly edit health!
+	realm.setAuthorizer((principal, env) => {
+		if (env.commandName == "raid.setIcon") {
+			return principal.hasRole("raid_leader") && principal.hasScope("raid:mark");
+		}
+		if (env.commandName == "player.setHealth") {
+			return false;
+		}
+		return false;
+	});
+
+	HybridLogicalClock memberClock = HybridLogicalClock("leeroy", 1000);
+	// Member rejected on SetRaidIcon and direct health edit.
+	switch (realm.submit(member, CommandEnvelope("op-1", "leeroy", memberClock.tick(1001), "raid.setIcon", {"target": GraphValue.Text("boss"), "icon": GraphValue.Text("skull")}))) {
+		case CommandDecision.Accepted(_):
+			Expect.fail("regular member must not set raid icon");
+		case CommandDecision.Rejected(reason):
+			Expect.contains(reason, "unauthorized");
+	}
+	switch (realm.submit(member, CommandEnvelope("op-2", "leeroy", memberClock.tick(1002), "player.setHealth", {"health": GraphValue.Int(999999)}))) {
+		case CommandDecision.Accepted(_):
+			Expect.fail("direct health edit must be rejected");
+		case CommandDecision.Rejected(_):
+			Expect.equal(memberHealth, 1000);
+	}
+	// Raid leader succeeds on SetRaidIcon.
+	switch (realm.submit(leader, CommandEnvelope("op-3", "thrall", leaderClock.tick(1003), "raid.setIcon", {"target": GraphValue.Text("onyxia"), "icon": GraphValue.Text("skull")}))) {
+		case CommandDecision.Accepted(val):
+			Expect.equal(Expect.notNull(GraphValues.asText(val)), "skull:onyxia");
+		case CommandDecision.Rejected(reason):
+			Expect.fail(f"raid leader should succeed: {reason}");
+	}
+	Expect.equal(raidIconTarget, "skull:onyxia");
+
+	// 3. Client-side movement prediction + forced server knockback reconciliation.
+	NetPredicted<PlayerTransform, MoveInput> predictor = NetPredicted<PlayerTransform, MoveInput>(PlayerTransform(0.0, 0.0));
+	Function<PlayerTransform(PlayerTransform, MoveInput)> stepMove = (state, inp) => PlayerTransform(state.x + inp.dx, state.y + inp.dy);
+	Function<bool(PlayerTransform, PlayerTransform)> samePos = (a, b) => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6;
+
+	for (u64 s = 1; s <= 5; s += 1) {
+		predictor.pushInput(s, MoveInput(2.0, 0.0), stepMove);
+	}
+	Expect.near(predictor.currentState.x, 10.0);
+	Expect.equal(predictor.pendingCount, 5);
+
+	// Server processes up to seq 3, where boss knockback pushes player back to x = -4.0, y = 3.0!
+	bool snapped = predictor.reconcile(3, PlayerTransform(-4.0, 3.0), samePos, stepMove);
+	Expect.isTrue(snapped);
+	Expect.equal(predictor.reconciliationCount, 1);
+	Expect.equal(predictor.pendingCount, 2);
+	// Replays unacked inputs 4 (+2,0) and 5 (+2,0) onto (-4, 3) => (0.0, 3.0)!
+	Expect.near(predictor.currentState.x, 0.0);
+	Expect.near(predictor.currentState.y, 3.0);
+
+	// Next authoritative snapshot matches prediction at seq 5 => no snap!
+	bool snappedAgain = predictor.reconcile(5, PlayerTransform(0.0, 3.0), samePos, stepMove);
+	Expect.isFalse(snappedAgain);
+	Expect.equal(predictor.pendingCount, 0);
+
+	// 4. MemoryMultiTransport with 30% unreliable drop: unreliable drops occur, reliable commands NEVER drop or stall!
+	NetworkProfile lossyProfile = NetworkProfile(dropUnreliablePercent = 30, reorderUnreliable = true);
+	var (serverLink, clientLink) = MemoryMultiTransport.createPair("realm", "leeroy", lossyProfile, NetworkProfile());
+	for (i64 i = 0; i < 40; i += 1) {
+		serverLink.send(ChannelKind.UnreliableLatest, f"snap-{i}".toBytes());
+	}
+	for (i64 i = 0; i < 10; i += 1) {
+		serverLink.send(ChannelKind.ReliableOrdered, f"cmd-{i}".toBytes());
+	}
+	Expect.greaterThan(serverLink.droppedUnreliableCount, 0);
+	Vector<string> reliableGot = [];
+	i64 unreliableGot = 0;
+	while (true) {
+		NetPacket? pkt = clientLink.poll();
+		if (pkt == null) {
+			break;
+		}
+		if (pkt.channel == ChannelKind.ReliableOrdered) {
+			reliableGot.push(string.fromBytes(pkt.payload));
+		} else if (pkt.channel == ChannelKind.UnreliableLatest) {
+			unreliableGot += 1;
+		}
+	}
+	Expect.equal(reliableGot.length, 10);
+	Expect.equal(reliableGot[0], "cmd-0");
+	Expect.equal(reliableGot[9], "cmd-9");
+	Expect.lessThan(unreliableGot, 40);
+	Expect.greaterThan(unreliableGot, 15);
+	serverLink.close();
+	clientLink.close();
+
+	// 5. Audience split (PlayerPublic vs PlayerPrivate) + SpatialInterestFilter (120m radius + stealth).
+	SpatialInterestFilter interest = SpatialInterestFilter(120.0);
+	SpatialActor targetActor = SpatialActor("thrall", SpatialPoint(0.0, 0.0, 0.0), false, "raid-alpha");
+	SpatialActor nearbyViewer = SpatialActor("jaina", SpatialPoint(40.0, 0.0, 0.0), false, "raid-alpha");
+	SpatialActor distantViewer = SpatialActor("far-scout", SpatialPoint(150.0, 0.0, 0.0), false, "raid-alpha");
+	SpatialActor stealthedRogue = SpatialActor("valeera", SpatialPoint(15.0, 0.0, 0.0), true, "enemy-rogues");
+	SpatialActor alliedStealthed = SpatialActor("garona", SpatialPoint(15.0, 0.0, 0.0), true, "raid-alpha");
+
+	Expect.isTrue(interest.canSee(nearbyViewer, targetActor));
+	Expect.isFalse(interest.canSee(distantViewer, targetActor));
+	Expect.isFalse(interest.canSee(nearbyViewer, stealthedRogue));
+	Expect.isTrue(interest.canSee(nearbyViewer, alliedStealthed));
+
+	// Replicate PlayerPublic to permitted viewers only; NEVER replicate PlayerPrivate (gold/bags) to other players.
+	PlayerPublic pubData = PlayerPublic("thrall", 0.0, 0.0, 4200);
+	PlayerPrivate privData = PlayerPrivate(987654, "SECRET-EPIC-MOUNT");
+	var (srvToNear, nearRx) = MemoryMultiTransport.createPair("realm", "jaina");
+	var (srvToFar, farRx) = MemoryMultiTransport.createPair("realm", "far-scout");
+	var (srvToStealthObs, stealthObsRx) = MemoryMultiTransport.createPair("realm", "jaina-vs-rogue");
+
+	if (interest.canSee(nearbyViewer, targetActor)) {
+		srvToNear.send(ChannelKind.UnreliableLatest, encodePublicSnapshot(pubData));
+	}
+	if (interest.canSee(distantViewer, targetActor)) {
+		srvToFar.send(ChannelKind.UnreliableLatest, encodePublicSnapshot(pubData));
+	}
+	if (interest.canSee(nearbyViewer, stealthedRogue)) {
+		srvToStealthObs.send(ChannelKind.UnreliableLatest, encodePublicSnapshot(PlayerPublic("valeera", 15.0, 0.0, 3000)));
+	}
+
+	NetPacket nearPkt = Expect.notNull(nearRx.poll());
+	string nearWire = UTF8.decodeLossy(nearPkt.payload);
+	Expect.contains(nearWire, "thrall");
+	Expect.isFalse(nearWire.contains(privData.bagContents));
+	Expect.isNull(farRx.poll());
+	Expect.isNull(stealthObsRx.poll());
+	srvToNear.close();
+	nearRx.close();
+	srvToFar.close();
+	farRx.close();
+	srvToStealthObs.close();
+	stealthObsRx.close();
+}
+
+@send Vector<string> runLoopbackMmoClient(SocketAddr tcpAddr, SocketAddr serverUdpAddr, string clientSeedHex, string serverPubHex, string udpKeyHex) {
+	Vector<string> log = [];
+	MemoryRange<u8> clientSeed = Hex.decode(clientSeedHex);
+	Ed25519SigningKey cKey = Ed25519SigningKey.fromSeed(clientSeed);
+	clientSeed.wipe();
+	TrustedKeys trusted = TrustedKeys();
+	trusted.trust(Ed25519PublicKey.fromHex(serverPubHex), "realm-srv");
+	MemoryRange<u8> udpSharedKey = Hex.decode(udpKeyHex);
+	try {
+		TCPStream clientTcp = TCPStream.connect(tcpAddr, 5000);
+		clientTcp.setReadTimeout(20);
+		clientTcp.setWriteTimeout(2000);
+		ChannelStream clientCh = ChannelStream.client(clientTcp, cKey, trusted, 5000);
+		UDPSocket? clientUdpOpt = null;
+		try {
+			clientUdpOpt = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		} catch (IError e) {
+			clientCh.close();
+			throw e;
+		}
+		UDPSocket clientUdp = clientUdpOpt;
+		SocketAddr clientUdpAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
+		try {
+			clientUdpAddr = clientUdp.localAddr();
+			// Announce client UDP port over the encrypted ChannelStream before starting datagram lanes.
+			MemoryRange<u8> portMsg = MemoryRange.allocate<u8>(2);
+			Bytes.writeU16BE(portMsg, 0, clientUdpAddr.port);
+			clientCh.send(portMsg);
+		} catch (IError e) {
+			clientUdp.close();
+			clientCh.close();
+			throw e;
+		}
+		DatagramMultiTransport clientNet = DatagramMultiTransport.overChannel("player-1", clientCh, clientUdp, serverUdpAddr, udpSharedKey, true);
+		try {
+			clientNet.send(ChannelKind.ReliableOrdered, "cast:fireball".toBytes());
+			for (i64 i = 0; i < 100 && log.length < 2; i += 1) {
+				NetPacket? pkt = clientNet.poll();
+				if (pkt != null) {
+					log.push(f"{u8(pkt.channel)}:{string.fromBytes(pkt.payload)}");
+				} else {
+					Clock.sleepMillis(5);
+				}
+			}
+			// Inject a forged/tampered UDP datagram with high seq=999999 => must raise AuthenticationError without poisoning anti-replay!
+			UDPSocket attacker = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			try {
+				MemoryRange<u8> bogus = MemoryRange.allocate<u8>(40);
+				bogus[0] = 0xB7;
+				bogus[1] = u8(ChannelKind.UnreliableLatest);
+				Bytes.writeU64BE(bogus, 2, u64(999999));
+				attacker.sendTo(bogus, clientUdpAddr);
+				Clock.sleepMillis(10);
+				bool caughtAuth = false;
+				try {
+					clientNet.poll();
+				} catch (AuthenticationError _e) {
+					caughtAuth = true;
+				}
+				log.push(caughtAuth ? "tamper:rejected" : "tamper:missed");
+			} finally {
+				attacker.close();
+			}
+			clientNet.send(ChannelKind.ReliableOrdered, "ready-next".toBytes());
+			NetPacket? afterAttack = null;
+			for (i64 i = 0; i < 100 && afterAttack == null; i += 1) {
+				afterAttack = clientNet.poll();
+				if (afterAttack == null) {
+					Clock.sleepMillis(5);
+				}
+			}
+			if (afterAttack != null) {
+				log.push(f"after:{string.fromBytes(afterAttack.payload)}");
+			}
+			clientNet.send(ChannelKind.ReliableOrdered, "client-done".toBytes());
+		} finally {
+			clientNet.close();
+		}
+	} finally {
+		udpSharedKey.wipe();
+	}
+	return log;
+}
+
+@test(timeoutMs = 30000) void mmoLiveLoopbackDatagramMultiTransportWithChannelStreamAndAntiReplay() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.Threads);
+
+	Ed25519SigningKey serverKey = Ed25519SigningKey.generate();
+	Ed25519SigningKey clientKey = Ed25519SigningKey.generate();
+	MemoryRange<u8> udpSharedKey = SystemRandom.bytes(32);
+	string udpKeyHex = Hex.encode(udpSharedKey);
+
+	TrustedKeys serverTrusted = TrustedKeys();
+	serverTrusted.trust(clientKey.publicKey(), "player-1");
+
+	MemoryRange<u8> rawSeed = clientKey.seed();
+	string clientSeedHex = Hex.encode(rawSeed);
+	rawSeed.wipe();
+	string serverPubHex = serverKey.publicKey().toHex();
+
+	TCPListener tcpListener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	try {
+		SocketAddr tcpAddr = tcpListener.localAddr();
+		UDPSocket serverUdp = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		SocketAddr serverUdpAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
+		try {
+			serverUdpAddr = serverUdp.localAddr();
+		} catch (IError e) {
+			serverUdp.close();
+			throw e;
+		}
+		SocketAddr targetUdpAddr = serverUdpAddr;
+		Task<Vector<string>>? clientTaskOpt = null;
+		TCPStream? accepted = null;
+		try {
+			clientTaskOpt = spawn(() => runLoopbackMmoClient(tcpAddr, targetUdpAddr, clientSeedHex, serverPubHex, udpKeyHex));
+			accepted = tcpListener.accept(5000);
+		} catch (IError e) {
+			serverUdp.close();
+			throw e;
+		}
+		if (clientTaskOpt == null || accepted == null) {
+			accepted?.close();
+			serverUdp.close();
+			throw StateError("server accept timed out");
+		}
+		Task<Vector<string>> clientTask = clientTaskOpt;
+		accepted.setReadTimeout(20);
+		accepted.setWriteTimeout(2000);
+		ChannelStream? serverChOpt = null;
+		try {
+			serverChOpt = ChannelStream.server(accepted, serverKey, serverTrusted, 5000);
+		} catch (IError e) {
+			serverUdp.close();
+			throw e;
+		}
+		ChannelStream serverCh = serverChOpt;
+		u16 clientPort = 0;
+		try {
+			MemoryRange<u8>? portBytes = null;
+			for (i64 i = 0; i < 100 && portBytes == null; i += 1) {
+				try {
+					portBytes = serverCh.receive();
+				} catch (PlatformError pe) {
+					if (pe.kind != ErrorKind.TimedOut) {
+						throw pe;
+					}
+				}
+			}
+			MemoryRange<u8> pb = Expect.notNull(portBytes);
+			clientPort = Bytes.readU16BE(pb, 0);
+		} catch (IError e) {
+			serverCh.close();
+			serverUdp.close();
+			throw e;
+		}
+		SocketAddr clientUdpAddr = SocketAddr.v4(IPv4Addr.localhost(), clientPort);
+		DatagramMultiTransport serverNet = DatagramMultiTransport.overChannel("realm", serverCh, serverUdp, clientUdpAddr, udpSharedKey, false);
+		try {
+			NetPacket? gotCmd = null;
+			for (i64 i = 0; i < 100 && gotCmd == null; i += 1) {
+				gotCmd = serverNet.poll();
+				if (gotCmd == null) {
+					Clock.sleepMillis(5);
+				}
+			}
+			NetPacket cmdPkt = Expect.notNull(gotCmd);
+			Expect.equal(cmdPkt.channel, ChannelKind.ReliableOrdered);
+			Expect.equal(string.fromBytes(cmdPkt.payload), "cast:fireball");
+
+			serverNet.send(ChannelKind.UnreliableLatest, "pos:12.5,4.0".toBytes());
+			serverNet.send(ChannelKind.RealtimeMedia, "voice-pcm-frame".toBytes());
+
+			NetPacket? readyPkt = null;
+			for (i64 i = 0; i < 100 && readyPkt == null; i += 1) {
+				readyPkt = serverNet.poll();
+				if (readyPkt == null) {
+					Clock.sleepMillis(5);
+				}
+			}
+			Expect.equal(string.fromBytes(Expect.notNull(readyPkt).payload), "ready-next");
+			serverNet.send(ChannelKind.UnreliableLatest, "pos:15.0,4.0".toBytes());
+			// Wait for client's final ack before closing the channel so UDP delivery completes cleanly.
+			NetPacket? donePkt = null;
+			for (i64 i = 0; i < 100 && donePkt == null; i += 1) {
+				donePkt = serverNet.poll();
+				if (donePkt == null) {
+					Clock.sleepMillis(5);
+				}
+			}
+			Expect.equal(string.fromBytes(Expect.notNull(donePkt).payload), "client-done");
+		} finally {
+			serverNet.close();
+		}
+		Vector<string> clientLog = clientTask.join();
+		Expect.containsItem(clientLog, f"{u8(ChannelKind.UnreliableLatest)}:pos:12.5,4.0");
+		Expect.containsItem(clientLog, f"{u8(ChannelKind.RealtimeMedia)}:voice-pcm-frame");
+		Expect.containsItem(clientLog, "tamper:rejected");
+		Expect.containsItem(clientLog, "after:pos:15.0,4.0");
+	} finally {
+		tcpListener.close();
+		udpSharedKey.wipe();
+	}
+}
+
+@test(timeoutMs = 15000) void datagramMultiTransportDropsReplayedEncryptedDatagram() {
+	Test.needs(TestNeed.Sockets);
+
+	MemoryRange<u8> sharedKey = SystemRandom.bytes(32);
+	UDPSocket tap = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	try {
+		SocketAddr tapAddr = tap.localAddr();
+		UDPSocket receiverUdp = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		SocketAddr receiverAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
+		try {
+			receiverAddr = receiverUdp.localAddr();
+		} catch (IError e) {
+			receiverUdp.close();
+			throw e;
+		}
+		UDPSocket? senderUdpOpt = null;
+		try {
+			senderUdpOpt = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+		} catch (IError e) {
+			receiverUdp.close();
+			throw e;
+		}
+		UDPSocket senderUdp = senderUdpOpt;
+		MemoryTransport? relAOpt = null;
+		MemoryTransport? relBOpt = null;
+		try {
+			MemoryTransport a = MemoryTransport.create();
+			try {
+				relBOpt = a.makePeer();
+				relAOpt = a;
+			} catch (IError e) {
+				a.close();
+				throw e;
+			}
+		} catch (IError e) {
+			senderUdp.close();
+			receiverUdp.close();
+			throw e;
+		}
+		MemoryTransport relA = relAOpt;
+		MemoryTransport relB = relBOpt;
+		DatagramMultiTransport? senderOpt = null;
+		try {
+			senderOpt = DatagramMultiTransport.overTransport("srv", relA, senderUdp, tapAddr, sharedKey, true);
+		} catch (IError e) {
+			relB.close();
+			receiverUdp.close();
+			throw e;
+		}
+		DatagramMultiTransport sender = senderOpt;
+		DatagramMultiTransport? receiverOpt = null;
+		try {
+			receiverOpt = DatagramMultiTransport.overTransport("cli", relB, receiverUdp, tapAddr, sharedKey, false);
+		} catch (IError e) {
+			sender.close();
+			throw e;
+		}
+		DatagramMultiTransport receiver = receiverOpt;
+		try {
+			// Send packet 1 to tap, then deliver the exact encrypted ciphertext TWICE (replay attack!).
+			sender.send(ChannelKind.UnreliableLatest, "tick-1".toBytes());
+			Expect.isTrue(tap.pollReadable(2000));
+			UDPDatagram captured1 = tap.recvFrom();
+			tap.sendTo(captured1.data, receiverAddr);
+			tap.sendTo(captured1.data, receiverAddr); // replayed exact ciphertext!
+
+			// Send fresh packet 2 and forward once.
+			sender.send(ChannelKind.UnreliableLatest, "tick-2".toBytes());
+			Expect.isTrue(tap.pollReadable(2000));
+			UDPDatagram captured2 = tap.recvFrom();
+			tap.sendTo(captured2.data, receiverAddr);
+
+			Vector<string> got = [];
+			for (i64 i = 0; i < 50 && got.length < 2; i += 1) {
+				NetPacket? pkt = receiver.poll();
+				if (pkt != null) {
+					got.push(string.fromBytes(pkt.payload));
+				} else {
+					Clock.sleepMillis(2);
+				}
+			}
+			Expect.equalItems(got, ["tick-1", "tick-2"]);
+			Expect.equal(receiver.replayedDatagrams, 1);
+		} finally {
+			receiver.close();
+			sender.close();
+		}
+	} finally {
+		tap.close();
+		sharedKey.wipe();
+	}
+}

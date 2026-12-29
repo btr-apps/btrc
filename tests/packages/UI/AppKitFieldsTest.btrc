@@ -3,12 +3,14 @@
 import Library.Core.Collections.Handle;
 import Library.Core.Reactive.State;
 import Library.Core.Text.SecretText;
+import Library.Image.Color;
 import Library.Testing.Test;
 import Library.UI.Backends.{AppKitBackend, AppKitWindow};
+import Library.UI.FrameBuffer;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, FieldParts, Session};
-import Library.UI.View.{UI, View};
+import Library.UI.View.{Axis, Pane, UI, View};
 
 /// A window makes its first picture before the backend hears of its session. The field has the app's password in it then, and not the word
 /// that others see, which would become a part of the password with the next key.
@@ -38,6 +40,126 @@ import Library.UI.View.{UI, View};
 				password.value = SecretText("".toBytes());
 				session.sync();
 				Console.print(f"{backend.shown.textLengthOf(field.handle) || -1} letters, seen as '{backend.shown.textOf(field.handle) || "none"}'");
+			} finally {
+				session.close();
+			}
+		} finally {
+			backend.close();
+		}
+	} finally {
+		window.close();
+	}
+}
+
+/// A search field inside a dark sidebar stays dark and readable after an ancestor hides and unhides.
+@test void aSearchFieldInsideSidebarStaysDarkAfterHideAndUnhide() {
+	Test.needs(TestNeed.Window);
+	AppKitWindow window = AppKitWindow.create("SearchHide", ThemeMode.Dark);
+	try {
+		window.setContentSize(600.0, 300.0);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 600.0, 300.0, 60.0, backend, ThemeMode.Dark, window.backingScaleFactor, 128, true);
+			try {
+				State<bool> showMgr = State(true);
+				State<string> query = State("");
+				View sf = UI.searchField(query, "Search VMs").height(28.0).id("sf");
+				View sidebar = UI.column([UI.column([sf]).pad(12.0)]).grow().background(Ink.Elevated);
+				View detail = UI.column([UI.label("Detail")]).grow();
+				View mgr = UI.split([
+					UI.pane(sidebar, PaneRole.Sidebar, size = 240.0, min = 200.0, max = 300.0),
+					UI.pane(detail, PaneRole.Content, min = 240.0),
+				], Axis.Horizontal).grow().visible(showMgr.value);
+				View alt = UI.column([UI.label("Alt")]).grow().visible(!showMgr.value);
+				UI.window("SearchHide", 600, 300).body(UI.layers([mgr, alt]).grow()).mount(session.host);
+				backend.attachSession(session);
+				session.sync();
+				FrameBuffer fb = FrameBuffer();
+				backend.captureFrame(fb);
+				UIInspectNode? box = session.inspectNode(sf.handle);
+				if (box == null) {
+					throw StateError("search field missing");
+				}
+				i64 sx = i64((box.frame.x + box.frame.width * 0.5) * fb.backingScale);
+				i64 sy = i64((box.frame.y + box.frame.height * 0.5) * fb.backingScale);
+				i64 off1 = sy * fb.surface.strideBytes + sx * 4;
+				i64 br = i64(fb.surface.bytes[off1]);
+				i64 bg = i64(fb.surface.bytes[off1 + 1]);
+				i64 bb = i64(fb.surface.bytes[off1 + 2]);
+				showMgr.value = false;
+				session.sync();
+				backend.captureFrame(fb);
+				showMgr.value = true;
+				session.sync();
+				backend.captureFrame(fb);
+				i64 off2 = sy * fb.surface.strideBytes + sx * 4;
+				i64 ar = i64(fb.surface.bytes[off2]);
+				i64 ag = i64(fb.surface.bytes[off2 + 1]);
+				i64 ab = i64(fb.surface.bytes[off2 + 2]);
+				i64 minLuma = 255;
+				i64 maxLuma = 0;
+				i64 x0 = i64((box.frame.x + 2.0) * fb.backingScale);
+				i64 x1 = i64((box.frame.x + box.frame.width - 2.0) * fb.backingScale);
+				i64 y0 = i64((box.frame.y + 2.0) * fb.backingScale);
+				i64 y1 = i64((box.frame.y + box.frame.height - 2.0) * fb.backingScale);
+				for (i64 py = y0; py < y1; py += 1) {
+					for (i64 px = x0; px < x1; px += 1) {
+						i64 o = py * fb.surface.strideBytes + px * 4;
+						i64 lum = (i64(fb.surface.bytes[o]) + i64(fb.surface.bytes[o + 1]) + i64(fb.surface.bytes[o + 2])) / 3;
+						if (lum < minLuma) {
+							minLuma = lum;
+						}
+						if (lum > maxLuma) {
+							maxLuma = lum;
+						}
+					}
+				}
+				if (!(br < 120 && bg < 120 && bb < 120)) {
+					throw StateError(f"before dark: {br},{bg},{bb}");
+				}
+				if (!(ar < 120 && ag < 120 && ab < 120)) {
+					throw StateError(f"after dark: {ar},{ag},{ab}");
+				}
+				if (!(minLuma < 80 && maxLuma > 100)) {
+					throw StateError(f"search glyphs missing after unhide: min={minLuma} max={maxLuma}");
+				}
+			} finally {
+				session.close();
+			}
+		} finally {
+			backend.close();
+		}
+	} finally {
+		window.close();
+	}
+}
+
+/// Updating a tabular-digit label to another same-width string preserves AppKit's horizontal text margin so it never truncates.
+@test void aLabelKeepsItsHorizontalMarginWhenItsTextChanges() {
+	Test.needs(TestNeed.Window);
+	AppKitWindow window = AppKitWindow.create("LabelMargin", ThemeMode.Dark);
+	try {
+		window.setContentSize(400.0, 120.0);
+		window.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(window);
+			UISession session = UISession.withBackend(backend, 400.0, 120.0, 60.0, backend, ThemeMode.Dark, window.backingScaleFactor, 128, true);
+			try {
+				State<string> text = State("6 Cores");
+				View lbl = UI.label(text.value).equalDigits().lines(1).id("cores");
+				UI.window("LabelMargin", 400, 120).body(UI.row([lbl]).pad(16.0)).mount(session.host);
+				backend.attachSession(session);
+				session.sync();
+				f64? beforeW = backend.shown.frameOf(lbl.handle).width;
+				text.value = "8 Cores";
+				session.sync();
+				f64? afterW = backend.shown.frameOf(lbl.handle).width;
+				if (beforeW == null || afterW == null || afterW < beforeW) {
+					throw StateError(f"label frame shrank on same-width text update: before={beforeW} after={afterW}");
+				}
 			} finally {
 				session.close();
 			}

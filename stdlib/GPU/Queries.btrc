@@ -1,0 +1,46 @@
+//! Queries: hardware GPU timestamp query pools and pass-level timestamp attachments.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
+import Library.GPU.Device;
+
+/// What a `GPUQueryPool` records in each slot.
+public enum QueryKind : u8 { Timestamp = 0 }
+
+/// Which query indices a render pass or compute pass writes at its start and end.
+public struct GPUPassTimestampWrites {
+	public const Handle<GPUQueryPool> queryPool;
+	public const i32? beginningOfPassWriteIndex = null;
+	public const i32? endOfPassWriteIndex = null;
+}
+
+/// A fixed-size pool of GPU query slots (such as 64-bit hardware timestamps) owned by a `GPUDevice`.
+public class GPUQueryPool {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUQueryPool> id;
+	public const QueryKind kind;
+	@range(min = 1) public const i32 count;
+	public const string label;
+	bool closedFlag = false;
+
+	GPUQueryPool(IGPUBackend backend, Handle<GPUQueryPool> id, QueryKind kind, @range(min = 1) i32 count, string label) {
+		self.ownerBackend = backend;
+		self.id = id;
+		self.kind = kind;
+		self.count = count;
+		self.label = label;
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
+
+	@closes @noThrow public void close() {
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			self.ownerBackend.destroyQueryPool(self.id);
+		}
+	}
+
+	~GPUQueryPool() {
+		self.close();
+	}
+}

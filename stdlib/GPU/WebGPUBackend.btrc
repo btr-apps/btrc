@@ -5,6 +5,7 @@ import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleMap;
 import Library.Core.Time.Clock;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Features;
@@ -13,6 +14,8 @@ import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.FrameClock;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.RawWebGPU;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
@@ -32,9 +35,11 @@ public class WebGPUBackend implements IGPUBackend {
 	private const HandleMap<GPUSampler, WGPUSampler> samplers;
 	private const HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines;
 	private const HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines;
+	private const HandleMap<GPUQueryPool, WebGPUQueryPoolData> queryPools;
 	private const WebGPUPushPool pushPool;
 	private const WebGPUMipmapCache mipmaps;
 	private const WebGPUEncoder encoder;
+	private const bool hasTimestampQuery;
 
 	public GPUAdapterInfo adapterInfo { get; private set; }
 	@realtime public bool isClosed { get => self.state.isClosed; }
@@ -43,12 +48,13 @@ public class WebGPUBackend implements IGPUBackend {
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
 	@realtime public GPUCounts added { get; private set; } = GPUCounts();
 
-	private WebGPUBackend(WGPUDevice device, WGPUQueue queue, GPUAdapterInfo info, GPULimits limits, bool float32Filterable, bool depth32Stencil8) {
+	private WebGPUBackend(WGPUDevice device, WGPUQueue queue, GPUAdapterInfo info, GPULimits limits, bool float32Filterable, bool depth32Stencil8, bool timestampQuery) {
 		WebGPUState state = WebGPUState(device, queue, float32Filterable, depth32Stencil8, limits.maxTextureDimension2D, limits.maxBufferBytes);
 		HandleMap<GPUBuffer, WebGPUBufferData> buffers = HandleMap<GPUBuffer, WebGPUBufferData>();
 		HandleMap<GPUSampler, WGPUSampler> samplers = HandleMap<GPUSampler, WGPUSampler>();
 		HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines = HandleMap<GPUComputePipeline, WebGPUComputePipelineData>();
 		HandleMap<GPURenderPipeline, WebGPURenderPipelineData> renderPipelines = HandleMap<GPURenderPipeline, WebGPURenderPipelineData>();
+		HandleMap<GPUQueryPool, WebGPUQueryPoolData> queryPools = HandleMap<GPUQueryPool, WebGPUQueryPoolData>();
 		WebGPUPushPool pushPool = WebGPUPushPool(device, queue);
 		WebGPUMipmapCache mipmaps = WebGPUMipmapCache(device);
 		self.state = state;
@@ -56,12 +62,17 @@ public class WebGPUBackend implements IGPUBackend {
 		self.samplers = samplers;
 		self.computePipelines = computePipelines;
 		self.renderPipelines = renderPipelines;
+		self.queryPools = queryPools;
+		self.hasTimestampQuery = timestampQuery;
 		self.adapterInfo = info;
 		self.limits = limits;
 		self.pushPool = pushPool;
 		self.mipmaps = mipmaps;
-		self.encoder = WebGPUEncoder(device, buffers, state.textures, samplers, computePipelines, renderPipelines, pushPool, mipmaps);
-		self.resources.features = GPUFeatures();
+		self.encoder = WebGPUEncoder(device, buffers, state.textures, samplers, computePipelines, renderPipelines, queryPools, pushPool, mipmaps);
+		GPUFeatures features = GPUFeatures();
+		features.indirectDraw = true;
+		features.timestampQueries = timestampQuery;
+		self.resources.features = features;
 	}
 
 	/// Opens the browser's real WebGPU device. Throws `StateError` if `navigator.gpu` is absent or no adapter is available.
@@ -87,6 +98,9 @@ public class WebGPUBackend implements IGPUBackend {
 		if (GPUSupportedFeatures_has(adapterFeats, "depth32float-stencil8")) {
 			wantFeats.push("depth32float-stencil8");
 		}
+		if (GPUSupportedFeatures_has(adapterFeats, "timestamp-query")) {
+			wantFeats.push("timestamp-query");
+		}
 		WGPUDevice? device = null;
 		try {
 			device = GPUAdapter_requestDevice(adapter, GPUDeviceDescriptor(label = "btrc", requiredFeatures = wantFeats));
@@ -100,9 +114,10 @@ public class WebGPUBackend implements IGPUBackend {
 		GPUSupportedFeatures devFeats = GPUDevice_features(device);
 		bool f32Filt = GPUSupportedFeatures_has(devFeats, "float32-filterable");
 		bool d32s8 = GPUSupportedFeatures_has(devFeats, "depth32float-stencil8");
+		bool tsQuery = GPUSupportedFeatures_has(devFeats, "timestamp-query");
 		GPUAdapterInfo info = readAdapterInfo(adapter);
 		GPULimits limits = readDeviceLimits(GPUDevice_limits(device));
-		return WebGPUBackend(device, queue, info, limits, f32Filt, d32s8);
+		return WebGPUBackend(device, queue, info, limits, f32Filt, d32s8, tsQuery);
 	}
 
 	/// Opens real WebGPU if available, otherwise cleanly falls back to the CPU software GPU backend.
@@ -152,24 +167,28 @@ public class WebGPUBackend implements IGPUBackend {
 	}
 
 	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
+		self.writeBufferRange(bufferId, at, src, 0, src.length);
+	}
+
+	public void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
 		self.requireOpen("write buffer");
-		if (src.isEmpty) {
+		if (byteLength <= 0) {
 			return;
 		}
 		WebGPUBufferData buf = self.requireBuffer(bufferId);
-		if ((at & 3) == 0 && (src.length & 3) == 0) {
-			GPUQueue_writeBuffer(self.state.rawQueue, buf.raw, u64(at), src.clone(), 0, u64(src.length));
+		if ((dstOffset & 3) == 0 && (byteLength & 3) == 0) {
+			GPUQueue_writeBuffer(self.state.rawQueue, buf.raw, u64(dstOffset), src.clone(), u64(srcOffset), u64(byteLength));
 			return;
 		}
-		i64 alignedStart = at & ~i64(3);
-		i64 alignedEnd = Math.min(buf.allocLength, Math.alignUp(at + src.length, 4));
+		i64 alignedStart = dstOffset & ~i64(3);
+		i64 alignedEnd = Math.min(buf.allocLength, Math.alignUp(dstOffset + byteLength, 4));
 		i64 span = alignedEnd - alignedStart;
 		MemoryRange<u8> patch = MemoryRange.allocate<u8>(span);
 		i64 readEnd = Math.min(buf.byteLength, alignedEnd);
 		if (readEnd > alignedStart) {
-			self.readBufferInto(bufferId, alignedStart, patch.subrange(0, readEnd - alignedStart));
+			self.readBufferRange(bufferId, alignedStart, patch, 0, readEnd - alignedStart);
 		}
-		patch.copyRange(at - alignedStart, src, 0, src.length);
+		patch.copyRange(dstOffset - alignedStart, src, srcOffset, byteLength);
 		GPUQueue_writeBuffer(self.state.rawQueue, buf.raw, u64(alignedStart), patch, 0, u64(span));
 	}
 
@@ -178,13 +197,17 @@ public class WebGPUBackend implements IGPUBackend {
 	}
 
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
+		self.readBufferRange(bufferId, at, dst, 0, dst.length);
+	}
+
+	public void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
 		self.requireOpen("read buffer");
-		if (dst.isEmpty) {
+		if (byteLength <= 0) {
 			return;
 		}
 		WebGPUBufferData buf = self.requireBuffer(bufferId);
-		i64 alignedStart = at & ~i64(3);
-		i64 alignedEnd = Math.min(buf.allocLength, Math.alignUp(at + dst.length, 4));
+		i64 alignedStart = srcOffset & ~i64(3);
+		i64 alignedEnd = Math.min(buf.allocLength, Math.alignUp(srcOffset + byteLength, 4));
 		i64 copyLen = Math.max(4, alignedEnd - alignedStart);
 		WGPUBuffer staging = GPUDevice_createBuffer(self.state.rawDevice, GPUBufferDescriptor(u64(copyLen), WGPU_BUF_MAP_READ | WGPU_BUF_COPY_DST, label = "btrc_readback"));
 		try {
@@ -194,7 +217,7 @@ public class WebGPUBackend implements IGPUBackend {
 			GPUBuffer_mapAsync(staging, WGPU_MAP_READ, 0, u64(copyLen));
 			try {
 				MemoryRange<u8> mapped = GPUBuffer_getMappedRange(staging, 0, u64(copyLen));
-				dst.copyRange(0, mapped, at - alignedStart, dst.length);
+				dst.copyRange(dstOffset, mapped, srcOffset - alignedStart, byteLength);
 			} finally {
 				GPUBuffer_unmap(staging);
 			}
@@ -405,6 +428,82 @@ public class WebGPUBackend implements IGPUBackend {
 		return WebGPUSwapchain(self.state, self.resources, desc, context);
 	}
 
+	@inline @realtime public f64 timestampPeriodNanos { get => 1.0; }
+
+	public Handle<GPUQueryPool> createQueryPool(QueryKind kind, i32 count, string label) {
+		self.requireOpen("create query pool");
+		if (!self.hasTimestampQuery) {
+			throw InvalidArgumentError("WebGPU adapter does not support the 'timestamp-query' feature");
+		}
+		WGPUQuerySet raw = GPUDevice_createQuerySet(self.state.rawDevice, GPUQuerySetDescriptor("timestamp", u32(count), label = label));
+		Handle<GPUQueryPool> id = self.resources.addQueryPool(kind, count);
+		self.queryPools[id] = WebGPUQueryPoolData(raw, kind, count);
+		return id;
+	}
+
+	@noThrow public void destroyQueryPool(Handle<GPUQueryPool> poolId) {
+		WebGPUQueryPoolData? pool = self.queryPools[poolId];
+		if (pool != null) {
+			try {
+				GPUQuerySet_destroy(pool.raw);
+			} catch (IError ignored) {}
+			self.queryPools.remove(poolId);
+		}
+		self.resources.removeQueryPool(poolId);
+	}
+
+	public Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 _initialValue, string _label) {
+		throw InvalidArgumentError("WebGPUBackend does not support explicit GPU timeline semaphores");
+	}
+
+	public u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> _semaphoreId) {
+		throw InvalidArgumentError("WebGPUBackend does not support explicit GPU timeline semaphores");
+	}
+
+	public void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> _semaphoreId, u64 _value) {
+		throw InvalidArgumentError("WebGPUBackend does not support explicit GPU timeline semaphores");
+	}
+
+	public bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> _semaphoreId, u64 _value, i64 _timeoutNanos) {
+		throw InvalidArgumentError("WebGPUBackend does not support explicit GPU timeline semaphores");
+	}
+
+	@noThrow public void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId) {
+		self.resources.removeTimelineSemaphore(semaphoreId);
+	}
+
+	public void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		if (!waits.isEmpty || !signals.isEmpty) {
+			throw InvalidArgumentError("WebGPUBackend does not support explicit GPU timeline semaphores");
+		}
+	}
+
+	public void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		if (!waits.isEmpty || !signals.isEmpty) {
+			throw InvalidArgumentError("WebGPUBackend does not support explicit GPU timeline semaphores");
+		}
+	}
+
+	public Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc _desc) {
+		throw InvalidArgumentError("WebGPUBackend does not support bindless descriptor tables");
+	}
+
+	public void setBindlessTexture(Handle<GPUBindlessTable> _tableId, i32 _index, Handle<GPUTexture> _textureId) {
+		throw InvalidArgumentError("WebGPUBackend does not support bindless descriptor tables");
+	}
+
+	public void setBindlessBuffer(Handle<GPUBindlessTable> _tableId, i32 _index, Handle<GPUBuffer> _bufferId, i64 _offset) {
+		throw InvalidArgumentError("WebGPUBackend does not support bindless descriptor tables");
+	}
+
+	public void setBindlessSampler(Handle<GPUBindlessTable> _tableId, i32 _index, Handle<GPUSampler> _samplerId) {
+		throw InvalidArgumentError("WebGPUBackend does not support bindless descriptor tables");
+	}
+
+	@noThrow public void destroyBindlessTable(Handle<GPUBindlessTable> tableId) {
+		self.resources.removeBindlessTable(tableId);
+	}
+
 	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? _frame, GPUCommandBuffer? zeros) {
 		self.requireOpen("submit command buffer");
 		var (rawCmd, execCounts, addCounts) = self.encoder.encode(cmdBuf, zeros);
@@ -452,6 +551,7 @@ public class WebGPUBackend implements IGPUBackend {
 		self.samplers.clear();
 		self.computePipelines.clear();
 		self.renderPipelines.clear();
+		self.queryPools.clear();
 		try {
 			GPUDevice_destroy(self.state.rawDevice);
 		} catch (IError ignored) {}
@@ -492,6 +592,7 @@ GPULimits readDeviceLimits(GPUSupportedLimits lim) {
 		maxTextureDimension3D = i32(GPUSupportedLimits_maxTextureDimension3D(lim)),
 		maxStorageBuffersPerStage = i32(GPUSupportedLimits_maxStorageBuffersPerShaderStage(lim)),
 		maxStorageTexturesPerStage = i32(GPUSupportedLimits_maxStorageTexturesPerShaderStage(lim)),
+		maxSampledTexturesPerStage = i32(GPUSupportedLimits_maxSampledTexturesPerShaderStage(lim)),
 		maxUniformBufferBindingBytes = i64(GPUSupportedLimits_maxUniformBufferBindingSize(lim)),
 		maxColorAttachmentBytesPerSample = i64(GPUSupportedLimits_maxColorAttachmentBytesPerSample(lim)),
 		maxStorageBufferBindingBytes = i64(GPUSupportedLimits_maxStorageBufferBindingSize(lim)),

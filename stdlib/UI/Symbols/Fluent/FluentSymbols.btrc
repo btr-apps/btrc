@@ -1,7 +1,7 @@
 //! FluentSymbols: the icons of Fluent, by Microsoft.
 
 import Library.UI.IconCatalog;
-import Library.UI.Symbols.SymbolSet;
+import Library.UI.Symbols.{OwnSymbols, SymbolSet};
 
 /// The drawings of Fluent UI System Icons for 12, 16 and 20 points, as outlines and filled. A size between them has the next larger drawing.
 public class FluentSymbols extends SymbolSet {
@@ -193,7 +193,7 @@ public class FluentSymbols extends SymbolSet {
 			case IconKind.Send:
 				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
-				return Symbol("");
+				return ownSymbolOf(icon, false);
 		}
 	}
 
@@ -374,7 +374,7 @@ public class FluentSymbols extends SymbolSet {
 			case IconKind.Send:
 				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
-				return Symbol("");
+				return ownSymbolOf(icon, true);
 		}
 	}
 }

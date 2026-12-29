@@ -160,6 +160,10 @@ public struct Shape {
 	public const i64 content = -1;
 	/// Paint for the shape (defaults to `Paint.ofInk(ink)` for legacy callers).
 	public const Paint paint = Paint.ofInk(Ink.TextPrimary);
+	/// Horizontal alignment for `ShapeKind.Text` within its bounding rect.
+	public const TextAlign textAlign = TextAlign.Start;
+	/// Optional custom `TextFont` overriding `font` for `ShapeKind.Text`.
+	public const TextFont? customFont = null;
 
 	/// Resolves the primary color of this shape using `ofInk` when it uses a theme ink.
 	@inline public Color colorWith(@ui Function<Color(Ink)> ofInk) {
@@ -429,15 +433,39 @@ public class Canvas {
 		self.shapes.push(Shape(ShapeKind.Line, paint.ink, from, to, 0.0, width, paint = paint));
 	}
 
-	/// Writes `text` on one line in the middle of the height of `area`, from its left edge on. What doesn't fit is cut off.
-	public void text(string text, Rect area, Ink ink = Ink.TextPrimary, Font font = Font.Body) {
-		self.textPaint(text, area, Paint.ofInk(ink), font);
+	/// Fills a circle centered at `center` with `radius` and theme `ink`.
+	public void circle(Point center, f64 radius, Ink ink) {
+		self.circlePaint(center, radius, Paint.ofInk(ink));
 	}
 
-	/// Writes `text` on one line in `area` with `paint`.
-	public void textPaint(string text, Rect area, Paint paint, Font font = Font.Body) {
+	/// Fills a circle centered at `center` with `radius` and `paint`.
+	public void circlePaint(Point center, f64 radius, Paint paint) {
+		if (radius > 0.0) {
+			self.fillPaint(Rect(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0), paint, radius);
+		}
+	}
+
+	/// Draws a circle outline centered at `center` with `radius`, `width`, and theme `ink`.
+	public void circleOutline(Point center, f64 radius, Ink ink, f64 width = 1.0) {
+		self.circleOutlinePaint(center, radius, Paint.ofInk(ink), width);
+	}
+
+	/// Draws a circle outline centered at `center` with `radius`, `width`, and `paint`.
+	public void circleOutlinePaint(Point center, f64 radius, Paint paint, f64 width = 1.0) {
+		if (radius > 0.0 && width > 0.0) {
+			self.outlinePaint(Rect(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0), paint, width, radius);
+		}
+	}
+
+	/// Writes `text` on one line in the middle of the height of `area`, aligned horizontally by `align`. What doesn't fit is cut off.
+	public void text(string text, Rect area, Ink ink = Ink.TextPrimary, Font font = Font.Body, TextAlign align = TextAlign.Start, TextFont? textFont = null) {
+		self.textPaint(text, area, Paint.ofInk(ink), font, align, textFont);
+	}
+
+	/// Writes `text` on one line in `area` with `paint`, optional horizontal `align`, and optional custom `textFont`.
+	public void textPaint(string text, Rect area, Paint paint, Font font = Font.Body, TextAlign align = TextAlign.Start, TextFont? textFont = null) {
 		self.texts.push(text);
-		self.shapes.push(Shape(ShapeKind.Text, paint.ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1, paint = paint));
+		self.shapes.push(Shape(ShapeKind.Text, paint.ink, area.origin, Point(area.right, area.bottom), font = font, content = self.texts.length - 1, paint = paint, textAlign = align, customFont = textFont));
 	}
 
 	/// Draws all of `picture` in `area`, which stretches it if the two have different shapes. The backend may keep a copy of its

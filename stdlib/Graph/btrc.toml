@@ -1,0 +1,4 @@
+# Content-addressed immutable blob store and incremental DAG computation graph.
+[package]
+name = "Library.Graph"
+stdlib = ["Library.Core", "Library.Crypto"]

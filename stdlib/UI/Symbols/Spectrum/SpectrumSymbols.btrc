@@ -1,7 +1,7 @@
 //! SpectrumSymbols: the icons of Spectrum 2, by Adobe.
 
 import Library.UI.IconCatalog;
-import Library.UI.Symbols.SymbolSet;
+import Library.UI.Symbols.{OwnSymbols, SymbolSet};
 
 /// The smallest size, in points, at which the outlines of the grid of 20 are used.
 const f64 SMALLEST_OUTLINE = 15.5;
@@ -113,7 +113,7 @@ public class SpectrumSymbols extends SymbolSet {
 			case IconKind.Send:
 				return Symbol("M16.2 4 4 9.6l5 2L16.2 4ZM16.2 4l-5.6 12.2-1.6-4.6");
 			default:
-				return Symbol("");
+				return ownSymbolOf(icon, false);
 		}
 	}
 }

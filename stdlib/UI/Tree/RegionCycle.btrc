@@ -664,7 +664,7 @@ bool dispatchSessionKey(UISession session, KeyChord pressed) {
 		case KeyDispatchOutcome.FocusPrevRegion:
 			return cycleRegion(session.host, -1) || cycleLandmark(session.host, true);
 		case KeyDispatchOutcome.Cancel:
-			return session.cancel();
+			return session.cancel() || session.host.dispatchKey(pressed);
 		case KeyDispatchOutcome.Activate:
 			bool isReturn = pressed.key == "return" || pressed.key == "enter";
 			return activateSessionFocus(session, false, isReturn) || session.host.dispatchKey(pressed);

@@ -8,7 +8,7 @@ import Library.UI.Android.RawAndroid;
 import Library.UI.Backends.{AndroidIcons, AndroidLook};
 import Library.UI.IconCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.View.{Canvas, ImageFit};
+import Library.UI.View.{Canvas, ImageFit, Paint};
 
 /// `PixelFormat.TRANSLUCENT`: what is behind the drawing can be seen.
 const i32 LETS_THROUGH = -3;
@@ -195,7 +195,7 @@ class AndroidPainter {
 		if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 			return;
 		}
-		i32 color = argbOf(shape.colorWith((i) => self.look.colorOf(i)));
+		i32 color = argbOf(shape.paint.kind == PaintKind.Ink ? self.look.colorOf(shape.ink) : shape.paint.from);
 		switch (shape.kind) {
 			case ShapeKind.Box:
 				self.drawBox(into, area, shape.radius, self.fill, color);
@@ -208,7 +208,7 @@ class AndroidPainter {
 					Canvas_drawLine(into, self.px(from.x), self.px(from.y), self.px(to.x), self.px(to.y), self.line);
 				}
 			case ShapeKind.Text:
-				self.drawText(into, canvas.texts[shape.content], shape.font, area, color);
+				self.drawText(into, canvas.texts[shape.content], shape.customFont || TextFont.of(shape.font), shape.textAlign, area, color);
 			case ShapeKind.Picture:
 				self.drawPicture(into, canvas.pictures[shape.content], area, true);
 			case ShapeKind.Wave:
@@ -277,18 +277,20 @@ class AndroidPainter {
 		self.drawBox(into, Rect(area.x + width * 0.5, area.y + width * 0.5, area.width - width, area.height - width), radius - width * 0.5, self.line, color);
 	}
 
-	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void drawText(AndroidCanvas into, string text, Font font, Rect area, i32 color) {
+	/// Writes `text` in the middle of the height of `area`, aligned horizontally by `align`, which cuts it off.
+	private void drawText(AndroidCanvas into, string text, TextFont font, TextAlign align, Rect area, i32 color) {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
-		Paint paint = self.look.fontOf(TextFont.of(font)).paint;
+		Paint paint = self.look.fontOf(font).paint;
 		Paint_setColor(paint, color);
+		f32 w = align == TextAlign.Start ? 0.0 : Layout_getDesiredWidth(text, paint);
+		f32 x = align == TextAlign.Center ? self.px(area.x) + (self.px(area.width) - w) * 0.5 : align == TextAlign.End ? self.px(area.right) - w : self.px(area.x);
 		// The way up to the top of a letter is negative.
 		f32 baseline = (self.px(area.y + area.bottom) - Paint_ascent(paint) - Paint_descent(paint)) * 0.5;
 		Canvas_save(into);
 		Canvas_clipRect(into, self.px(area.x), self.px(area.y), self.px(area.right), self.px(area.bottom));
-		Canvas_drawText(into, text, self.px(area.x), baseline, paint);
+		Canvas_drawText(into, text, x, baseline, paint);
 		Canvas_restore(into);
 	}
 

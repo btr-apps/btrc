@@ -1,0 +1,256 @@
+//! ExecutableMemory: portable W^X (`write-xor-execute`) virtual memory region for JIT compilers and binary translators.
+//!
+//! Backed by `MAP_JIT` + `pthread_jit_write_protect_np` on macOS, `mmap` + `mprotect` on Linux and Android, and
+//! `VirtualAlloc` + `VirtualProtect` + `FlushInstructionCache` on Windows. iOS, iPadOS, and web report
+//! `ExecutableMemory.isSupported() == false`.
+
+import Library.System.Env;
+import Library.System.Memory.MemoryBackend;
+import Library.System.Memory.MemoryTypes;
+
+/// Page-aligned W^X executable code region with RAII cleanup and nested write-batch tracking.
+public class ExecutableMemory {
+	@closes private IExecutableBacking? backing;
+	private i64 byteLength;
+	private u64 baseAddr;
+	private i64 writeDepth = 0;
+	private i64 dirtyStart = 0;
+	private i64 dirtyEnd = 0;
+
+	ExecutableMemory(@closes IExecutableBacking backing, i64 byteLength) {
+		self.baseAddr = backing.rawBaseAddress();
+		self.backing = backing;
+		self.byteLength = byteLength;
+	}
+
+	~ExecutableMemory() {
+		self.close();
+	}
+
+	/// Whether this host OS allows allocating W^X executable JIT memory.
+	public static bool isSupported() {
+		return platformExecSupported();
+	}
+
+	/// Host virtual memory page size in bytes.
+	public static i64 pageSize() {
+		i64 size = Env.pageSize();
+		return size > 0 ? size : 4096;
+	}
+
+	/// Allocates a page-aligned W^X executable code region of at least `minimumBytes`.
+	/// The region begins in execute-ready (non-writable) mode.
+	public static ExecutableMemory allocate(i64 minimumBytes) {
+		if (minimumBytes <= 0) {
+			throw InvalidArgumentError(f"ExecutableMemory.allocate requires positive byte size, got {minimumBytes}");
+		}
+		if (!platformExecSupported()) {
+			throw PlatformError("ExecutableMemory.allocate", kind = ErrorKind.Unsupported, detail = "W^X executable JIT memory is unsupported on this platform");
+		}
+		i64 page = ExecutableMemory.pageSize();
+		i64 aligned = ((minimumBytes + page - 1) / page) * page;
+		return ExecutableMemory(platformAllocExec(aligned), aligned);
+	}
+
+	/// Whether this region is still mapped.
+	@inline @realtime public bool isOpen { get => self.backing != null; }
+
+	/// Whether this region is inside a `beginWrite()`/`endWrite()` batch.
+	@inline @realtime public bool isWritable { get => self.backing != null && self.writeDepth > 0; }
+
+	/// Actual page-aligned byte capacity, or `0` after `close()`.
+	@inline @realtime public i64 capacity { get => self.backing != null ? self.byteLength : 0; }
+
+	/// Base virtual address of this executable mapping, or `0` after `close()`.
+	@inline @realtime public u64 baseAddress { get => self.baseAddr; }
+
+	/// Virtual address at `offset` bytes from `baseAddress`.
+	public u64 addressAt(i64 offset) {
+		self.requireOpen("addressAt");
+		self.checkBounds("addressAt", offset, 1);
+		return self.baseAddr + u64(offset);
+	}
+
+	/// Enters writable (non-executable) mode for batched instruction emission. Calls may nest.
+	public void beginWrite() {
+		self.requireOpen("beginWrite");
+		if (self.writeDepth == 0) {
+			self.backing?.setWritable(true);
+			self.dirtyStart = self.byteLength;
+			self.dirtyEnd = 0;
+		}
+		self.writeDepth += 1;
+	}
+
+	/// Finishes a write batch, invalidating the host instruction cache and restoring execute permission on the outermost call.
+	public void endWrite(i64 flushOffset = 0, i64 flushLength = 0) {
+		self.requireOpen("endWrite");
+		if (self.writeDepth <= 0) {
+			throw StateError("ExecutableMemory.endWrite called without matching beginWrite");
+		}
+		self.writeDepth -= 1;
+		if (self.writeDepth > 0) {
+			return;
+		}
+		i64 start = flushLength > 0 ? flushOffset : self.dirtyStart;
+		i64 count = flushLength > 0 ? flushLength : Math.max(0, self.dirtyEnd - self.dirtyStart);
+		self.dirtyStart = self.byteLength;
+		self.dirtyEnd = 0;
+		self.backing?.setWritable(false);
+		if (count > 0 && start >= 0 && start <= self.byteLength - count) {
+			self.backing?.flushIcache(start, count);
+		}
+	}
+
+	/// Writes one little-endian `u32` instruction word at `offset`. Automatically brackets W^X when outside `beginWrite()`.
+	public void writeU32(i64 offset, u32 word) {
+		self.requireOpen("writeU32");
+		self.checkBounds("writeU32", offset, 4);
+		bool autoWrap = self.writeDepth == 0;
+		if (autoWrap) {
+			self.beginWrite();
+		}
+		try {
+			self.backing?.writeU32At(offset, word);
+			self.noteDirty(offset, 4);
+		} finally {
+			if (autoWrap) {
+				self.endWrite(offset, 4);
+			}
+		}
+	}
+
+	/// Hot-patches one little-endian `u32` instruction word at `offset` and flushes its cache line.
+	public void patchU32(i64 offset, u32 word) {
+		self.writeU32(offset, word);
+	}
+
+	/// Writes one little-endian `u64` word at `offset`. Automatically brackets W^X when outside `beginWrite()`.
+	public void writeU64(i64 offset, u64 word) {
+		self.requireOpen("writeU64");
+		self.checkBounds("writeU64", offset, 8);
+		bool autoWrap = self.writeDepth == 0;
+		if (autoWrap) {
+			self.beginWrite();
+		}
+		try {
+			self.backing?.writeU64At(offset, word);
+			self.noteDirty(offset, 8);
+		} finally {
+			if (autoWrap) {
+				self.endWrite(offset, 8);
+			}
+		}
+	}
+
+	/// Copies `src` bytes into the code region at `offset`. Automatically brackets W^X when outside `beginWrite()`.
+	public void writeBytes(i64 offset, const MemoryRange<u8> src) {
+		if (src.length == 0) {
+			return;
+		}
+		self.requireOpen("writeBytes");
+		self.checkBounds("writeBytes", offset, src.length);
+		bool autoWrap = self.writeDepth == 0;
+		if (autoWrap) {
+			self.beginWrite();
+		}
+		try {
+			self.backing?.writeBytesAt(offset, src);
+			self.noteDirty(offset, src.length);
+		} finally {
+			if (autoWrap) {
+				self.endWrite(offset, src.length);
+			}
+		}
+	}
+
+	/// Reads back one little-endian `u32` instruction word at `offset`.
+	public u32 readU32(i64 offset) {
+		self.requireOpen("readU32");
+		self.checkBounds("readU32", offset, 4);
+		return self.backing?.readU32At(offset) || 0;
+	}
+
+	/// Explicitly flushes the host instruction cache for `[offset, offset + count)`.
+	public void flush(i64 offset, i64 count) {
+		if (count <= 0) {
+			return;
+		}
+		self.requireOpen("flush");
+		self.checkBounds("flush", offset, count);
+		self.backing?.flushIcache(offset, count);
+	}
+
+	/// Invokes generated native machine code at `entryOffset` with 0 integer/pointer arguments.
+	public u64 call0(i64 entryOffset) {
+		self.requireCallable("call0", entryOffset);
+		return self.backing?.call0(entryOffset) || 0;
+	}
+
+	/// Invokes generated native machine code at `entryOffset` with 1 integer/pointer argument.
+	public u64 call1(i64 entryOffset, u64 a0) {
+		self.requireCallable("call1", entryOffset);
+		return self.backing?.call1(entryOffset, a0) || 0;
+	}
+
+	/// Invokes generated native machine code at `entryOffset` with 2 integer/pointer arguments.
+	public u64 call2(i64 entryOffset, u64 a0, u64 a1) {
+		self.requireCallable("call2", entryOffset);
+		return self.backing?.call2(entryOffset, a0, a1) || 0;
+	}
+
+	/// Invokes generated native machine code at `entryOffset` with 3 integer/pointer arguments.
+	public u64 call3(i64 entryOffset, u64 a0, u64 a1, u64 a2) {
+		self.requireCallable("call3", entryOffset);
+		return self.backing?.call3(entryOffset, a0, a1, a2) || 0;
+	}
+
+	/// Invokes generated native machine code at `entryOffset` with 4 integer/pointer arguments.
+	public u64 call4(i64 entryOffset, u64 a0, u64 a1, u64 a2, u64 a3) {
+		self.requireCallable("call4", entryOffset);
+		return self.backing?.call4(entryOffset, a0, a1, a2, a3) || 0;
+	}
+
+	/// Releases the OS executable mapping immediately. Idempotent.
+	@closes @noThrow public void close() {
+		if (self.writeDepth > 0) {
+			try {
+				self.backing?.setWritable(false);
+			} catch (IError ignored) {}
+			self.writeDepth = 0;
+		}
+		self.backing?.close();
+		self.backing = null;
+		self.byteLength = 0;
+		self.baseAddr = 0;
+	}
+
+	private void requireOpen(string op) {
+		if (self.backing == null) {
+			throw StateError(f"ExecutableMemory.{op}: region is closed");
+		}
+	}
+
+	private void requireCallable(string op, i64 entryOffset) {
+		self.requireOpen(op);
+		if (self.writeDepth > 0) {
+			throw StateError(f"ExecutableMemory.{op}: cannot execute while inside beginWrite/endWrite");
+		}
+		self.checkBounds(op, entryOffset, 1);
+	}
+
+	private void checkBounds(string op, i64 offset, i64 size) {
+		if (offset < 0 || size < 0 || offset > self.byteLength - size) {
+			throw IndexError(offset, self.byteLength);
+		}
+	}
+
+	private void noteDirty(i64 offset, i64 size) {
+		if (offset < self.dirtyStart) {
+			self.dirtyStart = offset;
+		}
+		if (offset + size > self.dirtyEnd) {
+			self.dirtyEnd = offset + size;
+		}
+	}
+}

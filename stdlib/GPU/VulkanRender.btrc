@@ -11,11 +11,13 @@ import Library.GPU.FormatMath;
 import Library.GPU.Format;
 import Library.GPU.IntegerPixels;
 import Library.GPU.PassUses;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 import Library.GPU.RawVulkan;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.VulkanCopies;
 import Library.GPU.VulkanDevice;
+import Library.GPU.VulkanExtras;
 import Library.GPU.VulkanFrames;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanResources;
@@ -105,6 +107,43 @@ class VkEncoder {
 		self.imageInfos = imgInfos;
 	}
 
+	/// Resets any user query pools referenced by `cmdBuf` before dynamic rendering begins.
+	private void resetUsedQueryPools(VkCommandBuffer cb, GPUCommandBuffer cmdBuf) {
+		for (i64 i = 0; i < cmdBuf.length; i += 1) {
+			switch (cmdBuf.get(i)) {
+				case GPUCommand.WriteTimestamp(poolId, _):
+					self.resetPoolIfNeeded(cb, poolId);
+				case GPUCommand.BeginRenderPass(index):
+					GPUPassTimestampWrites? ts = cmdBuf.passDescAt(index).timestampWrites;
+					if (ts != null) {
+						self.resetPoolIfNeeded(cb, ts.queryPool);
+					}
+				case GPUCommand.BeginComputePassWithTimestamps(index):
+					self.resetPoolIfNeeded(cb, cmdBuf.computeTimestampsAt(index).queryPool);
+				default:
+			}
+		}
+	}
+
+	private void resetPoolIfNeeded(VkCommandBuffer cb, Handle<GPUQueryPool> poolId) {
+		VkUserQueryPool pool = self.objects.queryPool(poolId);
+		if (pool.needsReset) {
+			vkCmdResetQueryPool(cb, pool.handle, 0, u32(pool.count));
+			pool.needsReset = false;
+		}
+	}
+
+	private void writePassTimestamp(VkCommandBuffer cb, GPUPassTimestampWrites? ts, bool isBegin) {
+		if (ts == null) {
+			return;
+		}
+		i32? idx = isBegin ? ts.beginningOfPassWriteIndex : ts.endOfPassWriteIndex;
+		if (idx != null) {
+			VkUserQueryPool pool = self.objects.queryPool(ts.queryPool);
+			vkCmdWriteTimestamp(cb, i32(isBegin ? VK_STAGE_TOP_OF_PIPE_BIT : VK_STAGE_BOTTOM_OF_PIPE_BIT), pool.handle, u32(idx));
+		}
+	}
+
 	/// Records all of `cmdBuf` into `slot` and returns what it recorded. With `isMore`, the slot has other commands already.
 	GPUCounts encode(VkSubmitSlot slot, GPUCommandBuffer cmdBuf, bool isMore = false) {
 		self.counts = GPUCounts();
@@ -112,23 +151,39 @@ class VkEncoder {
 			self.pass = 0;
 		}
 		VkCommandBuffer cb = slot.commands;
+		self.resetUsedQueryPools(cb, cmdBuf);
+		GPUPassTimestampWrites? activeRenderTs = null;
+		GPUPassTimestampWrites? activeComputeTs = null;
 		for (i64 i = 0; i < cmdBuf.length; i += 1) {
 			GPUCommand cmd = cmdBuf.get(i);
 			switch (cmd) {
 				case GPUCommand.BeginRenderPass(index):
-					self.startPass(cb, cmdBuf.passDescAt(index));
+					RenderPassDesc desc = cmdBuf.passDescAt(index);
+					activeRenderTs = desc.timestampWrites;
+					self.writePassTimestamp(cb, activeRenderTs, true);
+					self.startPass(cb, desc);
 				case GPUCommand.EndRenderPass:
 					vkCmdEndRendering(cb);
+					self.writePassTimestamp(cb, activeRenderTs, false);
+					activeRenderTs = null;
 				case GPUCommand.SetRenderPipeline(pipelineId):
 					self.setRenderPipeline(cb, pipelineId);
 				case GPUCommand.BindBuffer(slotIndex, bufferId, offset, stages):
 					bindBufferIn(stages, self.first.binds, self.pixel.binds, i64(slotIndex), bufferId, offset);
 					self.touched = true;
 				case GPUCommand.BindTexture(slotIndex, textureId, stages):
-					bindIn(stages, self.first.binds, self.pixel.binds, GPU_BIND_TEXTURES + i64(slotIndex), textureId.bits);
+					bindIn(stages, self.first.binds, self.pixel.binds, textureBindingNumber(slotIndex), textureId.bits);
 					self.touched = true;
 				case GPUCommand.BindSampler(slotIndex, samplerId, stages):
 					bindIn(stages, self.first.binds, self.pixel.binds, GPU_BIND_SAMPLERS + i64(slotIndex), samplerId.bits);
+					self.touched = true;
+				case GPUCommand.BindBindlessTable(slotIndex, tableId, stages):
+					if (hasFirstStage(stages)) {
+						self.first.binds.bindBindless(i64(slotIndex), tableId.bits);
+					}
+					if (hasPixelStage(stages)) {
+						self.pixel.binds.bindBindless(i64(slotIndex), tableId.bits);
+					}
 					self.touched = true;
 				case GPUCommand.SetPushConstants(slotIndex, stageMask, payloadIndex):
 					self.setPushConstants(slot, i64(slotIndex), stageMask, payloadIndex, cmdBuf);
@@ -155,7 +210,38 @@ class VkEncoder {
 					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
 					vkCmdDrawIndexed(cb, u32(indexCount), u32(instanceCount), u32(firstIndex), baseVertex, u32(firstInstance));
 					self.counts.draws += 1;
+				case GPUCommand.DrawIndirect(indirectBuffer, indirectOffset):
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
+					vkCmdDrawIndirect(cb, self.objects.buffer(indirectBuffer).buffer, u64(indirectOffset), 1, 16);
+					self.counts.draws += 1;
+				case GPUCommand.DrawIndexedIndirect(indirectBuffer, indirectOffset):
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
+					vkCmdDrawIndexedIndirect(cb, self.objects.buffer(indirectBuffer).buffer, u64(indirectOffset), 1, 20);
+					self.counts.draws += 1;
+				case GPUCommand.DrawIndirectCount(indirectBuffer, indirectOffset, countBuffer, countOffset, maxDrawCount, stride):
+					if (!self.gpu.limits.drawIndirectCount) {
+						throw InvalidArgumentError("Vulkan device does not support drawIndirectCount");
+					}
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
+					vkCmdDrawIndirectCount(cb, self.objects.buffer(indirectBuffer).buffer, u64(indirectOffset), self.objects.buffer(countBuffer).buffer, u64(countOffset), u32(maxDrawCount), u32(stride));
+					self.counts.draws += 1;
+				case GPUCommand.DrawIndexedIndirectCount(indirectBuffer, indirectOffset, countBuffer, countOffset, maxDrawCount, stride):
+					if (!self.gpu.limits.drawIndirectCount) {
+						throw InvalidArgumentError("Vulkan device does not support drawIndirectCount");
+					}
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_GRAPHICS);
+					vkCmdDrawIndexedIndirectCount(cb, self.objects.buffer(indirectBuffer).buffer, u64(indirectOffset), self.objects.buffer(countBuffer).buffer, u64(countOffset), u32(maxDrawCount), u32(stride));
+					self.counts.draws += 1;
+				case GPUCommand.DrawMeshTasks(_, _, _):
+					throw InvalidArgumentError("VulkanBackend does not yet support mesh shader draws");
+				case GPUCommand.DrawMeshTasksIndirect(_, _):
+					throw InvalidArgumentError("VulkanBackend does not yet support mesh shader draws");
 				case GPUCommand.BeginComputePass:
+					activeComputeTs = null;
+					self.resetBindings();
+				case GPUCommand.BeginComputePassWithTimestamps(index):
+					activeComputeTs = cmdBuf.computeTimestampsAt(index);
+					self.writePassTimestamp(cb, activeComputeTs, true);
 					self.resetBindings();
 				case GPUCommand.SetComputePipeline(pipelineId):
 					VkComputePipelineEntry? found = self.objects.computePipelines[pipelineId];
@@ -168,8 +254,25 @@ class VkEncoder {
 					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_COMPUTE);
 					vkCmdDispatch(cb, u32(groupsX), u32(groupsY), u32(groupsZ));
 					self.counts.dispatches += 1;
+				case GPUCommand.DispatchIndirect(indirectBuffer, indirectOffset):
+					self.prepareUses(cb, VK_STAGE_COMPUTE_SHADER_BIT);
+					self.prepareBindings(slot, VK_PIPELINE_BIND_POINT_COMPUTE);
+					vkCmdDispatchIndirect(cb, self.objects.buffer(indirectBuffer).buffer, u64(indirectOffset));
+					self.counts.dispatches += 1;
 				case GPUCommand.EndComputePass:
-					{}
+					self.writePassTimestamp(cb, activeComputeTs, false);
+					activeComputeTs = null;
+				case GPUCommand.WriteTimestamp(poolId, queryIndex):
+					VkUserQueryPool pool = self.objects.queryPool(poolId);
+					vkCmdWriteTimestamp(cb, i32(VK_STAGE_BOTTOM_OF_PIPE_BIT), pool.handle, u32(queryIndex));
+				case GPUCommand.ResolveQueryPool(poolId, firstQuery, queryCount, dstBuffer, dstOffset):
+					VkUserQueryPool pool = self.objects.queryPool(poolId);
+					VkBufferEntry dst = self.objects.buffer(dstBuffer);
+					self.sync.useBuffer(dst.sync, VkUse.copyTarget());
+					self.sync.flush(cb);
+					vkCmdCopyQueryPoolResults(cb, pool.handle, u32(firstQuery), u32(queryCount), dst.buffer, u64(dstOffset), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+					pool.needsReset = true;
+					self.counts.copies += 1;
 				case GPUCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
 					self.copy.bufferToBuffer(cb, self.objects.buffer(srcId), srcOffset, self.objects.buffer(dstId), dstOffset, count);
 					self.counts.copies += 1;
@@ -448,7 +551,7 @@ class VkEncoder {
 			w.descriptorType = type;
 			if (b < GPU_BIND_SLOTS) {
 				self.describeBuffer(slot, self.bufferInfos[n], binds, stage, b);
-			} else if (b < GPU_BIND_SAMPLERS) {
+			} else if (isTextureBinding(b)) {
 				// Of the two objects here Vulkan reads one. The other may be closed since an earlier write, and a driver that
 				// hands its calls on, such as that of Android's emulator, looks both up.
 				self.imageInfos[n].sampler = null;

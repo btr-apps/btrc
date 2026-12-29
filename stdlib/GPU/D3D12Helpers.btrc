@@ -63,6 +63,7 @@ const i32 D3D12_RESOURCE_STATE_RENDER_TARGET = 4;
 const i32 D3D12_RESOURCE_STATE_UNORDERED_ACCESS = 8;
 const i32 D3D12_RESOURCE_STATE_DEPTH_WRITE = 16;
 const i32 D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE = 192;
+const i32 D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT = 512;
 const i32 D3D12_RESOURCE_STATE_COPY_DEST = 1024;
 const i32 D3D12_RESOURCE_STATE_COPY_SOURCE = 2048;
 const i32 D3D12_RESOURCE_STATE_RESOLVE_DEST = 4096;
@@ -110,6 +111,9 @@ const i32 D3D12_FILTER_ANISOTROPIC = 0x55;
 const i32 D3D12_FILTER_COMPARISON = 0x80;
 const i32 D3D12_QUERY_HEAP_TYPE_TIMESTAMP = 1;
 const i32 D3D12_QUERY_TYPE_TIMESTAMP = 2;
+const i32 D3D12_INDIRECT_ARGUMENT_TYPE_DRAW = 0;
+const i32 D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED = 1;
+const i32 D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH = 2;
 const u32 DXGI_FORMAT_R32G8X24_TYPELESS = 19;
 const u32 DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS = 21;
 const u32 DXGI_FORMAT_R32_TYPELESS = 39;
@@ -144,6 +148,7 @@ const GUID IID_ID3D12Fence = GUID(0x0a753dcf, 0xc4d8, 0x4b91, [0xad, 0xf6, 0xbe,
 const GUID IID_IDXGIFactory4 = GUID(0x1bc6ea02, 0xef36, 0x464f, [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a]);
 const GUID IID_IDXGISwapChain3 = GUID(0x94d99bdb, 0xf1f8, 0x4ab0, [0xb2, 0x36, 0x7d, 0xa0, 0x17, 0x0e, 0xda, 0xb1]);
 const GUID IID_ID3D12QueryHeap = GUID(0x0d9658ae, 0xed45, 0x469e, [0xa6, 0x1d, 0x97, 0x0e, 0xc5, 0x83, 0xca, 0xb4]);
+const GUID IID_ID3D12CommandSignature = GUID(0xc36a797c, 0xec80, 0x4f0a, [0x89, 0x85, 0xa7, 0xb2, 0x47, 0x50, 0x82, 0xd1]);
 const GUID IID_IDXGIAdapter1 = GUID(0x29038f61, 0x3839, 0x4626, [0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05]);
 const GUID IID_IDXGIFactory5 = GUID(0x7632e1f5, 0xee65, 0x4dca, [0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d]);
 
@@ -179,7 +184,7 @@ i32 toD3D12ResourceFlags(u32 usage, GPUFormat format, i32 sampleCount) {
 	} else if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
 		flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 	}
-	if ((usage & TEXTURE_USAGE_STORAGE) != 0) {
+	if ((usage & (TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_STORAGE_ATOMIC)) != 0) {
 		if (isDepth(format) || isSRGB(format) || sampleCount > 1) {
 			throw InvalidArgumentError("Direct3D 12 has no STORAGE textures with a depth format, an sRGB format or more than one sample");
 		}

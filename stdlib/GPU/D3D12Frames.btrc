@@ -2,6 +2,7 @@
 //! memory and upload memory until the GPU has finished with them.
 
 import Library.GPU.D3D12Device;
+import Library.GPU.D3D12Extras;
 import Library.GPU.D3D12Helpers;
 import Library.GPU.D3D12Memory;
 import Library.GPU.D3D12Resources;
@@ -9,6 +10,7 @@ import Library.GPU.D3D12Sync;
 import Library.GPU.Device;
 import Library.GPU.FrameClock;
 import Library.GPU.OpenRanges;
+import Library.GPU.Queue;
 import Library.GPU.RawD3D12;
 import Library.GPU.RenderPassDesc;
 import Library.Core.Time.Clock;
@@ -173,6 +175,8 @@ class D3D12SubmitQueue {
 	// Runs right before `list`: writes to GPU memory since the last submission.
 	const D3D12List uploads;
 	const Vector<D3D12Upload> staged;
+	const Vector<GPUTimelineOp> pendingWaits;
+	const Vector<GPUTimelineOp> pendingSignals;
 	i64 stagedBytes = 0;
 	// The copies that no command of the program asked for.
 	i64 addedCopies = 0;
@@ -200,6 +204,8 @@ class D3D12SubmitQueue {
 		self.list = D3D12List(gpu.device, firstSlot.commands);
 		self.uploads = D3D12List(gpu.device, firstSlot.uploadCommands);
 		self.staged = Vector<D3D12Upload>();
+		self.pendingWaits = Vector<GPUTimelineOp>();
+		self.pendingSignals = Vector<GPUTimelineOp>();
 		self.retired = Vector<D3D12Retired>();
 		self.finishTimes = FinishTimes();
 		self.clock = DeviceClock();
@@ -247,21 +253,46 @@ class D3D12SubmitQueue {
 		return slot;
 	}
 
-	/// Copies `src` into upload memory now, and into `buffer` from `at` on before the next submission's commands.
-	void stage(D3D12BufferEntry buffer, i64 at, const MemoryRange<u8> src) {
-		if (self.stagedBytes > 0 && self.stagedBytes + src.length > D3D12_MAX_STAGED_BYTES) {
+	/// Copies `byteLength` bytes from `src[srcOffset..]` into upload memory now, and into `buffer` at `dstOffset` on submit.
+	void stageRange(D3D12BufferEntry buffer, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		if (self.stagedBytes > 0 && self.stagedBytes + byteLength > D3D12_MAX_STAGED_BYTES) {
 			self.submitUploads();
 		}
 		D3D12SubmitSlot slot = self.nextSlot();
-		D3D12Place place = slot.arena.take(self.gpu.memory, src.length, D3D12_RAW_VIEW_ALIGNMENT);
+		D3D12Place place = slot.arena.take(self.gpu.memory, byteLength, D3D12_RAW_VIEW_ALIGNMENT);
 		ForeignWriteView? memory = place.buffer.mapped;
 		if (memory == null) {
 			throw StateError("Direct3D 12 upload memory is not mapped");
 		}
-		memory.writeBytesAt(place.offset, src);
-		self.staged.push(D3D12Upload(buffer, at, place, src.length));
-		self.stagedBytes += src.length;
+		memory.writeBytesRangeAt(place.offset, src, srcOffset, byteLength);
+		self.staged.push(D3D12Upload(buffer, dstOffset, place, byteLength));
+		self.stagedBytes += byteLength;
 		buffer.sync.lastSerial = self.nextSerial;
+	}
+
+	/// Copies `src` into upload memory now, and into `buffer` from `at` on before the next submission's commands.
+	void stage(D3D12BufferEntry buffer, i64 at, const MemoryRange<u8> src) {
+		self.stageRange(buffer, at, src, 0, src.length);
+	}
+
+	void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.pendingWaits.clear();
+		self.pendingSignals.clear();
+		for op in waits {
+			self.pendingWaits.push(op);
+		}
+		for op in signals {
+			self.pendingSignals.push(op);
+		}
+	}
+
+	void submitTimelineOnly(D3D12Entries entries, Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		for op in waits {
+			ID3D12CommandQueue_Wait(self.gpu.queue, entries.semaphore(op.semaphore).fence, op.value);
+		}
+		for op in signals {
+			ID3D12CommandQueue_Signal(self.gpu.queue, entries.semaphore(op.semaphore).fence, op.value);
+		}
 	}
 
 	/// Fills a new buffer with zeros before anything reads it. Microsoft says that new memory has them "almost always", depending on its size
@@ -309,22 +340,27 @@ class D3D12SubmitQueue {
 	}
 
 	/// Ends and submits the command list that `begin` started, after the staged writes.
-	void submit(D3D12SubmitSlot slot, i64 ticket) {
+	void submit(D3D12SubmitSlot slot, i64 ticket, D3D12Entries? entries = null) {
 		ID3D12GraphicsCommandList cl = self.list.commands;
 		self.sync.flush(cl);
 		ID3D12GraphicsCommandList_EndQuery(cl, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 1);
 		ID3D12GraphicsCommandList_ResolveQueryData(cl, slot.times, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, slot.timeValues.resource, 0);
 		self.list.close();
 		slot.timed = true;
-		self.send(slot, ticket);
+		self.send(slot, ticket, entries);
 	}
 
 	/// Hands the closed lists to the GPU. Every buffer is back in the common state after each of them. If it throws,
 	/// nothing was handed over, and the staged writes stay for the next submission.
-	private void send(D3D12SubmitSlot slot, i64 ticket) {
+	private void send(D3D12SubmitSlot slot, i64 ticket, D3D12Entries? entries = null) {
 		bool uploading = !self.staged.isEmpty;
 		if (uploading) {
 			self.recordUploads(slot);
+		}
+		if (entries != null) {
+			for op in self.pendingWaits {
+				ID3D12CommandQueue_Wait(self.gpu.queue, entries.semaphore(op.semaphore).fence, op.value);
+			}
 		}
 		slot.submittedNs = Clock.monotonicNanos();
 		if (uploading) {
@@ -332,6 +368,13 @@ class D3D12SubmitQueue {
 		}
 		if (slot.timed) {
 			ID3D12CommandQueue_ExecuteCommandLists(self.gpu.queue, 1, self.list.array);
+		}
+		if (entries != null) {
+			for op in self.pendingSignals {
+				ID3D12CommandQueue_Signal(self.gpu.queue, entries.semaphore(op.semaphore).fence, op.value);
+			}
+			self.pendingWaits.clear();
+			self.pendingSignals.clear();
 		}
 		self.lastSerial += 1;
 		self.addedCopies += self.staged.length;
@@ -374,6 +417,8 @@ class D3D12SubmitQueue {
 	/// for the next submission.
 	void abandon() {
 		self.sync.rollback();
+		self.pendingWaits.clear();
+		self.pendingSignals.clear();
 		try {
 			self.list.close();
 		} catch (IError again) {

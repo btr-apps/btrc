@@ -64,6 +64,8 @@ public class HintTracker {
 	public string source { get; private set; } = "";
 	/// Active pointer cursor computed from the node under the pointer.
 	public Cursor activeCursor { get; private set; } = Cursor.Default;
+	/// Node currently under the pointer so `refreshCursor` can update cursors immediately when state changes in `syncFrame`.
+	private Handle<View> hoveredNode = Handle();
 	/// Cached command button hint parts so repeated pointer moves over the same command allocate nothing.
 	private string cachedCmdName = "";
 	private string cachedCmdLabel = "";
@@ -132,7 +134,8 @@ public class HintTracker {
 
 	/// Updates hover hint and pointer cursor for the node currently under the pointer (or none when pointer leaves).
 	void onHover(ControlHost host, Handle<View> hit) {
-		Cursor nextCursor = !hit.isNone && host.tree.isValid(hit) ? effectiveCursorOf(host.tree, hit) : Cursor.Default;
+		self.hoveredNode = !hit.isNone && host.tree.isValid(hit) ? hit : Handle();
+		Cursor nextCursor = !self.hoveredNode.isNone ? effectiveCursorOf(host.tree, self.hoveredNode) : Cursor.Default;
 		if (!cursorEquals(nextCursor, self.activeCursor)) {
 			self.activeCursor = nextCursor;
 			(host.backend as IUICursors?)?.setCursor(nextCursor);
@@ -144,6 +147,22 @@ public class HintTracker {
 			self.source = "hover";
 		} else if (self.source == "hover") {
 			self.clear();
+		}
+	}
+
+	/// Re-evaluates the active cursor for `hoveredNode` after reactive frame bindings update `.cursor(...)`.
+	void refreshCursor(ControlHost host) {
+		Handle<View> hit = self.hoveredNode;
+		if (hit.isNone) {
+			return;
+		}
+		Cursor nextCursor = host.tree.isValid(hit) ? effectiveCursorOf(host.tree, hit) : Cursor.Default;
+		if (!host.tree.isValid(hit)) {
+			self.hoveredNode = Handle();
+		}
+		if (!cursorEquals(nextCursor, self.activeCursor)) {
+			self.activeCursor = nextCursor;
+			(host.backend as IUICursors?)?.setCursor(nextCursor);
 		}
 	}
 

@@ -291,7 +291,7 @@ public enum GPUAddressMode : u8 { ClampToEdge = 0, Repeat = 1, MirrorRepeat = 2,
 }
 
 /// The stages that a shader can run in.
-public enum GPUShaderStage : u8 { Vertex = 0, Pixel = 1, Compute = 2 }
+public enum GPUShaderStage : u8 { Vertex = 0, Pixel = 1, Compute = 2, Task = 3, Mesh = 4, Geometry = 5, TessControl = 6, TessEval = 7 }
 
 /// How an attribute of a vertex is stored.
 public enum VertexFormat : u8 { Float = 0, Float2 = 1, Float3 = 2, Float4 = 3, Int = 4, Int2 = 5, Int3 = 6, Int4 = 7, Uint = 8, Uint2 = 9, Uint3 = 10, Uint4 = 11, Uchar4Unorm = 12, Half2 = 13, Half4 = 14, Ushort2Unorm = 15, Ushort4Unorm = 16, Snorm8x4 = 17, Unorm10_10_10_2 = 18 }

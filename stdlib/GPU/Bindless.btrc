@@ -1,0 +1,141 @@
+//! Bindless: declarative descriptor tables (argument buffers / descriptor arrays) for indexing
+//! large sets of textures, buffers or samplers without per-draw rebinding.
+
+import Library.Core.Collections.Handle;
+import Library.GPU.Backend;
+import Library.GPU.Device;
+import Library.GPU.DeviceLoss;
+import Library.GPU.ResourceTable;
+
+/// Maximum number of descriptors in a single `GPUBindlessTable`.
+const i32 MAX_BINDLESS_TABLE_CAPACITY = 65536;
+
+/// Which kind of resource a `GPUBindlessTable` indexes.
+public enum GPUBindlessKind : u8 { SampledTextures = 0, StorageTextures = 1, Buffers = 2, Samplers = 3 }
+
+/// Description of a `GPUBindlessTable` to create on a `GPUDevice`.
+public struct GPUBindlessTableDesc {
+	public const GPUBindlessKind kind;
+	/// Number of descriptor slots (`1..65536`).
+	public const i32 capacity;
+	public const string label = "";
+}
+
+/// A mutable descriptor table of textures, buffers or samplers bound to a shader slot as an array.
+/// Updates write directly into the underlying argument buffer or descriptor heap without allocating.
+public class GPUBindlessTable {
+	IGPUBackend ownerBackend;
+	public const Handle<GPUBindlessTable> id;
+	public const GPUBindlessKind kind;
+	@range(min = 1) public const i32 capacity;
+	public const string label;
+	bool closedFlag = false;
+
+	GPUBindlessTable(IGPUBackend backend, Handle<GPUBindlessTable> id, GPUBindlessTableDesc desc) {
+		self.ownerBackend = backend;
+		self.id = id;
+		self.kind = desc.kind;
+		self.capacity = desc.capacity < 1 ? 1 : desc.capacity;
+		self.label = desc.label;
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
+
+	private void requireIndex(i32 index) {
+		if (self.isClosed) {
+			throw closed("the bindless table", self.label);
+		}
+		if (index < 0 || index >= self.capacity) {
+			throw IndexError(i64(index), i64(self.capacity));
+		}
+	}
+
+	/// Places `texture` (or clears the slot if `null`) at `index` in a texture bindless table.
+	public void setTexture(i32 index, GPUTexture? texture) {
+		self.requireIndex(index);
+		if (self.kind != GPUBindlessKind.SampledTextures && self.kind != GPUBindlessKind.StorageTextures) {
+			throw InvalidArgumentError("setTexture requires a SampledTextures or StorageTextures bindless table");
+		}
+		Handle<GPUTexture> texId = Handle<GPUTexture>();
+		if (texture != null) {
+			if (texture.isClosed) {
+				throw closed("the texture", texture.label);
+			}
+			u32 need = self.kind == GPUBindlessKind.StorageTextures ? TEXTURE_USAGE_STORAGE : TEXTURE_USAGE_SAMPLED;
+			self.ownerBackend.resources.usedTexture(texture.id, "the bindless texture", need, index);
+			texId = texture.id;
+		}
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			self.ownerBackend.setBindlessTexture(self.id, index, texId);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
+	}
+
+	/// Places `buffer` at byte `offset` (or clears the slot if `null`) at `index` in a buffer bindless table.
+	public void setBuffer(i32 index, GPUBuffer? buffer, i64 offset = 0) {
+		self.requireIndex(index);
+		if (self.kind != GPUBindlessKind.Buffers) {
+			throw InvalidArgumentError("setBuffer requires a Buffers bindless table");
+		}
+		if (offset < 0) {
+			throw InvalidArgumentError(f"setBuffer got a negative offset {offset}");
+		}
+		Handle<GPUBuffer> bufId = Handle<GPUBuffer>();
+		if (buffer != null) {
+			if (buffer.isClosed) {
+				throw closed("the buffer", buffer.label);
+			}
+			GPUBufferFacts facts = self.ownerBackend.resources.usedBuffer(buffer.id, "the bindless buffer", BUFFER_USAGE_UNIFORM | BUFFER_USAGE_STORAGE, "UNIFORM or BUFFER_USAGE_STORAGE");
+			if (offset >= facts.byteLength) {
+				throw IndexError(offset, facts.byteLength);
+			}
+			bufId = buffer.id;
+		}
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			self.ownerBackend.setBindlessBuffer(self.id, index, bufId, offset);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
+	}
+
+	/// Places `sampler` (or clears the slot if `null`) at `index` in a sampler bindless table.
+	public void setSampler(i32 index, GPUSampler? sampler) {
+		self.requireIndex(index);
+		if (self.kind != GPUBindlessKind.Samplers) {
+			throw InvalidArgumentError("setSampler requires a Samplers bindless table");
+		}
+		Handle<GPUSampler> sampId = Handle<GPUSampler>();
+		if (sampler != null) {
+			if (sampler.isClosed) {
+				throw closed("the sampler");
+			}
+			if (self.ownerBackend.resources.samplerIds.slotOf(sampler.id) < 0) {
+				throw refused(self.ownerBackend.resources.samplerIds, sampler.id, "the bindless sampler");
+			}
+			sampId = sampler.id;
+		}
+		GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+		loss.requireDevice();
+		try {
+			self.ownerBackend.setBindlessSampler(self.id, index, sampId);
+		} catch (PlatformError failure) {
+			throw loss.named(failure);
+		}
+	}
+
+	@closes @noThrow public void close() {
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			self.ownerBackend.destroyBindlessTable(self.id);
+		}
+	}
+
+	~GPUBindlessTable() {
+		self.close();
+	}
+}

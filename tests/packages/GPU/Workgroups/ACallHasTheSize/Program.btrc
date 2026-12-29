@@ -5,7 +5,9 @@ import Library.Core.Collections.Handle;
 import Library.Core.GPU.GPUArguments;
 import Library.Testing.Test;
 
-public class Stored { public Stored() {} }
+public class Stored {
+	public Stored() {}
+}
 
 /// The host makes its pipeline from it, and counts the groups of a dispatch.
 @test void aCallHasTheSize() {

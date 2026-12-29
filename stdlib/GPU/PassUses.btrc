@@ -16,7 +16,8 @@ const u32 USED_FOR_READING = 8;
 const u32 USED_FOR_WRITING = 16;
 const u32 USED_AS_ATTACHMENT = 32;
 const u32 USED_ALONE = USED_FOR_WRITING | USED_AS_ATTACHMENT;
-const u32 USE_KINDS = 63;
+const u32 USED_AS_INDIRECT = 512;
+const u32 USE_KINDS = 63 | USED_AS_INDIRECT;
 // The shader stages that use it: the vertex or compute stage, and the pixel stage.
 const u32 USED_IN_FIRST_STAGE = 64;
 const u32 USED_IN_PIXEL_STAGE = 128;

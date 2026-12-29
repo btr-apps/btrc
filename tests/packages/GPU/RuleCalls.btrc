@@ -17,9 +17,9 @@ void wrongDescriptions(GPUDevice dev) {
 	wrong("one dimension to draw into", () => makeTexture(dev, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, GPUTextureDimension.D1));
 	wrong("samples that nothing draws", () => makeTexture(dev, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, GPUTextureDimension.D2, 1, 4));
 	wrong("texture without a usage", () => makeTexture(dev, GPUFormat.RGBA8Unorm, 0, GPUTextureDimension.D2));
-	wrong("texture with an unknown usage", () => makeTexture(dev, GPUFormat.RGBA8Unorm, 32, GPUTextureDimension.D2));
+	wrong("texture with an unknown usage", () => makeTexture(dev, GPUFormat.RGBA8Unorm, 64, GPUTextureDimension.D2));
 	wrong("buffer without a usage", () => dev.createBuffer(16, 0).close());
-	wrong("buffer with an unknown usage", () => dev.createBuffer(16, 256 | BUFFER_USAGE_COPY_SRC).close());
+	wrong("buffer with an unknown usage", () => dev.createBuffer(16, 1024 | BUFFER_USAGE_COPY_SRC).close());
 	wrong("anisotropy between nearest texels", () => dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest, maxAnisotropy = 4)).close());
 	wrong("depth cleared to 2", () => {
 		GPUTexture depth = dev.createTexture(N, N, GPUFormat.D32Float, TEXTURE_USAGE_RENDER_TARGET);
@@ -243,7 +243,7 @@ void wrongStages(Canvas c, GPURenderPipeline pipe, GPUBuffer buffer) {
 	}));
 	wrong("compute stage in a render pass", () => drawWith(c, pipe, (GPUCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_COMPUTE)));
 	wrong("buffer for no stage", () => drawWith(c, pipe, (GPUCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 0)));
-	wrong("buffer for an unknown stage", () => drawWith(c, pipe, (GPUCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 9)));
+	wrong("buffer for an unknown stage", () => drawWith(c, pipe, (GPUCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 257)));
 }
 
 void wrongCopySizes(GPUDevice dev, GPUBuffer a, GPUBuffer b, GPUTexture tex) {

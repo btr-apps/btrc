@@ -105,6 +105,9 @@ public class BlockingQueue<T> {
 
 	/// Adds `item`, and waits for room while the queue is full. Returns `false` if the queue is closed.
 	@send public bool push(@exclusive T item) {
+		if (self.most == 0) {
+			return self.tryPush(item);
+		}
 		MutexGuard<QueueItems<T>> guard = self.items.lock();
 		while (!guard.value.isClosed && self.isFull(guard.value.count)) {
 			self.notFull.wait(guard);
@@ -114,7 +117,18 @@ public class BlockingQueue<T> {
 
 	/// Adds `item` unless the queue is full or closed, and returns whether it did. An object that it didn't add ends.
 	@send public bool tryPush(@exclusive T item) {
-		return self.add(self.items.lock(), item);
+		self.items.acquire();
+		try {
+			if (self.items.locked.isClosed || self.isFull(self.items.locked.count)) {
+				return false;
+			}
+			self.items.locked.add(item);
+			self.count.set(self.items.locked.count);
+			self.notEmpty.wakeOne();
+			return true;
+		} finally {
+			self.items.release();
+		}
 	}
 
 	/// Takes the oldest item, and waits for one while there is none. Returns `null` once the queue is closed and empty.
@@ -139,7 +153,20 @@ public class BlockingQueue<T> {
 
 	/// Takes the oldest item, or returns `null` if there is none. An empty queue costs one atomic read.
 	@send @exclusive public T? tryPop() {
-		return self.count.get() == 0 ? null : self.take(self.items.lock());
+		if (self.count.get() == 0) {
+			return null;
+		}
+		self.items.acquire();
+		try {
+			T? item = self.items.locked.take();
+			if (item != null) {
+				self.count.set(self.items.locked.count);
+				self.notFull.wakeOne();
+			}
+			return item;
+		} finally {
+			self.items.release();
+		}
 	}
 
 	/// Waits up to `nanos` nanoseconds until there is an item, leaves it in the queue, and returns whether there is one.
@@ -155,17 +182,28 @@ public class BlockingQueue<T> {
 	/// Lets no further item in and wakes all who wait. The items that are there can still be taken.
 	/// It isn't `@closes`, because the threads that share the queue needn't close it.
 	@noThrow @send public void close() {
-		try {
-			self.items.lock().value.isClosed = true;
-		} catch (IError ignored) {}
+		self.items.acquire();
+		self.items.locked.isClosed = true;
+		self.items.release();
 		self.notEmpty.wakeAll();
 		self.notFull.wakeAll();
 	}
 
 	/// The oldest item, or `null` if there is none or another thread uses the queue right now.
 	@send @exclusive T? takeAtOnce() {
-		MutexGuard<QueueItems<T>>? guard = self.items.tryLock();
-		return guard == null ? null : self.take(guard);
+		if (!self.items.tryAcquire()) {
+			return null;
+		}
+		try {
+			T? item = self.items.locked.take();
+			if (item != null) {
+				self.count.set(self.items.locked.count);
+				self.notFull.wakeOne();
+			}
+			return item;
+		} finally {
+			self.items.release();
+		}
 	}
 
 	/// Drops the items, and stops when another thread uses the queue right now. It never waits. An item ends when the queue
@@ -177,7 +215,14 @@ public class BlockingQueue<T> {
 	}
 
 	/// Whether the queue has been closed.
-	@send public bool isClosed { get => self.items.lock().value.isClosed; }
+	@send public bool isClosed {
+		get {
+			self.items.acquire();
+			bool closed = self.items.stored[0].isClosed;
+			self.items.release();
+			return closed;
+		}
+	}
 
 	/// How many items wait in the queue.
 	@send @range(min = 0) public i64 length {

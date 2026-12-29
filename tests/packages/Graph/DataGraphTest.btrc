@@ -1,0 +1,202 @@
+//! Tests for `DataGraph`: DAG evaluation, cycle rejection, generational handles, incremental dirty propagation, and runtime operators.
+
+import Library.Graph.{BlobStore, Graph, GraphNode, GraphValue};
+import Library.Testing.Expect;
+
+@test void incrementalDirtyPropagationSkipsUntouchedSiblings() {
+	DataGraph graph = DataGraph();
+
+	// Left branch: leafA -> gainA
+	NodeId leafA = graph.addLeaf(GraphValue.Float(2.0), "left-input");
+	NodeId gainA = graph.addNode(
+		NodeKind.Transform,
+		FunctionOperator("scale", (inputs, params, _blobs) => {
+			f64 x = GraphValues.asFloat(inputs[0]) || 0.0;
+			f64 factor = GraphValues.asFloat(params["factor"]) || 1.0;
+			return GraphValue.Float(x * factor);
+		}),
+		[leafA],
+		{"factor": GraphValue.Float(3.0)},
+		"left-gain",
+	);
+
+	// Right branch: leafB -> gainB
+	NodeId leafB = graph.addLeaf(GraphValue.Float(5.0), "right-input");
+	NodeId gainB = graph.addNode(
+		NodeKind.Transform,
+		FunctionOperator("offset", (inputs, params, _blobs) => {
+			f64 x = GraphValues.asFloat(inputs[0]) || 0.0;
+			f64 bias = GraphValues.asFloat(params["bias"]) || 0.0;
+			return GraphValue.Float(x + bias);
+		}),
+		[leafB],
+		{"bias": GraphValue.Float(10.0)},
+		"right-offset",
+	);
+
+	// Root aggregate combining both branches.
+	NodeId root = graph.addNode(NodeKind.Aggregate, SumFloatOperator(), [gainA, gainB], null, "master-sum");
+
+	// Initial evaluation runs all 3 operator nodes: gainA (6), gainB (15), root (21).
+	Expect.near(Expect.notNull(GraphValues.asFloat(graph.evaluate(root))), 21.0);
+	Expect.equal(graph.evaluationCount, 3);
+	Expect.equal(graph.nodeEvaluationCount(gainA), 1);
+	Expect.equal(graph.nodeEvaluationCount(gainB), 1);
+	Expect.equal(graph.nodeEvaluationCount(root), 1);
+
+	// Second evaluation with no edits does ZERO work.
+	Expect.near(Expect.notNull(GraphValues.asFloat(graph.evaluate(root))), 21.0);
+	Expect.equal(graph.evaluationCount, 3);
+
+	// Mutating only leafA marks gainA and root dirty; gainB MUST stay clean and unevaluated!
+	i64 revBefore = graph.revision;
+	graph.setLeafValue(leafA, GraphValue.Float(4.0));
+	Expect.greaterThan(graph.revision, revBefore);
+	Expect.isTrue(graph.isDirty(gainA));
+	Expect.isFalse(graph.isDirty(gainB));
+	Expect.isTrue(graph.isDirty(root));
+
+	// Re-evaluation computes gainA (12) + cached gainB (15) = 27 with only 2 operator runs.
+	Expect.near(Expect.notNull(GraphValues.asFloat(graph.evaluate(root))), 27.0);
+	Expect.equal(graph.evaluationCount, 5);
+	Expect.equal(graph.nodeEvaluationCount(gainA), 2);
+	Expect.equal(graph.nodeEvaluationCount(gainB), 1);
+	Expect.equal(graph.nodeEvaluationCount(root), 2);
+
+	// Mutating a param on gainB marks only gainB and root dirty; gainA stays clean.
+	graph.setParam(gainB, "bias", GraphValue.Float(20.0));
+	Expect.isFalse(graph.isDirty(gainA));
+	Expect.isTrue(graph.isDirty(gainB));
+	Expect.near(Expect.notNull(GraphValues.asFloat(graph.evaluate(root))), 37.0);
+	Expect.equal(graph.nodeEvaluationCount(gainA), 2);
+	Expect.equal(graph.nodeEvaluationCount(gainB), 2);
+	Expect.equal(graph.nodeEvaluationCount(root), 3);
+}
+
+@test void cycleDetectionRejectsDirectAndMultiHopWithoutMutation() {
+	DataGraph graph = DataGraph();
+	NodeId leaf = graph.addLeaf(GraphValue.Int(10), "seed");
+	NodeId n1 = graph.addNode(NodeKind.Transform, IdentityOperator(), [leaf], null, "n1");
+	NodeId n2 = graph.addNode(NodeKind.Transform, IdentityOperator(), [n1], null, "n2");
+	NodeId n3 = graph.addNode(NodeKind.Transform, IdentityOperator(), [n2], null, "n3");
+
+	Expect.equal(Expect.notNull(GraphValues.asInt(graph.evaluate(n3))), 10);
+	i64 revBefore = graph.revision;
+
+	// Direct self-cycle: n1 -> n1
+	Expect.throws(() => {
+		graph.setInputs(n1, [n1]);
+	}, "cycle");
+
+	// Multi-hop cycle: n1 -> n3 (where n3 depends on n2 depends on n1)
+	Expect.throws(() => {
+		graph.setInputs(n1, [n3]);
+	}, "cycle");
+
+	// Graph must remain completely unmutated and still evaluate cleanly!
+	Expect.equal(graph.revision, revBefore);
+	Expect.isFalse(graph.isDirty(n3));
+	Expect.equal(Expect.notNull(GraphValues.asInt(graph.evaluate(n3))), 10);
+}
+
+@test void generationalNodeIdSafetyAndSlotRecycling() {
+	DataGraph graph = DataGraph();
+	NodeId first = graph.addLeaf(GraphValue.Text("v1"), "ephemeral");
+	Expect.isTrue(graph.isValid(first));
+	Expect.equal(first.generation, 1);
+
+	graph.removeNode(first);
+	Expect.isFalse(graph.isValid(first));
+	Expect.equal(graph.length, 0);
+
+	// Stale handle is refused even after slot is recycled.
+	NodeId recycled = graph.addLeaf(GraphValue.Text("v2"), "reused");
+	Expect.equal(recycled.index, first.index);
+	Expect.equal(recycled.generation, 2);
+	Expect.isTrue(graph.isValid(recycled));
+	Expect.isFalse(graph.isValid(first));
+
+	Expect.throws(() => {
+		graph.setLeafValue(first, GraphValue.Text("bad"));
+	}, "invalid");
+	Expect.throws(() => {
+		graph.evaluate(first);
+	}, "invalid");
+
+	Expect.equal(Expect.notNull(GraphValues.asText(graph.evaluate(recycled))), "v2");
+}
+
+@test void runtimeSwappableOperatorsAndBlobLeaves() {
+	DataGraph graph = DataGraph();
+	var (blobNode, blobHash) = graph.addBlobLeaf("abcde".toBytes(), "raw-bytes");
+	NodeId lenNode = graph.addNode(
+		NodeKind.Transform,
+		FunctionOperator("blob_len", (inputs, _params, blobs) => {
+			BlobHash? h = GraphValues.asBlob(inputs[0]);
+			if (h == null) {
+				return GraphValue.Int(0);
+			}
+			MemoryRange<u8>? data = blobs.get(h);
+			return GraphValue.Int(data == null ? 0 : data.length);
+		}),
+		[blobNode],
+		null,
+		"length",
+	);
+	Expect.equal(Expect.notNull(GraphValues.asInt(graph.evaluate(lenNode))), 5);
+	Expect.isTrue(graph.blobs.has(blobHash));
+
+	// Mix two sample lists using MixAudioAverageOperator, then swap at runtime to a user peak-max aggregator!
+	NodeId trackA = graph.addLeaf(GraphValue.List([GraphValue.Float(0.2), GraphValue.Float(0.8)]), "track-a");
+	NodeId trackB = graph.addLeaf(GraphValue.List([GraphValue.Float(0.6), GraphValue.Float(0.4)]), "track-b");
+	NodeId bus = graph.addNode(NodeKind.Aggregate, MixAudioAverageOperator(), [trackA, trackB], {"gain": GraphValue.Float(1.0)}, "bus");
+
+	Vector<GraphValue> avg = Expect.notNull(GraphValues.asList(graph.evaluate(bus)));
+	Expect.near(Expect.notNull(GraphValues.asFloat(avg[0])), 0.4);
+	Expect.near(Expect.notNull(GraphValues.asFloat(avg[1])), 0.6);
+
+	// Swap operator at runtime to custom user-defined max aggregator.
+	graph.setOperator(
+		bus,
+		FunctionOperator("peak_max", (inputs, _params, _blobs) => {
+			Vector<GraphValue> a = Expect.notNull(GraphValues.asList(inputs[0]));
+			Vector<GraphValue> b = Expect.notNull(GraphValues.asList(inputs[1]));
+			Vector<GraphValue> out = [];
+			for (i64 i = 0; i < a.length; i += 1) {
+				f64 va = GraphValues.asFloat(a[i]) || 0.0;
+				f64 vb = GraphValues.asFloat(b[i]) || 0.0;
+				out.push(GraphValue.Float(Math.max(va, vb)));
+			}
+			return GraphValue.List(out);
+		}),
+	);
+	Vector<GraphValue> peaks = Expect.notNull(GraphValues.asList(graph.evaluate(bus)));
+	Expect.near(Expect.notNull(GraphValues.asFloat(peaks[0])), 0.6);
+	Expect.near(Expect.notNull(GraphValues.asFloat(peaks[1])), 0.8);
+}
+
+@test void diamondDagEvaluatesSharedNodeOnceAndConcatText() {
+	DataGraph graph = DataGraph();
+	NodeId seed = graph.addLeaf(GraphValue.Float(3.0), "seed");
+	NodeId shared = graph.addNode(NodeKind.Transform, SumFloatOperator(), [seed], {"scale": GraphValue.Float(2.0)}, "shared");
+	NodeId left = graph.addNode(NodeKind.Transform, SumFloatOperator(), [shared], {"bias": GraphValue.Float(1.0)}, "left");
+	NodeId right = graph.addNode(NodeKind.Transform, SumFloatOperator(), [shared], {"bias": GraphValue.Float(4.0)}, "right");
+	NodeId merge = graph.addNode(NodeKind.Aggregate, SumFloatOperator(), [left, right], null, "merge");
+
+	// shared = 6, left = 7, right = 10, merge = 17; shared MUST run only once despite two paths!
+	Expect.near(Expect.notNull(GraphValues.asFloat(graph.evaluate(merge))), 17.0);
+	Expect.equal(graph.nodeEvaluationCount(shared), 1);
+	Expect.equal(graph.evaluationCount, 4);
+
+	graph.setLeafValue(seed, GraphValue.Float(5.0));
+	// shared = 10, left = 11, right = 14, merge = 25; shared runs once more (total 2).
+	Expect.near(Expect.notNull(GraphValues.asFloat(graph.evaluate(merge))), 25.0);
+	Expect.equal(graph.nodeEvaluationCount(shared), 2);
+	Expect.equal(graph.evaluationCount, 8);
+
+	// ConcatTextOperator with separator parameter.
+	NodeId w1 = graph.addLeaf(GraphValue.Text("Lead"), "w1");
+	NodeId w2 = graph.addLeaf(GraphValue.Text("Guitar"), "w2");
+	NodeId joined = graph.addNode(NodeKind.Aggregate, ConcatTextOperator(), [w1, w2], {"separator": GraphValue.Text(" - ")}, "title");
+	Expect.equal(Expect.notNull(GraphValues.asText(graph.evaluate(joined))), "Lead - Guitar");
+}

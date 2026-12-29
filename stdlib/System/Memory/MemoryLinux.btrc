@@ -1,0 +1,183 @@
+//! Linux and Android backend for `ExecutableMemory` (`mmap` + `mprotect` W^X) and `VirtualArena`.
+
+import Library.System.Memory.MemoryTypes;
+import Library.System.Memory.RawLinuxExec;
+import Library.System.Memory.RawPosixArena;
+
+class LinuxExecBacking implements IExecutableBacking {
+	private ExecPtr mem;
+	private i64 length;
+
+	LinuxExecBacking(ExecPtr mem, i64 length) {
+		self.mem = mem;
+		self.length = length;
+	}
+
+	@inline @realtime @noThrow public u64 rawBaseAddress() {
+		return self.mem.rawAddress();
+	}
+
+	public void setWritable(bool writable) {
+		i32 prot = writable ? i32(PROT_READ() | PROT_WRITE()) : i32(PROT_READ() | PROT_EXEC());
+		mprotectExec(self.mem, self.length, prot);
+	}
+
+	public void writeU32At(i64 offset, u32 word) {
+		self.mem.writeU32At(offset, word);
+	}
+
+	public void writeU64At(i64 offset, u64 word) {
+		self.mem.writeU64At(offset, word);
+	}
+
+	public void writeBytesAt(i64 offset, const MemoryRange<u8> src) {
+		self.mem.writeBytesAt(offset, src);
+	}
+
+	public u32 readU32At(i64 offset) {
+		return self.mem.readU32At(offset);
+	}
+
+	public void flushIcache(i64 offset, i64 count) {
+		self.mem.flushIcache(offset, count);
+	}
+
+	public u64 call0(i64 entryOffset) {
+		return self.mem.call0(entryOffset);
+	}
+
+	public u64 call1(i64 entryOffset, u64 a0) {
+		return self.mem.call1(entryOffset, a0);
+	}
+
+	public u64 call2(i64 entryOffset, u64 a0, u64 a1) {
+		return self.mem.call2(entryOffset, a0, a1);
+	}
+
+	public u64 call3(i64 entryOffset, u64 a0, u64 a1, u64 a2) {
+		return self.mem.call3(entryOffset, a0, a1, a2);
+	}
+
+	public u64 call4(i64 entryOffset, u64 a0, u64 a1, u64 a2, u64 a3) {
+		return self.mem.call4(entryOffset, a0, a1, a2, a3);
+	}
+
+	@closes @noThrow public void close() {
+		try {
+			munmapExec(self.mem, self.length);
+		} catch (IError ignored) {}
+	}
+}
+
+class LinuxArenaBacking implements IArenaBacking {
+	private ArenaPtr mem;
+	private i64 length;
+
+	LinuxArenaBacking(ArenaPtr mem, i64 length) {
+		self.mem = mem;
+		self.length = length;
+	}
+
+	@inline @realtime @noThrow public u64 rawBaseAddress() {
+		return self.mem.rawAddress();
+	}
+
+	public void protect(bool readable, bool writable) {
+		i32 prot = i32(PROT_NONE());
+		if (readable) {
+			prot = prot | i32(PROT_READ());
+		}
+		if (writable) {
+			prot = prot | i32(PROT_WRITE());
+		}
+		mprotect(self.mem, self.length, prot);
+	}
+
+	public MemoryRange<u8> asRange() {
+		return self.mem.asRange(self);
+	}
+
+	@inline @realtime public u8 readByteAt(i64 offset) {
+		return self.mem.readByteAt(offset);
+	}
+
+	@inline @realtime public u16 readU16At(i64 offset) {
+		return self.mem.readU16At(offset);
+	}
+
+	@inline @realtime public u32 readU32At(i64 offset) {
+		return self.mem.readU32At(offset);
+	}
+
+	@inline @realtime public u64 readU64At(i64 offset) {
+		return self.mem.readU64At(offset);
+	}
+
+	@inline @realtime public void writeByteAt(i64 offset, u8 value) {
+		self.mem.writeByteAt(offset, value);
+	}
+
+	@inline @realtime public void writeU16At(i64 offset, u16 value) {
+		self.mem.writeU16At(offset, value);
+	}
+
+	@inline @realtime public void writeU32At(i64 offset, u32 value) {
+		self.mem.writeU32At(offset, value);
+	}
+
+	@inline @realtime public void writeU64At(i64 offset, u64 value) {
+		self.mem.writeU64At(offset, value);
+	}
+
+	@inline @realtime public bool copyBytesAt(i64 offset, MemoryRange<u8> dst) {
+		return self.mem.copyBytesAt(offset, dst);
+	}
+
+	@inline @realtime public bool copyBytesRangeAt(i64 offset, MemoryRange<u8> dst, i64 dstOffset, i64 count) {
+		return self.mem.copyBytesRangeAt(offset, dst, dstOffset, count);
+	}
+
+	@inline @realtime public bool writeBytesAt(i64 offset, const MemoryRange<u8> src) {
+		return self.mem.writeBytesAt(offset, src);
+	}
+
+	@inline @realtime public bool writeBytesRangeAt(i64 offset, const MemoryRange<u8> src, i64 srcOffset, i64 count) {
+		return self.mem.writeBytesRangeAt(offset, src, srcOffset, count);
+	}
+
+	@closes @noThrow public void close() {
+		try {
+			munmap(self.mem, self.length);
+		} catch (IError ignored) {}
+	}
+}
+
+bool platformExecSupported() {
+	return true;
+}
+
+IExecutableBacking platformAllocExec(i64 bytes) {
+	i32 prot = i32(PROT_READ() | PROT_EXEC());
+	i32 flags = i32(MAP_PRIVATE() | MAP_ANONYMOUS());
+	ExecPtr? mapped = mmapExec(null, bytes, prot, flags, -1, 0);
+	if (mapped == null) {
+		throw PlatformError("ExecutableMemory.allocate", detail = "mmap returned null");
+	}
+	return LinuxExecBacking(mapped, bytes);
+}
+
+IArenaBacking platformAllocArena(i64 bytes, bool readable, bool writable) {
+	i32 prot = i32(PROT_NONE());
+	if (readable) {
+		prot = prot | i32(PROT_READ());
+	}
+	if (writable) {
+		prot = prot | i32(PROT_WRITE());
+	}
+	i32 flags = i32(MAP_PRIVATE() | MAP_ANONYMOUS() | MAP_NORESERVE());
+	ArenaPtr? mapped = mmap(null, bytes, prot, flags, -1, 0);
+	if (mapped == null) {
+		throw PlatformError("VirtualArena.reserve", detail = "mmap returned null");
+	}
+	return LinuxArenaBacking(mapped, bytes);
+}

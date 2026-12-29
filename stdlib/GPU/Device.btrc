@@ -3,6 +3,7 @@
 import Library.Core.Collections.Handle;
 import Library.Core.GPU.GPUArguments;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.DescriptionCheck;
 import Library.GPU.DeviceLoss;
@@ -13,6 +14,7 @@ import Library.GPU.Format;
 import Library.GPU.ImageTextures;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
 import Library.GPU.Settings;
 import Library.GPU.Queue;
 import Library.GPU.RenderPassDesc;
@@ -31,6 +33,8 @@ public const u32 BUFFER_USAGE_COPY_SRC = 16;
 public const u32 BUFFER_USAGE_COPY_DST = 32;
 public const u32 BUFFER_USAGE_MAP_READ = 64;
 public const u32 BUFFER_USAGE_MAP_WRITE = 128;
+public const u32 BUFFER_USAGE_INDIRECT = 256;
+public const u32 BUFFER_USAGE_QUERY_RESOLVE = 512;
 
 /// What a texture is for, one bit for each use.
 public const u32 TEXTURE_USAGE_COPY_SRC = 1;
@@ -38,10 +42,11 @@ public const u32 TEXTURE_USAGE_COPY_DST = 2;
 public const u32 TEXTURE_USAGE_SAMPLED = 4;
 public const u32 TEXTURE_USAGE_STORAGE = 8;
 public const u32 TEXTURE_USAGE_RENDER_TARGET = 16;
+public const u32 TEXTURE_USAGE_STORAGE_ATOMIC = 32;
 
 /// Every `BUFFER_USAGE_` flag, and every `TEXTURE_USAGE_` flag.
-const u32 ALL_BUFFER_USAGES = 255;
-const u32 ALL_TEXTURE_USAGES = 31;
+const u32 ALL_BUFFER_USAGES = 1023;
+const u32 ALL_TEXTURE_USAGES = 63;
 
 /// What a device can do. The numbers here are what a program can count on: they are WebGPU's, which every GPU has that btrc draws with.
 public struct GPULimits {
@@ -64,9 +69,10 @@ public struct GPULimits {
 	public i32 maxComputeWorkgroupsPerDimension = 65535;
 	public i32 maxColorAttachments = 8;
 	public i32 maxTextureDimension3D = 2048;
-	/// How many storage buffers, and how many storage textures, one shader can use.
+	/// How many storage buffers, storage textures, and sampled textures one shader stage can use.
 	public i32 maxStorageBuffersPerStage = 8;
 	public i32 maxStorageTexturesPerStage = 4;
+	public i32 maxSampledTexturesPerStage = 16;
 	/// The largest uniform block of a shader.
 	public i64 maxUniformBufferBindingBytes = 65536;
 	/// The bytes that all color attachments of a render pass can have together for one sample.
@@ -96,6 +102,7 @@ public struct GPULimits {
 		can.maxTextureDimension3D = Math.min(self.maxTextureDimension3D, device.maxTextureDimension3D);
 		can.maxStorageBuffersPerStage = Math.min(self.maxStorageBuffersPerStage, device.maxStorageBuffersPerStage);
 		can.maxStorageTexturesPerStage = Math.min(self.maxStorageTexturesPerStage, device.maxStorageTexturesPerStage);
+		can.maxSampledTexturesPerStage = Math.min(self.maxSampledTexturesPerStage, device.maxSampledTexturesPerStage);
 		can.maxUniformBufferBindingBytes = Math.min(self.maxUniformBufferBindingBytes, device.maxUniformBufferBindingBytes);
 		can.maxColorAttachmentBytesPerSample = Math.min(self.maxColorAttachmentBytesPerSample, device.maxColorAttachmentBytesPerSample);
 		can.maxStorageBufferBindingBytes = Math.min(self.maxStorageBufferBindingBytes, device.maxStorageBufferBindingBytes);
@@ -114,6 +121,8 @@ public class GPUBuffer {
 	public const u32 usage;
 	public const string label;
 	bool closedFlag = false;
+	bool mappedResolved = false;
+	MemoryRange<u8>? mappedCache = null;
 
 	GPUBuffer(IGPUBackend backend, Handle<GPUBuffer> id, @range(min = 0) i64 byteLength, @range(min = 0) i64 alignedByteLength, @range(min = 1) i64 alignment, u32 usage, string label) {
 		self.ownerBackend = backend;
@@ -136,6 +145,27 @@ public class GPUBuffer {
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.ownerBackend.isClosed; }
 
+	/// Direct zero-copy view over host-visible or unified-memory backing bytes, or `null` for device-local private
+	/// buffers or closed buffers. Cached after the first read so steady-state access allocates nothing.
+	public MemoryRange<u8>? mappedBytes {
+		get {
+			if (self.isClosed) {
+				return null;
+			}
+			if (!self.mappedResolved) {
+				GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+				loss.requireDevice();
+				try {
+					self.mappedCache = self.ownerBackend.mappedBytes(self.id);
+				} catch (PlatformError failure) {
+					throw loss.named(failure);
+				}
+				self.mappedResolved = true;
+			}
+			return self.mappedCache;
+		}
+	}
+
 	/// Copies `src` into this buffer from byte `at` on. It doesn't wait for the GPU, so the caller makes sure that no
 	/// submission in flight uses those bytes. Only if one is the first that uses a new buffer, which nobody wrote to
 	/// before, this may wait until the GPU has filled the buffer with zeros.
@@ -152,6 +182,27 @@ public class GPUBuffer {
 		}
 	}
 
+	/// Copies `byteLength` bytes from `src` starting at `srcOffset` into this buffer starting at `dstOffset`,
+	/// bounds-checked with zero temporary subrange allocations.
+	public void writeRange(i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		if (byteLength < 0) {
+			throw IndexError(byteLength, self.byteLength);
+		}
+		self.requireBytes(dstOffset, byteLength);
+		if (srcOffset < 0 || srcOffset > src.length || byteLength > src.length - srcOffset) {
+			throw IndexError(srcOffset, src.length);
+		}
+		if (byteLength > 0) {
+			GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+			loss.requireDevice();
+			try {
+				self.ownerBackend.writeBufferRange(self.id, dstOffset, src, srcOffset, byteLength);
+			} catch (PlatformError failure) {
+				throw loss.named(failure);
+			}
+		}
+	}
+
 	/// Fills `dst` with the bytes of this buffer from `at` on. It waits until the device has finished with the buffer. A
 	/// `ReadbackRing` doesn't wait.
 	public void readInto(i64 at, MemoryRange<u8> dst) {
@@ -162,6 +213,27 @@ public class GPUBuffer {
 			self.ownerBackend.readBufferInto(self.id, at, dst);
 		} catch (PlatformError failure) {
 			throw loss.named(failure);
+		}
+	}
+
+	/// Copies `byteLength` bytes from this buffer starting at `srcOffset` into `dst` starting at `dstOffset`,
+	/// bounds-checked with zero temporary subrange allocations.
+	public void readRange(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
+		if (byteLength < 0) {
+			throw IndexError(byteLength, self.byteLength);
+		}
+		self.requireBytes(srcOffset, byteLength);
+		if (dstOffset < 0 || dstOffset > dst.length || byteLength > dst.length - dstOffset) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		if (byteLength > 0) {
+			GPUDeviceLoss loss = self.ownerBackend.resources.loss;
+			loss.requireDevice();
+			try {
+				self.ownerBackend.readBufferRange(self.id, srcOffset, dst, dstOffset, byteLength);
+			} catch (PlatformError failure) {
+				throw loss.named(failure);
+			}
 		}
 	}
 
@@ -187,6 +259,8 @@ public class GPUBuffer {
 	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
+			self.mappedCache = null;
+			self.mappedResolved = true;
 			self.ownerBackend.destroyBuffer(self.id);
 		}
 	}
@@ -459,6 +533,14 @@ public class GPUDevice {
 
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.gpuImpl.isClosed; }
 
+	/// Whether this device supports `feature`.
+	@inline @realtime @noThrow public bool hasFeature(GPUFeature feature) {
+		return self.features.has(feature);
+	}
+
+	/// Nanoseconds per hardware GPU timestamp query tick.
+	@inline @realtime public f64 timestampPeriodNanos { get => self.gpuImpl.timestampPeriodNanos; }
+
 	/// Whether `texture` is an open one of this device.
 	@inline @realtime public bool ownsTexture(GPUTexture texture) {
 		return !self.isClosed && !texture.isClosed && self.gpuImpl === texture.ownerBackend;
@@ -631,6 +713,45 @@ public class GPUDevice {
 		requireSwapchainDesc(desc, self.limits);
 		self.requireFormat("the swapchain", desc.format, TEXTURE_USAGE_RENDER_TARGET, 1);
 		return self.gpuImpl.resources.loss.asking(self.gpuImpl.createSwapchain(desc, window));
+	}
+
+	/// Creates a hardware GPU query pool holding `count` entries of `kind`.
+	public GPUQueryPool createQueryPool(QueryKind kind, i32 count, string label = "") {
+		self.requireOpen();
+		if (!self.features.timestampQueries) {
+			throw InvalidArgumentError("this device has no GPU timestamp query pools");
+		}
+		if (count < 1 || count > 4096) {
+			throw InvalidArgumentError(f"createQueryPool got count {count}: count must be from 1 to 4096");
+		}
+		reserveOne(self.gpuImpl.resources.queryPoolIds);
+		Handle<GPUQueryPool> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createQueryPool(kind, count, label));
+		return GPUQueryPool(self.gpuImpl, id, kind, count, label);
+	}
+
+	/// Creates a 64-bit timeline semaphore initialized to `initialValue` for GPU-to-GPU and host synchronization.
+	public GPUTimelineSemaphore createTimelineSemaphore(u64 initialValue = 0, string label = "") {
+		self.requireOpen();
+		if (!self.features.timelineSemaphores) {
+			throw InvalidArgumentError("this device has no timeline semaphores");
+		}
+		reserveOne(self.gpuImpl.resources.semaphoreIds);
+		Handle<GPUTimelineSemaphore> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createTimelineSemaphore(initialValue, label));
+		return GPUTimelineSemaphore(self.gpuImpl, id, label);
+	}
+
+	/// Creates a declarative bindless descriptor table for indexing textures, buffers or samplers.
+	public GPUBindlessTable createBindlessTable(GPUBindlessTableDesc desc) {
+		self.requireOpen();
+		if (!self.features.bindlessResources) {
+			throw InvalidArgumentError("this device has no bindless descriptor tables");
+		}
+		if (desc.capacity < 1 || desc.capacity > MAX_BINDLESS_TABLE_CAPACITY) {
+			throw InvalidArgumentError(f"createBindlessTable got capacity {desc.capacity}: capacity must be from 1 to {MAX_BINDLESS_TABLE_CAPACITY}");
+		}
+		reserveOne(self.gpuImpl.resources.bindlessIds);
+		Handle<GPUBindlessTable> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createBindlessTable(desc));
+		return GPUBindlessTable(self.gpuImpl, id, desc);
 	}
 
 	/// An encoder to record commands with. Keep it, and `reset` it for the next frame.

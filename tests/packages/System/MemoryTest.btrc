@@ -1,0 +1,85 @@
+//! Live tests of `Library.System.Memory` (`ExecutableMemory` W^X JIT emission/hot-patching/calls and `VirtualArena`).
+
+import Library.System.Memory.{ExecutableMemory, VirtualArena};
+import Library.Testing.Expect;
+
+@test void executableMemoryEmitsExecutesAndHotPatchesNativeCode() {
+	if (!ExecutableMemory.isSupported()) {
+		return;
+	}
+	Expect.greaterOrEqual(ExecutableMemory.pageSize(), 4096);
+
+	ExecutableMemory mem = ExecutableMemory.allocate(4096);
+	try {
+		Expect.isTrue(mem.isOpen);
+		Expect.isFalse(mem.isWritable);
+		Expect.greaterOrEqual(mem.capacity, ExecutableMemory.pageSize());
+		Expect.isTrue(mem.baseAddress != 0);
+		Expect.equal(mem.addressAt(16), mem.baseAddress + 16);
+
+		// ARM64 machine code on macOS/aarch64:
+		//   offset 0:  ADD X0, X0, X1  -> 0x8B010000
+		//   offset 4:  RET             -> 0xD65F03C0
+		//   offset 16: ADD X0, X0, X1  -> 0x8B010000
+		//   offset 20: ADD X0, X0, X2  -> 0x8B020000
+		//   offset 24: ADD X0, X0, X3  -> 0x8B030000
+		//   offset 28: RET             -> 0xD65F03C0
+		mem.beginWrite();
+		Expect.isTrue(mem.isWritable);
+		mem.writeU32(0, 0x8B010000);
+		mem.writeU32(4, 0xD65F03C0);
+		mem.writeU32(16, 0x8B010000);
+		mem.writeU32(20, 0x8B020000);
+		mem.writeU32(24, 0x8B030000);
+		mem.writeU32(28, 0xD65F03C0);
+		mem.endWrite();
+		Expect.isFalse(mem.isWritable);
+
+		Expect.equal(mem.readU32(0), u32(0x8B010000));
+		Expect.equal(mem.call2(0, 40, 2), u64(42));
+		Expect.equal(mem.call4(16, 10, 20, 30, 40), u64(100));
+
+		// Hot-patch offset 0 from ADD X0, X0, X1 to SUB X0, X0, X1 (0xCB010000).
+		mem.patchU32(0, 0xCB010000);
+		Expect.equal(mem.call2(0, 100, 37), u64(63));
+	} finally {
+		mem.close();
+	}
+}
+
+@test void virtualArenaTransfersDataWithNativeJitCode() {
+	if (!ExecutableMemory.isSupported()) {
+		return;
+	}
+	VirtualArena arena = VirtualArena.reserve(64 * 1024 * 1024, true, true);
+	try {
+		ExecutableMemory code = ExecutableMemory.allocate(4096);
+		try {
+			Expect.isTrue(arena.isOpen);
+			Expect.isTrue(arena.baseAddress != 0);
+			Expect.greaterOrEqual(arena.capacity, 64 * 1024 * 1024);
+
+			arena.writeU64At(0, 0x1122334455667788);
+			arena.writeU64At(8, 0x0000000000000010);
+			Expect.equal(arena.readU64At(0), u64(0x1122334455667788));
+
+			// ARM64: load [X0 + 0], load [X0 + 8], add, store -> [X0 + 16], return sum in X0.
+			code.beginWrite();
+			code.writeU32(0, 0xF9400001);
+			code.writeU32(4, 0xF9400402);
+			code.writeU32(8, 0x8B020021);
+			code.writeU32(12, 0xF9000801);
+			code.writeU32(16, 0xAA0103E0);
+			code.writeU32(20, 0xD65F03C0);
+			code.endWrite();
+
+			u64 out = code.call1(0, arena.baseAddress);
+			Expect.equal(out, u64(0x1122334455667798));
+			Expect.equal(arena.readU64At(16), u64(0x1122334455667798));
+		} finally {
+			code.close();
+		}
+	} finally {
+		arena.close();
+	}
+}

@@ -1,0 +1,150 @@
+# W^X executable code regions and sparse virtual memory arenas for JIT compilers and binary translators.
+[package]
+name = "Library.System.Memory"
+stdlib = ["Library.Core", "Library.System"]
+
+[platform]
+modules = [
+	{ module = "Library.System.Memory.MemoryBackend", os = ["macos"], file = "MemoryApple.btrc" },
+	{ module = "Library.System.Memory.MemoryBackend", os = ["linux", "android"], file = "MemoryLinux.btrc" },
+	{ module = "Library.System.Memory.MemoryBackend", os = ["windows"], file = "MemoryWindows.btrc" },
+	{ module = "Library.System.Memory.MemoryBackend", os = ["ios", "ipados", "web"], file = "MemoryUnsupported.btrc" },
+]
+
+[[native.bindings]]
+module = "Library.System.Memory.RawAppleExec"
+os = ["macos"]
+conventions = "posix"
+sdk-header = ["sys/mman.h", "pthread.h"]
+symbols = [
+	"mmapExec", "munmapExec", "PROT_EXEC", "MAP_JIT",
+	"pthread_jit_write_protect_np", "pthread_jit_write_protect_supported_np",
+]
+
+[native.bindings.resources]
+ExecPtr = { types = ["void *"], ownership = "borrowed", memory = "executable" }
+
+[native.bindings.overrides.mmapExec]
+of = "mmap"
+status = "invalidErrno"
+length = "arg1"
+[native.bindings.overrides.mmapExec.parameters]
+arg0 = "nullable"
+[native.bindings.overrides.munmapExec]
+of = "munmap"
+[native.bindings.overrides.munmapExec.parameters]
+arg0 = "borrowed"
+[native.bindings.overrides.pthread_jit_write_protect_np]
+status = "none"
+[native.bindings.overrides.pthread_jit_write_protect_supported_np]
+status = "none"
+
+[[native.bindings]]
+module = "Library.System.Memory.RawLinuxExec"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/mman.h"]
+symbols = ["mmapExec", "munmapExec", "mprotectExec", "PROT_EXEC"]
+
+[native.bindings.resources]
+ExecPtr = { types = ["void *"], ownership = "borrowed", memory = "executable" }
+
+[native.bindings.overrides.mmapExec]
+of = "mmap"
+status = "invalidErrno"
+length = "arg1"
+[native.bindings.overrides.mmapExec.parameters]
+arg0 = "nullable"
+[native.bindings.overrides.munmapExec]
+of = "munmap"
+[native.bindings.overrides.munmapExec.parameters]
+arg0 = "borrowed"
+[native.bindings.overrides.mprotectExec]
+of = "mprotect"
+[native.bindings.overrides.mprotectExec.parameters]
+arg0 = "borrowed"
+
+[[native.bindings]]
+module = "Library.System.Memory.RawPosixArena"
+os = ["macos", "linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/mman.h"]
+symbols = ["mmap", "munmap", "mprotect", "PROT_NONE", "PROT_READ", "PROT_WRITE", "MAP_PRIVATE"]
+
+[native.bindings.on.macos]
+symbols = ["MAP_ANON"]
+
+[native.bindings.on.linux]
+symbols = ["MAP_ANONYMOUS", "MAP_NORESERVE"]
+
+[native.bindings.on.android]
+symbols = ["MAP_ANONYMOUS", "MAP_NORESERVE"]
+
+[native.bindings.resources]
+ArenaPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
+
+[native.bindings.overrides.mmap]
+status = "invalidErrno"
+length = "arg1"
+[native.bindings.overrides.mmap.parameters]
+arg0 = "nullable"
+[native.bindings.overrides.munmap.parameters]
+arg0 = "borrowed"
+[native.bindings.overrides.mprotect.parameters]
+arg0 = "borrowed"
+
+[[native.bindings]]
+module = "Library.System.Memory.RawWinExec"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = [
+	"virtualAllocExec", "virtualFreeExec", "virtualProtectExec", "FlushInstructionCache", "GetCurrentProcess",
+	"PAGE_EXECUTE_READ",
+]
+
+[native.bindings.resources]
+WinExecPtr = { types = ["void *"], ownership = "borrowed", memory = "executable" }
+WinProcHandle = { types = ["HANDLE"], ownership = "borrowed" }
+
+[native.bindings.overrides.virtualAllocExec]
+of = "VirtualAlloc"
+status = "nullWin"
+length = "arg1"
+[native.bindings.overrides.virtualAllocExec.parameters]
+arg0 = "nullable"
+[native.bindings.overrides.virtualFreeExec]
+of = "VirtualFree"
+[native.bindings.overrides.virtualFreeExec.parameters]
+arg0 = "borrowed"
+[native.bindings.overrides.virtualProtectExec]
+of = "VirtualProtect"
+[native.bindings.overrides.virtualProtectExec.parameters]
+arg0 = "borrowed"
+arg3 = "out"
+[native.bindings.overrides.FlushInstructionCache.parameters]
+arg1 = "borrowed"
+[native.bindings.overrides.GetCurrentProcess]
+status = "none"
+
+[[native.bindings]]
+module = "Library.System.Memory.RawWinArena"
+os = ["windows"]
+sdk-header = ["windows.h"]
+symbols = [
+	"VirtualAlloc", "VirtualFree", "VirtualProtect",
+	"MEM_COMMIT", "MEM_RESERVE", "MEM_RELEASE", "PAGE_NOACCESS", "PAGE_READONLY", "PAGE_READWRITE",
+]
+
+[native.bindings.resources]
+WinArenaPtr = { types = ["void *"], ownership = "borrowed", memory = "readWrite" }
+
+[native.bindings.overrides.VirtualAlloc]
+status = "nullWin"
+length = "arg1"
+[native.bindings.overrides.VirtualAlloc.parameters]
+arg0 = "nullable"
+[native.bindings.overrides.VirtualFree.parameters]
+arg0 = "borrowed"
+[native.bindings.overrides.VirtualProtect.parameters]
+arg0 = "borrowed"
+arg3 = "out"

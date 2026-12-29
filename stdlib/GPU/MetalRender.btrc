@@ -5,6 +5,7 @@ import Library.GPU.IntegerPixels;
 import Library.GPU.MetalFoundation;
 import Library.GPU.MetalResources;
 import Library.GPU.MetalShaderCache;
+import Library.GPU.MetalSync;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.Settings;
@@ -52,7 +53,7 @@ const u64 MTL_PIPELINE_OPTION_BINDING_INFO = 1;
 	return isFloat(format) ? value : Math.clamp(value, 0.0, 1.0);
 }
 
-MTLObject buildMetalSampler(MTLObject dev, SamplerDesc desc) {
+MTLObject buildMetalSampler(MTLObject dev, SamplerDesc desc, bool supportArgumentBuffers) {
 	MTLObject sd = checkMade(MTLSamplerDescriptor_new(), "sampler descriptor");
 	MTLSamplerDescriptor_setMinFilter(sd, u64(metalFilterMode(desc.minFilter)));
 	MTLSamplerDescriptor_setMagFilter(sd, u64(metalFilterMode(desc.magFilter)));
@@ -64,6 +65,9 @@ MTLObject buildMetalSampler(MTLObject dev, SamplerDesc desc) {
 	MTLSamplerDescriptor_setNormalizedCoordinates(sd, true);
 	MTLSamplerDescriptor_setLodMinClamp(sd, desc.lodMinClamp);
 	MTLSamplerDescriptor_setLodMaxClamp(sd, desc.lodMaxClamp);
+	if (supportArgumentBuffers) {
+		MTLSamplerDescriptor_setSupportArgumentBuffers(sd, true);
+	}
 	if (desc.addressU == GPUAddressMode.ClampToBorder || desc.addressV == GPUAddressMode.ClampToBorder || desc.addressW == GPUAddressMode.ClampToBorder) {
 		MTLSamplerDescriptor_setBorderColor(sd, u64(metalBorderColor(desc.borderColor)));
 	}
@@ -130,8 +134,119 @@ MTLObject buildMetalVertexDescriptor(RenderPipelineDesc desc, Vector<GPUVertexNe
 	return made;
 }
 
+/// Fills `caArr` with the color attachment states of `desc`.
+void fillMetalColorAttachments(MTLObject? caArr, Vector<ColorTargetState> targets) {
+	if (targets.isEmpty) {
+		return;
+	}
+	if (caArr == null) {
+		throw StateError("Metal render pipeline colorAttachments returned null");
+	}
+	for (i64 i = 0; i < targets.length; i += 1) {
+		ColorTargetState t = targets[i];
+		MTLObject? ca = MTLRenderPipelineColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, u64(i));
+		if (ca == null) {
+			throw StateError("Metal render pipeline colorAttachment slot was null");
+		}
+		MTLRenderPipelineColorAttachmentDescriptor_setPixelFormat(ca, u64(metalPixelFormat(t.format)));
+		MTLRenderPipelineColorAttachmentDescriptor_setWriteMask(ca, metalColorWriteMask(t.writeMask));
+		if (t.blendEnabled) {
+			MTLRenderPipelineColorAttachmentDescriptor_setBlendingEnabled(ca, true);
+			MTLRenderPipelineColorAttachmentDescriptor_setSourceRGBBlendFactor(ca, u64(metalBlendFactor(t.srcColorBlend)));
+			MTLRenderPipelineColorAttachmentDescriptor_setDestinationRGBBlendFactor(ca, u64(metalBlendFactor(t.dstColorBlend)));
+			MTLRenderPipelineColorAttachmentDescriptor_setRgbBlendOperation(ca, u64(metalBlendOp(t.colorBlendOp)));
+			MTLRenderPipelineColorAttachmentDescriptor_setSourceAlphaBlendFactor(ca, u64(metalBlendFactor(t.srcAlphaBlend)));
+			MTLRenderPipelineColorAttachmentDescriptor_setDestinationAlphaBlendFactor(ca, u64(metalBlendFactor(t.dstAlphaBlend)));
+			MTLRenderPipelineColorAttachmentDescriptor_setAlphaBlendOperation(ca, u64(metalBlendOp(t.alphaBlendOp)));
+		}
+	}
+}
+
+MTLObject? buildMetalDepthStencilState(MTLObject dev, DepthStencilState? depth) {
+	if (depth == null) {
+		return null;
+	}
+	MTLObject dsd = checkMade(MTLDepthStencilDescriptor_new(), "depth and stencil descriptor");
+	MTLDepthStencilDescriptor_setDepthCompareFunction(dsd, u64(metalCompareOp(depth.depthCompare)));
+	MTLDepthStencilDescriptor_setDepthWriteEnabled(dsd, depth.depthWrite);
+	if (depth.testsStencil) {
+		MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(depth.frontFace, depth));
+		MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(depth.backFace, depth));
+	}
+	MTLObject? dss = MTLDevice_newDepthStencilStateWithDescriptor(dev, dsd);
+	if (dss == null) {
+		throw StateError("MTLDevice.newDepthStencilStateWithDescriptor: returned null");
+	}
+	return dss;
+}
+
+/// Compiles a Metal 3 object + mesh render pipeline.
+MetalRenderPipelineEntry buildMetalMeshRenderPipeline(MTLObject dev, MetalShaderCache shaderCache, Vector<MTLObject> libraries, RenderPipelineDesc desc, ShaderModule mesh, GPUPipelineFacts facts) {
+	ShaderModule? task = desc.taskShader;
+	ShaderModule? pixel = desc.pixelShader;
+	MTLObject? objFn = task != null ? shaderCache.resolveFunction(dev, libraries, task, desc.specializationConstants) : null;
+	MTLObject meshFn = shaderCache.resolveFunction(dev, libraries, mesh, desc.specializationConstants);
+	MTLObject? fragFn = pixel != null ? shaderCache.resolveFunction(dev, libraries, pixel, desc.specializationConstants) : null;
+
+	MTLObject mpd = checkMade(MTLMeshRenderPipelineDescriptor_new(), "mesh render pipeline descriptor");
+	if (!desc.label.isEmpty) {
+		MTLMeshRenderPipelineDescriptor_setLabel(mpd, makeNSString(desc.label));
+	}
+	if (objFn != null) {
+		MTLMeshRenderPipelineDescriptor_setObjectFunction(mpd, objFn);
+	}
+	MTLMeshRenderPipelineDescriptor_setMeshFunction(mpd, meshFn);
+	if (fragFn != null) {
+		MTLMeshRenderPipelineDescriptor_setFragmentFunction(mpd, fragFn);
+	}
+	MTLMeshRenderPipelineDescriptor_setRasterSampleCount(mpd, u64(desc.sampleCount));
+	fillMetalColorAttachments(MTLMeshRenderPipelineDescriptor_colorAttachments(mpd), desc.colorTargets);
+
+	DepthStencilState? depth = desc.depthStencil;
+	if (depth != null) {
+		u64 mtlDepthFmt = u64(metalPixelFormat(depth.format));
+		MTLMeshRenderPipelineDescriptor_setDepthAttachmentPixelFormat(mpd, mtlDepthFmt);
+		if (hasStencil(depth.format)) {
+			MTLMeshRenderPipelineDescriptor_setStencilAttachmentPixelFormat(mpd, mtlDepthFmt);
+		}
+	}
+	MTLObject? dss = buildMetalDepthStencilState(dev, depth);
+
+	var (pso, reflection, err) = MTLDevice_newRenderPipelineStateWithMeshDescriptor_options_reflection_error(dev, mpd, MTL_PIPELINE_OPTION_BINDING_INFO);
+	if (pso == null) {
+		string reason = describeError(err);
+		throw StateError(f"Metal mesh render pipeline creation failed: {reason}");
+	}
+	if (reflection == null) {
+		throw StateError("Metal doesn't tell what the functions of the mesh render pipeline read");
+	}
+	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
+	bool taskBytes = addMetalNeeds(found, MTLRenderPipelineReflection_objectBindings(reflection), BindingStage.Task);
+	bool meshBytes = addMetalNeeds(found, MTLRenderPipelineReflection_meshBindings(reflection), BindingStage.First);
+	bool pixelBytes = addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), BindingStage.Pixel);
+	if (task != null) {
+		shaderCache.addSampling(found, task, BindingStage.Task);
+	}
+	shaderCache.addSampling(found, mesh, BindingStage.First);
+	if (pixel != null) {
+		shaderCache.addSampling(found, pixel, BindingStage.Pixel);
+	}
+	facts.compiled(found);
+	ShaderReflection meshRef = mesh.reflection;
+	MTLSize meshTg = MTLSize(u64(Math.max(meshRef.workgroupX, 1)), u64(Math.max(meshRef.workgroupY, 1)), u64(Math.max(meshRef.workgroupZ, 1)));
+	MTLSize objTg = task != null ? MTLSize(u64(Math.max(task.reflection.workgroupX, 1)), u64(Math.max(task.reflection.workgroupY, 1)), u64(Math.max(task.reflection.workgroupZ, 1))) : MTLSize(1, 1, 1);
+	return MetalRenderPipelineEntry(pso, dss, desc, facts, meshBytes, pixelBytes, taskReadsBytes = taskBytes, isMesh = true, objectThreadgroup = objTg, meshThreadgroup = meshTg);
+}
+
 /// Compiles `desc`, and puts the bindings that its functions use into `facts`.
 MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCache shaderCache, Vector<MTLObject> libraries, RenderPipelineDesc desc, GPUPipelineFacts facts) {
+	ShaderModule? mesh = desc.meshShader;
+	if (mesh != null) {
+		return buildMetalMeshRenderPipeline(dev, shaderCache, libraries, desc, mesh, facts);
+	}
+	if (desc.geometryShader != null || desc.tessControlShader != null || desc.tessEvalShader != null) {
+		throw InvalidArgumentError("Metal does not support geometry or tessellation shader stages; use mesh/task shaders instead");
+	}
 	ShaderModule? vertex = desc.vertexShader;
 	if (vertex == null) {
 		throw missingVertexShader();
@@ -154,34 +269,8 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCach
 	if (!desc.vertexAttributes.isEmpty) {
 		MTLRenderPipelineDescriptor_setVertexDescriptor(rpd, buildMetalVertexDescriptor(desc, facts.vertexNeeds));
 	}
+	fillMetalColorAttachments(MTLRenderPipelineDescriptor_colorAttachments(rpd), desc.colorTargets);
 
-	Vector<ColorTargetState> targets = desc.colorTargets;
-	if (!targets.isEmpty) {
-		MTLObject? caArr = MTLRenderPipelineDescriptor_colorAttachments(rpd);
-		if (caArr == null) {
-			throw StateError("MTLRenderPipelineDescriptor.colorAttachments returned null");
-		}
-		for (i64 i = 0; i < targets.length; i += 1) {
-			ColorTargetState t = targets[i];
-			MTLObject? ca = MTLRenderPipelineColorAttachmentDescriptorArray_objectAtIndexedSubscript(caArr, u64(i));
-			if (ca == null) {
-				throw StateError("MTLRenderPipelineDescriptor colorAttachment slot was null");
-			}
-			MTLRenderPipelineColorAttachmentDescriptor_setPixelFormat(ca, u64(metalPixelFormat(t.format)));
-			MTLRenderPipelineColorAttachmentDescriptor_setWriteMask(ca, metalColorWriteMask(t.writeMask));
-			if (t.blendEnabled) {
-				MTLRenderPipelineColorAttachmentDescriptor_setBlendingEnabled(ca, true);
-				MTLRenderPipelineColorAttachmentDescriptor_setSourceRGBBlendFactor(ca, u64(metalBlendFactor(t.srcColorBlend)));
-				MTLRenderPipelineColorAttachmentDescriptor_setDestinationRGBBlendFactor(ca, u64(metalBlendFactor(t.dstColorBlend)));
-				MTLRenderPipelineColorAttachmentDescriptor_setRgbBlendOperation(ca, u64(metalBlendOp(t.colorBlendOp)));
-				MTLRenderPipelineColorAttachmentDescriptor_setSourceAlphaBlendFactor(ca, u64(metalBlendFactor(t.srcAlphaBlend)));
-				MTLRenderPipelineColorAttachmentDescriptor_setDestinationAlphaBlendFactor(ca, u64(metalBlendFactor(t.dstAlphaBlend)));
-				MTLRenderPipelineColorAttachmentDescriptor_setAlphaBlendOperation(ca, u64(metalBlendOp(t.alphaBlendOp)));
-			}
-		}
-	}
-
-	MTLObject? dss = null;
 	DepthStencilState? depth = desc.depthStencil;
 	if (depth != null) {
 		u64 mtlDepthFmt = u64(metalPixelFormat(depth.format));
@@ -189,18 +278,8 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCach
 		if (hasStencil(depth.format)) {
 			MTLRenderPipelineDescriptor_setStencilAttachmentPixelFormat(rpd, mtlDepthFmt);
 		}
-		MTLObject dsd = checkMade(MTLDepthStencilDescriptor_new(), "depth and stencil descriptor");
-		MTLDepthStencilDescriptor_setDepthCompareFunction(dsd, u64(metalCompareOp(depth.depthCompare)));
-		MTLDepthStencilDescriptor_setDepthWriteEnabled(dsd, depth.depthWrite);
-		if (depth.testsStencil) {
-			MTLDepthStencilDescriptor_setFrontFaceStencil(dsd, buildMetalStencilDescriptor(depth.frontFace, depth));
-			MTLDepthStencilDescriptor_setBackFaceStencil(dsd, buildMetalStencilDescriptor(depth.backFace, depth));
-		}
-		dss = MTLDevice_newDepthStencilStateWithDescriptor(dev, dsd);
-		if (dss == null) {
-			throw StateError("MTLDevice.newDepthStencilStateWithDescriptor: returned null");
-		}
 	}
+	MTLObject? dss = buildMetalDepthStencilState(dev, depth);
 
 	var (pso, reflection, err) = MTLDevice_newRenderPipelineStateWithDescriptor_options_reflection_error(dev, rpd, MTL_PIPELINE_OPTION_BINDING_INFO);
 	if (pso == null) {
@@ -211,8 +290,8 @@ MetalRenderPipelineEntry buildMetalRenderPipeline(MTLObject dev, MetalShaderCach
 		throw StateError("Metal doesn't tell what the functions of the render pipeline read");
 	}
 	Vector<GPUBindingNeed> found = Vector<GPUBindingNeed>();
-	u64 firstBytes = addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), BindingStage.First, true);
-	u64 pixelBytes = addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), BindingStage.Pixel);
+	bool firstBytes = addMetalNeeds(found, MTLRenderPipelineReflection_vertexBindings(reflection), BindingStage.First, true);
+	bool pixelBytes = addMetalNeeds(found, MTLRenderPipelineReflection_fragmentBindings(reflection), BindingStage.Pixel);
 	shaderCache.addSampling(found, vertex, BindingStage.First);
 	if (pixel != null) {
 		shaderCache.addSampling(found, pixel, BindingStage.Pixel);
@@ -227,8 +306,10 @@ class MetalPassTargets {
 	const Vector<MTLObject> colors;
 	MTLObject depth;
 	const MTLObject stencil;
+	const MTLObject? sampleAttachment;
 	i64 usedColors = 0;
 	bool usedDepth = false;
+	bool usedTimestamps = false;
 
 	MetalPassTargets() {
 		MTLObject? created = MTLRenderPassDescriptor_renderPassDescriptor();
@@ -246,6 +327,8 @@ class MetalPassTargets {
 			}
 			targets.push(target);
 		}
+		MTLObject? sampleArr = MTLRenderPassDescriptor_sampleBufferAttachments(created);
+		self.sampleAttachment = sampleArr == null ? null : MTLRenderPassSampleBufferAttachmentDescriptorArray_objectAtIndexedSubscript(sampleArr, 0);
 		self.pass = created;
 		self.colors = targets;
 		self.depth = depthTarget;
@@ -308,6 +391,20 @@ class MetalPassTargets {
 		MTLRenderPassAttachmentDescriptor_setResolveSlice(target, 0);
 	}
 
+	/// Configures stage-boundary timestamp writes on this render pass.
+	void timestamps(MetalQueryPoolEntry pool, i32? beginQuery, i32? endQuery) {
+		MTLObject? att = self.sampleAttachment;
+		if (att == null) {
+			return;
+		}
+		self.usedTimestamps = true;
+		MTLRenderPassSampleBufferAttachmentDescriptor_setSampleBuffer(att, pool.sampleBuffer);
+		MTLRenderPassSampleBufferAttachmentDescriptor_setStartOfVertexSampleIndex(att, beginQuery != null ? u64(beginQuery) : MTL_COUNTER_DONT_SAMPLE);
+		MTLRenderPassSampleBufferAttachmentDescriptor_setEndOfVertexSampleIndex(att, MTL_COUNTER_DONT_SAMPLE);
+		MTLRenderPassSampleBufferAttachmentDescriptor_setStartOfFragmentSampleIndex(att, MTL_COUNTER_DONT_SAMPLE);
+		MTLRenderPassSampleBufferAttachmentDescriptor_setEndOfFragmentSampleIndex(att, endQuery != null ? u64(endQuery) : MTL_COUNTER_DONT_SAMPLE);
+	}
+
 	/// Lets go of the textures of the last pass, also of one that failed before its encoder started.
 	void clear() {
 		for (i64 i = 0; i < self.usedColors; i += 1) {
@@ -318,6 +415,17 @@ class MetalPassTargets {
 			MetalPassTargets.release(self.depth);
 			MetalPassTargets.release(self.stencil);
 			self.usedDepth = false;
+		}
+		if (self.usedTimestamps) {
+			MTLObject? att = self.sampleAttachment;
+			if (att != null) {
+				MTLRenderPassSampleBufferAttachmentDescriptor_setSampleBuffer(att, null);
+				MTLRenderPassSampleBufferAttachmentDescriptor_setStartOfVertexSampleIndex(att, MTL_COUNTER_DONT_SAMPLE);
+				MTLRenderPassSampleBufferAttachmentDescriptor_setEndOfVertexSampleIndex(att, MTL_COUNTER_DONT_SAMPLE);
+				MTLRenderPassSampleBufferAttachmentDescriptor_setStartOfFragmentSampleIndex(att, MTL_COUNTER_DONT_SAMPLE);
+				MTLRenderPassSampleBufferAttachmentDescriptor_setEndOfFragmentSampleIndex(att, MTL_COUNTER_DONT_SAMPLE);
+			}
+			self.usedTimestamps = false;
 		}
 	}
 }

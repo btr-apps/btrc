@@ -37,7 +37,12 @@ class MainPosts {
 			self.ring();
 		}
 		if (self.sent.add(1) == 0) {
-			self.wake.lock().value.ring();
+			self.wake.acquire();
+			try {
+				self.wake.locked.ring();
+			} finally {
+				self.wake.release();
+			}
 		}
 	}
 
@@ -49,10 +54,14 @@ class MainPosts {
 
 	/// Rings at once if values wait already, since those have rung for nobody.
 	@send void wakeWith(@ui @send Function<void()>? wake) {
-		MutexGuard<MainWake> guard = self.wake.lock();
-		guard.value.wake = wake;
-		if (self.numbers.length > 0) {
-			guard.value.ring();
+		self.wake.acquire();
+		try {
+			self.wake.locked.wake = wake;
+			if (self.numbers.length > 0) {
+				self.wake.locked.ring();
+			}
+		} finally {
+			self.wake.release();
 		}
 	}
 

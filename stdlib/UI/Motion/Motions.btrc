@@ -13,7 +13,7 @@ import Library.UI.Layout.LayoutFrame;
 import Library.UI.Motion.Spring;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.{ControlHost, NodeStorage, ViewTree};
-import Library.UI.View.View;
+import Library.UI.View.{Canvas, View};
 import Library.UI.Virtual.ViewportMode;
 
 /// The parts of a node that can move, each with a distance of its own. A color has four, for red, green, blue and alpha.
@@ -609,6 +609,10 @@ class Motions {
 			Rect whole = host.layout.frame.rectAtSlot(slot);
 			Size size = self.sizeNow(slot, Size(whole.width, whole.height));
 			host.backend.arrangeNode(node, whole.x, whole.y, size.width, size.height);
+			Canvas? drawing = host.tree.drawingOf(node);
+			if (drawing != null && drawing.size.peek() != size) {
+				drawing.size.value = size;
+			}
 		}
 		if ((moved & PLACE_BITS) != 0) {
 			self.showShift(host, slot, node);

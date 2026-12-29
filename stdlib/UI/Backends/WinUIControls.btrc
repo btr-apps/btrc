@@ -63,7 +63,7 @@ class WinUIControls {
 		if ((changed & PROP_BIT_FONT) != 0) {
 			self.setFont(tree, node, peer);
 		}
-		if ((changed & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE)) != 0) {
+		if ((changed & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_DESTRUCTIVE | PROP_BIT_CHECKED)) != 0) {
 			self.dress(tree, node, peer);
 		}
 		if ((changed & (PROP_BIT_CORNER_RADIUS | PROP_BIT_TITLE | PROP_BIT_ICON)) != 0 && (peer.kind == ControlKind.Button || isWinUIField(peer.kind))) {
@@ -176,9 +176,10 @@ class WinUIControls {
 		}
 		// In a high contrast only the person's own colors are shown.
 		bool isRed = peer.kind == ControlKind.Button && tree.isDestructive(node) && self.colors.theme != ThemeMode.HighContrast;
-		if (tree.foregroundOf(node) != null || isRed || peer.hasOwnColor) {
-			peer.hasOwnColor = tree.foregroundOf(node) != null || isRed;
-			u32 color = packedColor(tree.foregroundOf(node) || self.colors.of(isRed ? Ink.Danger : Ink.TextPrimary));
+		bool isCheckedBtn = peer.kind == ControlKind.Button && tree.isChecked(node) && tree.backgroundOf(node) == null && !isRed && self.colors.theme != ThemeMode.HighContrast;
+		if (tree.foregroundOf(node) != null || isRed || isCheckedBtn || peer.hasOwnColor) {
+			peer.hasOwnColor = tree.foregroundOf(node) != null || isRed || isCheckedBtn;
+			u32 color = packedColor(tree.foregroundOf(node) || self.colors.of(isCheckedBtn ? Ink.AccentForeground : isRed ? Ink.Danger : Ink.TextPrimary));
 			control.foreground = self.views.brushOf(color);
 			self.dressSegments(tree, node, peer);
 			Button? button = peer.core as Button?;
@@ -188,6 +189,11 @@ class WinUIControls {
 		}
 		if (tree.backgroundOf(node) != null) {
 			control.background = self.views.brushOf(packedColor(tree.backgroundOf(node)));
+		} else if (isCheckedBtn) {
+			control.background = self.views.brushOf(packedColor(self.colors.of(Ink.Accent)));
+		} else if (peer.kind == ControlKind.Button) {
+			bool isIconOnly = tree.titleOf(node).isEmpty && tree.iconOf(node) != IconKind.None && tree.borderColorOf(node) == null && self.colors.theme != ThemeMode.HighContrast;
+			control.background = self.views.brushOf(isIconOnly ? 0 : packedColor(self.colors.of(Ink.Elevated)));
 		}
 	}
 

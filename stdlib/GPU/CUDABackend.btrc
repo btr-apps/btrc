@@ -7,8 +7,10 @@
 //! It has the textures that kernels sample and load, without depth formats and those that begin with blue. It has no render passes
 //! or swapchains, and asking for one is an error.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.{Handle, HandleMap};
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Command;
 import Library.GPU.CUDAKernels;
@@ -21,6 +23,8 @@ import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Format;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RawCUDA;
 import Library.GPU.RenderPassDesc;
@@ -102,6 +106,7 @@ public class CUDABackend implements IGPUBackend {
 	HandleMap<GPUTexture, CUDATexture> textures = HandleMap<GPUTexture, CUDATexture>();
 	HandleMap<GPUSampler, CUDASampler> samplers = HandleMap<GPUSampler, CUDASampler>();
 	HandleMap<GPUComputePipeline, CUDAKernel> kernels = HandleMap<GPUComputePipeline, CUDAKernel>();
+	MemoryRange<u8> indirectScratch = MemoryRange.allocate<u8>(12);
 
 	private CUDABackend(CUcontext ctx, string name, GPULimits limits) {
 		CUstream stream = createCUDAStream();
@@ -126,6 +131,13 @@ public class CUDABackend implements IGPUBackend {
 		table.features.graphics = false;
 		table.features.magFilter = false;
 		table.features.comparisonSamplers = false;
+		table.features.indirectDraw = true;
+		table.features.timestampQueries = false;
+		table.features.timelineSemaphores = false;
+		table.features.bindlessResources = false;
+		table.features.meshShaders = false;
+		table.features.geometryShaders = false;
+		table.features.textureAtomics = false;
 		self.resources = table;
 	}
 
@@ -222,18 +234,22 @@ public class CUDABackend implements IGPUBackend {
 
 	/// Comes after the work submitted so far and doesn't wait for it.
 	public void writeBufferBytes(Handle<GPUBuffer> bufferId, i64 at, const MemoryRange<u8> src) {
+		self.writeBufferRange(bufferId, at, src, 0, src.length);
+	}
+
+	public void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
 		self.ensureOpen();
 		CUDABuffer buffer = self.bufferAt(bufferId);
-		if (src.isEmpty) {
+		if (byteLength <= 0) {
 			return;
 		}
-		CUDAChunk chunk = self.staging.take(src.length);
-		chunk.view.writeBytesAt(chunk.used, src);
+		CUDAChunk chunk = self.staging.take(byteLength);
+		chunk.view.writeBytesRangeAt(chunk.used, src, srcOffset, byteLength);
 		chunk.mark = self.timeline.next;
 		self.launcher.use(buffer, true);
-		cuMemcpyAsync(buffer.address + u64(at), chunk.address + u64(chunk.used), src.length, self.stream);
+		cuMemcpyAsync(buffer.address + u64(dstOffset), chunk.address + u64(chunk.used), byteLength, self.stream);
 		self.added += GPUCounts(copies = 1);
-		chunk.used += src.length;
+		chunk.used += byteLength;
 	}
 
 	/// The CPU can't reach the memory of a CUDA device.
@@ -243,15 +259,19 @@ public class CUDABackend implements IGPUBackend {
 
 	/// Waits for the work that writes the buffer, not for the rest.
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
+		self.readBufferRange(bufferId, at, dst, 0, dst.length);
+	}
+
+	public void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
 		self.ensureOpen();
 		CUDABuffer buffer = self.bufferAt(bufferId);
 		self.timeline.waitFor(buffer.written);
-		for (i64 done = 0; done < dst.length; done += CUDA_CHUNK_BYTES) {
-			i64 count = Math.min(dst.length - done, CUDA_CHUNK_BYTES);
-			cuMemcpyAsync(self.readback.address, buffer.address + u64(at + done), count, self.reads);
+		for (i64 done = 0; done < byteLength; done += CUDA_CHUNK_BYTES) {
+			i64 count = Math.min(byteLength - done, CUDA_CHUNK_BYTES);
+			cuMemcpyAsync(self.readback.address, buffer.address + u64(srcOffset + done), count, self.reads);
 			self.added += GPUCounts(copies = 1);
 			cuStreamSynchronize(self.reads);
-			self.readback.view.copyBytesRangeAt(0, dst, done, count);
+			self.readback.view.copyBytesRangeAt(0, dst, dstOffset + done, count);
 		}
 	}
 
@@ -368,6 +388,68 @@ public class CUDABackend implements IGPUBackend {
 		throw computeOnly("swapchains");
 	}
 
+	@inline @realtime public f64 timestampPeriodNanos { get => 1.0; }
+
+	public Handle<GPUQueryPool> createQueryPool(QueryKind _kind, i32 _count, string _label) {
+		throw InvalidArgumentError("CUDABackend does not support GPUQueryPool");
+	}
+
+	@noThrow public void destroyQueryPool(Handle<GPUQueryPool> poolId) {
+		self.resources.removeQueryPool(poolId);
+	}
+
+	public Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 _initialValue, string _label) {
+		throw InvalidArgumentError("CUDABackend does not support GPUTimelineSemaphore");
+	}
+
+	public u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> _semaphoreId) {
+		throw InvalidArgumentError("CUDABackend does not support GPUTimelineSemaphore");
+	}
+
+	public void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> _semaphoreId, u64 _value) {
+		throw InvalidArgumentError("CUDABackend does not support GPUTimelineSemaphore");
+	}
+
+	public bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> _semaphoreId, u64 _value, i64 _timeoutNanos) {
+		throw InvalidArgumentError("CUDABackend does not support GPUTimelineSemaphore");
+	}
+
+	@noThrow public void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId) {
+		self.resources.removeTimelineSemaphore(semaphoreId);
+	}
+
+	public void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		if (!waits.isEmpty || !signals.isEmpty) {
+			throw InvalidArgumentError("CUDABackend does not support GPUTimelineSemaphore");
+		}
+	}
+
+	public void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		if (!waits.isEmpty || !signals.isEmpty) {
+			throw InvalidArgumentError("CUDABackend does not support GPUTimelineSemaphore");
+		}
+	}
+
+	public Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc _desc) {
+		throw InvalidArgumentError("CUDABackend does not support GPUBindlessTable");
+	}
+
+	public void setBindlessTexture(Handle<GPUBindlessTable> _tableId, i32 _index, Handle<GPUTexture> _textureId) {
+		throw InvalidArgumentError("CUDABackend does not support GPUBindlessTable");
+	}
+
+	public void setBindlessBuffer(Handle<GPUBindlessTable> _tableId, i32 _index, Handle<GPUBuffer> _bufferId, i64 _offset) {
+		throw InvalidArgumentError("CUDABackend does not support GPUBindlessTable");
+	}
+
+	public void setBindlessSampler(Handle<GPUBindlessTable> _tableId, i32 _index, Handle<GPUSampler> _samplerId) {
+		throw InvalidArgumentError("CUDABackend does not support GPUBindlessTable");
+	}
+
+	@noThrow public void destroyBindlessTable(Handle<GPUBindlessTable> tableId) {
+		self.resources.removeBindlessTable(tableId);
+	}
+
 	private void copy(CUDABuffer src, i64 srcOffset, CUDABuffer dst, i64 dstOffset, i64 byteCount) {
 		if (byteCount > 0) {
 			self.launcher.use(src, false);
@@ -445,6 +527,29 @@ public class CUDABackend implements IGPUBackend {
 						self.launcher.run(kernel, x, y, z);
 						self.count(GPUCounts(dispatches = 1), areZeros);
 					}
+				case GPUCommand.DispatchIndirect(indirectBuffer, indirectOffset):
+					if (kernel != null) {
+						CUDABuffer indirect = self.bufferAt(indirectBuffer);
+						cuStreamSynchronize(self.stream);
+						cuMemcpyAsync(self.readback.address, indirect.address + u64(indirectOffset), 12, self.reads);
+						cuStreamSynchronize(self.reads);
+						self.readback.view.copyBytesRangeAt(0, self.indirectScratch, 0, 12);
+						i32 gx = i32(Bytes.readU32LE(self.indirectScratch, 0));
+						i32 gy = i32(Bytes.readU32LE(self.indirectScratch, 4));
+						i32 gz = i32(Bytes.readU32LE(self.indirectScratch, 8));
+						if (gx > 0 && gy > 0 && gz > 0) {
+							self.launcher.run(kernel, gx, gy, gz);
+						}
+						self.count(GPUCounts(dispatches = 1), areZeros);
+					}
+				case GPUCommand.BeginComputePassWithTimestamps(_):
+					throw InvalidArgumentError("CUDABackend does not support GPUQueryPool");
+				case GPUCommand.WriteTimestamp(_, _):
+					throw InvalidArgumentError("CUDABackend does not support GPUQueryPool");
+				case GPUCommand.ResolveQueryPool(_, _, _, _, _):
+					throw InvalidArgumentError("CUDABackend does not support GPUQueryPool");
+				case GPUCommand.BindBindlessTable(_, _, _):
+					throw InvalidArgumentError("CUDABackend does not support GPUBindlessTable");
 				case GPUCommand.EndComputePass:
 					kernel = null;
 				case GPUCommand.CopyBufferToBuffer(srcId, srcOffset, dstId, dstOffset, count):
@@ -462,7 +567,35 @@ public class CUDABackend implements IGPUBackend {
 				case GPUCommand.GenerateMipmaps(textureId):
 					self.mipmaps.make(textureId, self.textureAt(textureId));
 					self.count(GPUCounts(copies = 1), areZeros);
-				case GPUCommand.BeginRenderPass(_), GPUCommand.SetViewport(_, _, _, _, _, _), GPUCommand.SetScissor(_, _, _, _), GPUCommand.SetBlendColor(_), GPUCommand.SetStencilReference(_, _), GPUCommand.SetDepthBias(_), GPUCommand.Draw(_, _, _, _), GPUCommand.DrawIndexed(_, _, _, _, _), GPUCommand.EndRenderPass:
+				case GPUCommand.BeginRenderPass(_):
+					throw computeOnly("render passes");
+				case GPUCommand.EndRenderPass:
+					throw computeOnly("render passes");
+				case GPUCommand.SetViewport(_, _, _, _, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.SetScissor(_, _, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.SetBlendColor(_):
+					throw computeOnly("render passes");
+				case GPUCommand.SetStencilReference(_, _):
+					throw computeOnly("render passes");
+				case GPUCommand.SetDepthBias(_):
+					throw computeOnly("render passes");
+				case GPUCommand.Draw(_, _, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawIndexed(_, _, _, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawIndirect(_, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawIndexedIndirect(_, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawIndirectCount(_, _, _, _, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawIndexedIndirectCount(_, _, _, _, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawMeshTasks(_, _, _):
+					throw computeOnly("render passes");
+				case GPUCommand.DrawMeshTasksIndirect(_, _):
 					throw computeOnly("render passes");
 				case GPUCommand.SetRenderPipeline(_):
 					throw computeOnly("render pipelines");

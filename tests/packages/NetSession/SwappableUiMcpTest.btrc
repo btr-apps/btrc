@@ -1,0 +1,334 @@
+//! Swappable UI & MCP Session test: one headless `SessionServer` serving multiple independent `SessionClient` UIs
+//! and a scoped MCP client simultaneously over `StreamMultiTransport` (real loopback `TCPStream` + `MemoryTransport`),
+//! plus `CommandEnvelope` Ed25519 signing, `TrustedKeyAuthenticator`, and `HybridLogicalClock` verification.
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Time.Clock;
+import Library.Crypto.{Ed25519Keys, Errors};
+import Library.Graph.GraphValue;
+import Library.Net.{IPAddr, SocketAddr, TCP, UnixSocket};
+import Library.Net.Session.{Access, Clock, Identity, Merge, MultiTransport, Session};
+import Library.Testing.{Expect, Test};
+
+@test(timeoutMs = 30000) void swappableUiAndMcpClientsOverTcpAndMemoryStream() {
+	Test.needs(TestNeed.Sockets);
+
+	i64 nowSec = 1700002000;
+	BearerAuthenticator auth = BearerAuthenticator();
+	auth.register("ui-alice-token", Principal.fromLists("alice", ["editor"], ["doc:write", "notes:comment"]));
+	auth.register("ui-bob-token", Principal.fromLists("bob", ["editor"], ["doc:write", "notes:comment"]));
+	auth.register("mcp-scoped-token", Principal.fromLists("mcp-bot", ["mcp"], ["notes:comment"]));
+
+	NetSession core = NetSession(Topology.ServerAuthoritative, auth, "headless-core");
+	core.setAuthorizer((principal, env) => {
+		if (env.commandName == "doc.setTitle") {
+			return principal.hasRole("editor");
+		}
+		if (env.commandName == "notes.addComment") {
+			return principal.hasScope("notes:comment");
+		}
+		if (env.commandName == "doc.deleteAll") {
+			return principal.hasRole("admin");
+		}
+		return false;
+	});
+
+	string title = "Untitled";
+	Vector<string> notes = [];
+
+	core.registerHandler("doc.setTitle", (principal, env, history) => {
+		string nextTitle = GraphValues.asText(env.args["title"]) || "";
+		string prevTitle = title;
+		title = nextTitle;
+		history.record(
+			principal.actorId,
+			"set-title",
+			() => {
+				title = prevTitle;
+			},
+			() => {
+				title = nextTitle;
+			},
+		);
+		return GraphValue.Text(title);
+	});
+	core.registerHandler("notes.addComment", (principal, env, history) => {
+		string text = GraphValues.asText(env.args["text"]) || "";
+		string entry = f"{principal.actorId}: {text}";
+		notes.push(entry);
+		history.record(
+			principal.actorId,
+			"add-note",
+			() => {
+				i64 pos = notes.indexOf(entry);
+				if (pos >= 0) {
+					notes.removeAt(pos);
+				}
+			},
+			() => {
+				notes.push(entry);
+			},
+		);
+		return GraphValue.Text(entry);
+	});
+	core.registerHandler("doc.deleteAll", (_principal, _env, _history) => {
+		notes.clear();
+		return GraphValue.Bool(true);
+	});
+
+	// Commands registry exposes registered session commands for menus/palettes/MCP discovery.
+	Expect.notNull(core.commands.find("doc.setTitle"));
+	Expect.notNull(core.commands.find("notes.addComment"));
+
+	SessionServer server = SessionServer(core);
+
+	// Client 1 ("Desktop UI", Alice) connects over a real loopback TCPStream via StreamMultiTransport!
+	TCPListener listener = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	StreamMultiTransport? aliceCliTransportOpt = null;
+	try {
+		TCPStream c = TCPStream.connect(listener.localAddr(), 5000);
+		StreamMultiTransport cliMt = StreamMultiTransport("desktop-ui", c);
+		TCPStream? s = listener.accept(5000);
+		if (s == null) {
+			cliMt.close();
+			throw StateError("listener accept timed out");
+		}
+		server.attachClient(StreamMultiTransport("core-to-alice", s));
+		aliceCliTransportOpt = cliMt;
+	} finally {
+		listener.close();
+	}
+	StreamMultiTransport aliceCliTransport = Expect.notNull(aliceCliTransportOpt);
+
+	// Client 2 ("Mobile UI", Bob) and Client 3 ("MCP Agent") connect over MemoryTransport via StreamMultiTransport.
+	var (bobCliTransport, bobSrvTransport) = StreamMultiTransport.createMemoryPair("mobile-ui", "core-to-bob");
+	server.attachClient(bobSrvTransport);
+
+	var (mcpCliTransport, mcpSrvTransport) = StreamMultiTransport.createMemoryPair("mcp-client", "core-to-mcp");
+	server.attachClient(mcpSrvTransport);
+	Expect.equal(server.clientCount, 3);
+
+	Function<void()> pumpServer = () => {
+		server.pump(nowSec);
+	};
+
+	SessionClient desktopUi = SessionClient(aliceCliTransport, pumpServer);
+	SessionClient mobileUi = SessionClient(bobCliTransport, pumpServer);
+	SessionClient mcpClient = SessionClient(mcpCliTransport, pumpServer);
+
+	try {
+		// Unauthenticated dispatch is rejected locally and invalid bearer token throws AuthenticationError.
+		switch (desktopUi.dispatch("doc.setTitle", {"title": GraphValue.Text("NoAuth")})) {
+			case CommandDecision.Accepted(_):
+				Expect.fail("unauthenticated client must not dispatch");
+			case CommandDecision.Rejected(r):
+				Expect.contains(r, "not authenticated");
+		}
+		Expect.throws(() => {
+			mcpClient.authenticate("wrong-token".toBytes());
+		}, "invalid bearer");
+
+		// Authenticate all 3 independent clients simultaneously.
+		desktopUi.authenticate("ui-alice-token".toBytes());
+		mobileUi.authenticate("ui-bob-token".toBytes());
+		mcpClient.authenticate("mcp-scoped-token".toBytes());
+		Expect.equal(desktopUi.actorId, "alice");
+		Expect.equal(mobileUi.actorId, "bob");
+		Expect.equal(mcpClient.actorId, "mcp-bot");
+
+		// Use IAppSession interface polymorphically so any UI/CLI/MCP surface is swappable!
+		IAppSession uiA = desktopUi;
+		IAppSession uiB = mobileUi;
+		IAppSession mcpSurface = mcpClient;
+
+		// Desktop UI sets title => Mobile UI and MCP receive live state broadcast and matching revision!
+		switch (uiA.dispatch("doc.setTitle", {"title": GraphValue.Text("Album Master v1")})) {
+			case CommandDecision.Accepted(val):
+				Expect.equal(Expect.notNull(GraphValues.asText(val)), "Album Master v1");
+			case CommandDecision.Rejected(r):
+				Expect.fail(r);
+		}
+		mobileUi.poll();
+		mcpClient.poll();
+		Expect.equal(desktopUi.revision, 1);
+		Expect.equal(mobileUi.revision, 1);
+		Expect.equal(mcpClient.revision, 1);
+		Expect.equal(mobileUi.events.length, 1);
+		Expect.equal(mobileUi.events[0].name, "doc.setTitle");
+
+		// Ephemeral preview from Desktop UI reaches Mobile UI without bumping revision!
+		Vector<string> mobilePreviews = [];
+		mobileUi.onPreview = (key, payload) => {
+			mobilePreviews.push(f"{key}={string.fromBytes(payload)}");
+		};
+		uiA.preview("zoom", "125%".toBytes());
+		for (i64 i = 0; i < 50 && mobilePreviews.isEmpty; i += 1) {
+			server.pump(nowSec);
+			mobileUi.poll();
+			if (mobilePreviews.isEmpty) {
+				Clock.sleepMillis(1);
+			}
+		}
+		Expect.equalItems(mobilePreviews, ["zoom=125%"]);
+		Expect.equal(core.revision, 1);
+
+		// Mobile UI adds a note; MCP adds a scoped comment; MCP is DENIED on doc.deleteAll!
+		switch (uiB.dispatch("notes.addComment", {"text": GraphValue.Text("check snare EQ")})) {
+			case CommandDecision.Accepted(_):
+				break;
+			case CommandDecision.Rejected(r):
+				Expect.fail(r);
+		}
+		switch (mcpSurface.dispatch("notes.addComment", {"text": GraphValue.Text("LUFS is -14.1")})) {
+			case CommandDecision.Accepted(_):
+				break;
+			case CommandDecision.Rejected(r):
+				Expect.fail(r);
+		}
+		switch (mcpSurface.dispatch("doc.deleteAll")) {
+			case CommandDecision.Accepted(_):
+				Expect.fail("MCP must be denied on doc.deleteAll");
+			case CommandDecision.Rejected(r):
+				Expect.contains(r, "unauthorized");
+		}
+		Expect.equal(notes.length, 2);
+
+		// Per-actor undo: Desktop UI (Alice) undoes her title edit without touching Bob's or MCP's notes!
+		Expect.isTrue(uiA.undo());
+		Expect.equal(title, "Untitled");
+		Expect.equal(notes.length, 2);
+		mobileUi.poll();
+		mcpClient.poll();
+		Expect.equal(mobileUi.revision, core.revision);
+		Expect.equal(mcpClient.revision, core.revision);
+
+		// Alice redoes her title edit cleanly.
+		Expect.isTrue(uiA.redo());
+		Expect.equal(title, "Album Master v1");
+	} finally {
+		desktopUi.close();
+		mobileUi.close();
+		mcpClient.close();
+		server.closeAll();
+		core.history.clear();
+	}
+}
+
+@test void clockEnvelopeSigningAndTrustedKeyAuth() {
+	// HybridLogicalClock causality & deterministic tie-breaking.
+	HybridLogicalClock cA = HybridLogicalClock("actor-a", 1000);
+	HybridLogicalClock cB = HybridLogicalClock("actor-b", 900);
+	HlcTimestamp t1 = cA.tick(1000);
+	HlcTimestamp t2 = cA.tick(995); // clock skew backwards still increments logical!
+	Expect.isTrue(t2.isAfter(t1));
+	HlcTimestamp t3 = cB.receive(t2, 950); // catches up to remote wallMs and bumps logical!
+	Expect.isTrue(t3.isAfter(t2));
+	Expect.equal(t3.wallMs, 1000);
+
+	// Exact tie in wallMs & logical broken deterministically by actorId.
+	HlcTimestamp tieA = HlcTimestamp(500, 3, "alice");
+	HlcTimestamp tieB = HlcTimestamp(500, 3, "bob");
+	Expect.isTrue(tieB.isAfter(tieA));
+	Expect.isTrue(tieA.isBefore(tieB));
+
+	// HlcTimestamp binary roundtrip.
+	ByteWriter w = ByteWriter();
+	t3.encode(w);
+	ByteReader r = ByteReader(w.toMemoryRange());
+	Expect.equal(HlcTimestamp.decode(r), t3);
+
+	// CommandEnvelope Ed25519 sign/verify + binary roundtrip + tamper rejection.
+	Ed25519SigningKey signer = Ed25519SigningKey.generate();
+	Ed25519SigningKey otherKey = Ed25519SigningKey.generate();
+	CommandEnvelope env = CommandEnvelope("op-99", "actor-a", t3, "clip.trim", {"start": GraphValue.Float(1.5)});
+	CommandEnvelope signed = env.sign(signer);
+	Expect.isTrue(signed.verify(signer.publicKey()));
+	Expect.isFalse(signed.verify(otherKey.publicKey()));
+
+	ByteWriter ew = ByteWriter();
+	signed.encode(ew);
+	CommandEnvelope decoded = CommandEnvelope.decode(ByteReader(ew.toMemoryRange()));
+	Expect.isTrue(decoded.verify(signer.publicKey()));
+	Expect.equal(decoded.opId, "op-99");
+
+	// TrustedKeyAuthenticator verification + skew rejection + untrusted key rejection.
+	TrustedKeys ring = TrustedKeys();
+	TrustedKeyAuthenticator keyAuth = TrustedKeyAuthenticator(ring, 30);
+	keyAuth.registerPrincipal(signer.publicKey(), Principal.fromLists("trusted-cli", ["admin"], ["*"]));
+	MemoryRange<u8> creds = TrustedKeyAuthenticator.makeCredentials(signer, 5000);
+	Principal p = keyAuth.authenticate(creds, 5010);
+	Expect.equal(p.actorId, "trusted-cli");
+	Expect.isTrue(p.hasRole("admin"));
+
+	Expect.throws(() => {
+		keyAuth.authenticate(creds, 5100);
+	}, "skew");
+	Expect.throws(() => {
+		keyAuth.authenticate(TrustedKeyAuthenticator.makeCredentials(otherKey, 5000), 5000);
+	}, "not in TrustedKeys");
+}
+
+@test(timeoutMs = 15000) void sessionClientOverRealUnixSocketAndLwwTieBreak() {
+	Test.needs(TestNeed.Sockets);
+	Test.needs(TestNeed.POSIX);
+
+	// 1. Real UnixListener + UnixStream via StreamMultiTransport.overUnix powering a SessionServer + SessionClient!
+	BearerAuthenticator auth = BearerAuthenticator();
+	auth.register("ipc-token", Principal.fromLists("cli-tool", ["editor"], ["ipc:run"]));
+	NetSession core = NetSession(Topology.ServerAuthoritative, auth, "daemon");
+	core.setAuthorizer((principal, env) => env.commandName == "ping" && principal.hasScope("ipc:run"));
+	core.registerHandler("ping", (_p, env, _h) => GraphValue.Text(f"pong:{GraphValues.asText(env.args["msg"]) || ""}"));
+
+	SessionServer server = SessionServer(core);
+	UnixListener listener = UnixListener.bind("session.socket");
+	StreamMultiTransport? cliTransportOpt = null;
+	try {
+		UnixStream clientRaw = UnixStream.connect("session.socket");
+		StreamMultiTransport cliMt = StreamMultiTransport.overUnix("cli-end", clientRaw);
+		UnixStream? serverRaw = listener.accept(5000);
+		if (serverRaw == null) {
+			cliMt.close();
+			throw StateError("unix accept timed out");
+		}
+		server.attachClient(StreamMultiTransport.overUnix("daemon-end", serverRaw));
+		cliTransportOpt = cliMt;
+	} finally {
+		listener.close();
+	}
+	StreamMultiTransport cliTransport = Expect.notNull(cliTransportOpt);
+	SessionClient cli = SessionClient(cliTransport, () => {
+		server.pump(1700003000);
+		Clock.sleepMillis(1);
+	});
+	try {
+		cli.authenticate("ipc-token".toBytes());
+		switch (cli.dispatch("ping", {"msg": GraphValue.Text("unix-ok")})) {
+			case CommandDecision.Accepted(val):
+				Expect.equal(Expect.notNull(GraphValues.asText(val)), "pong:unix-ok");
+			case CommandDecision.Rejected(r):
+				Expect.fail(r);
+		}
+	} finally {
+		cli.close();
+		server.closeAll();
+	}
+
+	// 2. NetLww deterministic tie-breaking, stale rejection, and ephemeral preview clear.
+	NetLww<i64> lww = NetLww<i64>(10, HlcTimestamp(100, 0, "alice"));
+	lww.preview(999);
+	Expect.isTrue(lww.isPreviewing);
+	Expect.equal(lww.displayValue, 999);
+	Expect.equal(lww.committedValue, 10);
+	lww.clearPreview();
+	Expect.isFalse(lww.isPreviewing);
+	Expect.equal(lww.displayValue, 10);
+
+	// Stale timestamp rejected.
+	Expect.isFalse(lww.commit(5, HlcTimestamp(99, 10, "zoe")));
+	Expect.equal(lww.committedValue, 10);
+	// Same wallMs + logical broken deterministically by actorId ("bob" > "alice").
+	Expect.isTrue(lww.commit(20, HlcTimestamp(100, 0, "bob")));
+	Expect.equal(lww.committedValue, 20);
+	Expect.isFalse(lww.commit(30, HlcTimestamp(100, 0, "alice")));
+	Expect.equal(lww.committedValue, 20);
+}

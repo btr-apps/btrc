@@ -2,10 +2,12 @@
 //! executing real software compute dispatches, MRT/depth-stencil rasterized render passes,
 //! mipmap generation, texture blits, and display-paced swapchain rings.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Handle;
 import Library.Core.Collections.HandleMap;
 import Library.Core.GPU.CPUShader;
 import Library.GPU.Backend;
+import Library.GPU.Bindless;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Command;
 import Library.GPU.Device;
@@ -17,11 +19,14 @@ import Library.GPU.FrameClock;
 import Library.GPU.FrameRing;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineDesc;
+import Library.GPU.Queries;
+import Library.GPU.Queue;
 import Library.GPU.Settings;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ResourceTable;
 import Library.GPU.ShaderModule;
 import Library.GPU.SoftwareCompute;
+import Library.GPU.SoftwareExtras;
 import Library.GPU.SoftwarePasses;
 import Library.GPU.SoftwareRaster;
 import Library.GPU.SoftwareStages;
@@ -128,14 +133,20 @@ SoftwareTextureData makeSoftwareTexture(GPUTextureDesc desc, i64 rowPitchAlignme
 public class SoftwareBackend implements IGPUBackend {
 	HandleMap<GPURenderPipeline, SoftwareRenderPipelineData> renderPipelines = HandleMap<GPURenderPipeline, SoftwareRenderPipelineData>();
 	HandleMap<GPUComputePipeline, SoftwareComputePipelineData> computePipelines = HandleMap<GPUComputePipeline, SoftwareComputePipelineData>();
+	HandleMap<GPUQueryPool, SoftwareQueryPoolData> queryPools = HandleMap<GPUQueryPool, SoftwareQueryPoolData>();
+	HandleMap<GPUTimelineSemaphore, SoftwareTimelineSemaphoreData> semaphores = HandleMap<GPUTimelineSemaphore, SoftwareTimelineSemaphoreData>();
 	Map<string, @send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>> vertexShaders = {};
 	Map<string, @send Function<void(SoftwareFragmentInput)>> pixelShaders = {};
 	Map<string, Function<void(SoftwareComputeContext)>> computeShaders = {};
+	Map<string, Function<void(SoftwareMeshContext, SoftwareMeshOutput)>> meshShaders = {};
 	/// The buffers, textures and samplers, and which of them are bound.
 	SoftwareResourceTable bindings;
 	SoftwareComputeRunner computeRunner;
 	SoftwareRasterizer rasterizer;
 	MemoryRange<u8> clearScratch = MemoryRange.allocate<u8>(SW_CLEAR_SCRATCH_BYTES);
+	Vector<GPUTimelineOp> pendingWaits = [];
+	Vector<GPUTimelineOp> pendingSignals = [];
+	Vector<SoftwareDeferredSubmit> deferredSubmits = [];
 	i64 completedTicket = 0;
 	FinishTimes finishTimes = FinishTimes();
 	/// Whether it can do everything with each format. Otherwise it can with these, and with others what every GPU can.
@@ -145,7 +156,7 @@ public class SoftwareBackend implements IGPUBackend {
 	public SoftwareBackend(GPUAdapterInfo adapterInfo = GPUAdapterInfo("btrc Software Reference GPU", "btrc", GPUBackendKind.Software, isSoftware = true, unifiedMemory = true)) {
 		SoftwareResourceTable bindings = SoftwareResourceTable();
 		self.adapterInfo = adapterInfo;
-		self.limits = GPULimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_BIND_SLOTS), maxColorAttachmentBytesPerSample = MAX_COLOR_ATTACHMENT_BYTES, maxStorageBufferBindingBytes = SW_MAX_BYTES);
+		self.limits = GPULimits(SW_MAX_BYTES, SW_MAX_TEXTURE_SIDE, SW_MAX_TEXTURE_SIDE, 4, 4, 1, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_VB_SLOTS), SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_WORKGROUP_SIDE, SW_MAX_TEXTURE_SIDE, MAX_COLOR_ATTACHMENTS, SW_MAX_TEXTURE_SIDE, i32(SW_MAX_BIND_SLOTS), i32(SW_MAX_BIND_SLOTS), maxSampledTexturesPerStage = i32(SW_MAX_BIND_SLOTS), maxColorAttachmentBytesPerSample = MAX_COLOR_ATTACHMENT_BYTES, maxStorageBufferBindingBytes = SW_MAX_BYTES);
 		self.bindings = bindings;
 		self.computeRunner = SoftwareComputeRunner(bindings);
 		self.rasterizer = SoftwareRasterizer(bindings);
@@ -197,6 +208,15 @@ public class SoftwareBackend implements IGPUBackend {
 		self.computeShaders[entryName] = shader;
 	}
 
+	/// Registers a mesh shader function for `SoftwareBackend` mesh render pipelines.
+	public void registerMeshShader(string entryName, Function<void(SoftwareMeshContext, SoftwareMeshOutput)> shader) {
+		self.requireOpen("register mesh shader");
+		if (entryName.isEmpty) {
+			throw InvalidArgumentError("mesh shader entryName must not be empty");
+		}
+		self.meshShaders[entryName] = shader;
+	}
+
 	private void requireOpen(string what) {
 		if (self.isClosed) {
 			throw StateError(f"cannot {what} on closed GPUDevice");
@@ -231,12 +251,24 @@ public class SoftwareBackend implements IGPUBackend {
 		self.requireBuffer(bufferId).copyRange(at, src, 0, src.length);
 	}
 
+	public void writeBufferRange(Handle<GPUBuffer> bufferId, i64 dstOffset, const MemoryRange<u8> src, i64 srcOffset, i64 byteLength) {
+		if (byteLength > 0) {
+			self.requireBuffer(bufferId).copyRange(dstOffset, src, srcOffset, byteLength);
+		}
+	}
+
 	public MemoryRange<u8>? mappedBytes(Handle<GPUBuffer> bufferId) {
 		return self.requireBuffer(bufferId);
 	}
 
 	public void readBufferInto(Handle<GPUBuffer> bufferId, i64 at, MemoryRange<u8> dst) {
 		dst.copyRange(0, self.requireBuffer(bufferId), at, dst.length);
+	}
+
+	public void readBufferRange(Handle<GPUBuffer> bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteLength) {
+		if (byteLength > 0) {
+			dst.copyRange(dstOffset, self.requireBuffer(bufferId), srcOffset, byteLength);
+		}
 	}
 
 	@noThrow public void destroyBuffer(Handle<GPUBuffer> bufferId) {
@@ -292,18 +324,29 @@ public class SoftwareBackend implements IGPUBackend {
 	public Handle<GPURenderPipeline> createRenderPipeline(RenderPipelineDesc desc) {
 		self.requireOpen("create render pipeline");
 		ShaderModule? vertex = desc.vertexShader;
+		ShaderModule? mesh = desc.meshShader;
 		ShaderModule? pixel = desc.pixelShader;
 		@send Function<void(SoftwareVertexInput, SoftwareVertexOutput)>? vfn = softwareVertexFunction(vertex) || (vertex != null ? self.vertexShaders[vertex.entryPoint] : null);
+		Function<void(SoftwareMeshContext, SoftwareMeshOutput)>? mfn = mesh != null ? self.meshShaders[mesh.entryPoint] : null;
 		@send Function<void(SoftwareFragmentInput)>? pfn = softwarePixelFunction(pixel) || (pixel != null ? self.pixelShaders[pixel.entryPoint] : null);
 		GPUPipelineFacts facts = GPUPipelineFacts.ofRender(desc);
-		if (vfn == null) {
-			facts.missingShader = vertex.name;
-		} else if (pfn == null) {
-			facts.missingShader = pixel.name;
+		if (mesh != null) {
+			if (mfn == null) {
+				facts.missingShader = mesh.name;
+			} else if (pixel != null && pfn == null) {
+				facts.missingShader = pixel.name;
+			}
+			facts.isRegistered = true;
+		} else {
+			if (vfn == null) {
+				facts.missingShader = vertex.name;
+			} else if (pfn == null) {
+				facts.missingShader = pixel.name;
+			}
+			facts.isRegistered = vertex.cpu == null || (pixel != null && pixel.cpu == null);
 		}
-		facts.isRegistered = vertex.cpu == null || (pixel != null && pixel.cpu == null);
 		Handle<GPURenderPipeline> id = self.resources.addRenderPipeline(facts);
-		self.renderPipelines[id] = SoftwareRenderPipelineData(desc, vfn, pfn);
+		self.renderPipelines[id] = SoftwareRenderPipelineData(desc, vfn, pfn, mfn);
 		return id;
 	}
 
@@ -354,17 +397,186 @@ public class SoftwareBackend implements IGPUBackend {
 	public void waitForFence(i64 ticket) {}
 	public void waitUntilIdle() {}
 
+	@inline @realtime public f64 timestampPeriodNanos { get => 1.0; }
+
+	private SoftwareQueryPoolData requireQueryPool(Handle<GPUQueryPool> id) {
+		SoftwareQueryPoolData? pool = self.queryPools[id];
+		if (self.isClosed || pool == null) {
+			throw StateError("the query pool is closed");
+		}
+		return pool;
+	}
+
+	private SoftwareTimelineSemaphoreData requireSemaphore(Handle<GPUTimelineSemaphore> id) {
+		SoftwareTimelineSemaphoreData? sem = self.semaphores[id];
+		if (self.isClosed || sem == null) {
+			throw StateError("the timeline semaphore is closed");
+		}
+		return sem;
+	}
+
+	private SoftwareBindlessTableData requireBindlessTable(Handle<GPUBindlessTable> id) {
+		SoftwareBindlessTableData? tbl = self.bindings.bindlessTables[id];
+		if (self.isClosed || tbl == null) {
+			throw StateError("the bindless table is closed");
+		}
+		return tbl;
+	}
+
+	public Handle<GPUQueryPool> createQueryPool(QueryKind kind, i32 count, string label) {
+		self.requireOpen("create query pool");
+		Handle<GPUQueryPool> id = self.resources.addQueryPool(kind, count);
+		self.queryPools[id] = SoftwareQueryPoolData(kind, count);
+		return id;
+	}
+
+	@noThrow public void destroyQueryPool(Handle<GPUQueryPool> poolId) {
+		self.queryPools.remove(poolId);
+		self.resources.removeQueryPool(poolId);
+	}
+
+	public Handle<GPUTimelineSemaphore> createTimelineSemaphore(u64 initialValue, string label) {
+		self.requireOpen("create timeline semaphore");
+		Handle<GPUTimelineSemaphore> id = self.resources.addTimelineSemaphore();
+		self.semaphores[id] = SoftwareTimelineSemaphoreData(initialValue);
+		return id;
+	}
+
+	public u64 timelineSemaphoreCompletedValue(Handle<GPUTimelineSemaphore> semaphoreId) {
+		return self.requireSemaphore(semaphoreId).completedValue();
+	}
+
+	public void signalTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value) {
+		self.requireSemaphore(semaphoreId).signal(value);
+		self.drainReadySubmits();
+	}
+
+	public bool waitTimelineSemaphoreHost(Handle<GPUTimelineSemaphore> semaphoreId, u64 value, i64 timeoutNanos) {
+		self.drainReadySubmits();
+		return self.requireSemaphore(semaphoreId).wait(value, timeoutNanos);
+	}
+
+	@noThrow public void destroyTimelineSemaphore(Handle<GPUTimelineSemaphore> semaphoreId) {
+		self.semaphores.remove(semaphoreId);
+		self.resources.removeTimelineSemaphore(semaphoreId);
+	}
+
+	public void stageTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.pendingWaits.clear();
+		self.pendingSignals.clear();
+		for op in waits {
+			self.pendingWaits.push(op);
+		}
+		for op in signals {
+			self.pendingSignals.push(op);
+		}
+	}
+
+	private bool allWaitsSatisfied(Vector<GPUTimelineOp> waits) {
+		for op in waits {
+			if (self.requireSemaphore(op.semaphore).completedValue() < op.value) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private void applySignals(Vector<GPUTimelineOp> signals) {
+		for op in signals {
+			self.requireSemaphore(op.semaphore).signal(op.value);
+		}
+	}
+
+	private void drainReadySubmits() {
+		bool progressed = true;
+		while (progressed && !self.deferredSubmits.isEmpty) {
+			progressed = false;
+			i64 i = 0;
+			while (i < self.deferredSubmits.length) {
+				SoftwareDeferredSubmit item = self.deferredSubmits[i];
+				if (self.allWaitsSatisfied(item.waits)) {
+					self.deferredSubmits.removeAt(i);
+					self.executeSubmitted(item.cmdBuf, item.zeros, item.signals, item.fenceTicket);
+					progressed = true;
+				} else {
+					i += 1;
+				}
+			}
+		}
+	}
+
+	private void executeSubmitted(GPUCommandBuffer? cmdBuf, GPUCommandBuffer? zeros, Vector<GPUTimelineOp> signals, i64 fenceTicket) {
+		if (zeros != null) {
+			self.run(zeros, true);
+		}
+		if (cmdBuf != null) {
+			self.run(cmdBuf, false);
+		}
+		self.applySignals(signals);
+		if (fenceTicket > self.completedTicket) {
+			self.completedTicket = fenceTicket;
+			self.finishTimes.record(fenceTicket, Clock.monotonicNanos());
+		}
+	}
+
+	public void submitTimelineOps(Vector<GPUTimelineOp> waits, Vector<GPUTimelineOp> signals) {
+		self.requireOpen("submit timeline operations");
+		if (waits.isEmpty && signals.isEmpty) {
+			return;
+		}
+		if (self.allWaitsSatisfied(waits)) {
+			self.applySignals(signals);
+			self.drainReadySubmits();
+		} else {
+			self.deferredSubmits.push(SoftwareDeferredSubmit(null, null, waits.clone(), signals.clone(), 0));
+		}
+	}
+
+	public Handle<GPUBindlessTable> createBindlessTable(GPUBindlessTableDesc desc) {
+		self.requireOpen("create bindless table");
+		Handle<GPUBindlessTable> id = self.resources.addBindlessTable(desc.kind, desc.capacity);
+		self.bindings.bindlessTables[id] = SoftwareBindlessTableData(desc);
+		return id;
+	}
+
+	public void setBindlessTexture(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUTexture> textureId) {
+		SoftwareTextureData? tex = textureId.isNone ? null : self.requireTexture(textureId);
+		self.requireBindlessTable(tableId).setTexture(index, tex);
+	}
+
+	public void setBindlessBuffer(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUBuffer> bufferId, i64 offset) {
+		MemoryRange<u8>? slice = bufferId.isNone ? null : self.requireBuffer(bufferId).sliceFrom(offset);
+		self.requireBindlessTable(tableId).setBuffer(index, slice);
+	}
+
+	public void setBindlessSampler(Handle<GPUBindlessTable> tableId, i32 index, Handle<GPUSampler> samplerId) {
+		SamplerDesc desc = samplerId.isNone ? plainSampler() : (self.bindings.samplers[samplerId] || plainSampler());
+		self.requireBindlessTable(tableId).setSampler(index, desc);
+	}
+
+	@noThrow public void destroyBindlessTable(Handle<GPUBindlessTable> tableId) {
+		self.bindings.bindlessTables.remove(tableId);
+		self.resources.removeBindlessTable(tableId);
+	}
+
 	@noThrow public void closeBackend() {
 		self.isClosed = true;
 		self.bindings.buffers.clear();
 		self.bindings.textures.clear();
 		self.bindings.samplers.clear();
+		self.bindings.bindlessTables.clear();
 		self.renderPipelines.clear();
 		self.computePipelines.clear();
+		self.queryPools.clear();
+		self.semaphores.clear();
 		try {
 			self.vertexShaders.clear();
 			self.pixelShaders.clear();
 			self.computeShaders.clear();
+			self.meshShaders.clear();
+			self.pendingWaits.clear();
+			self.pendingSignals.clear();
+			self.deferredSubmits.clear();
 		} catch (IError ignored) {}
 	}
 
@@ -400,13 +612,17 @@ public class SoftwareBackend implements IGPUBackend {
 
 	public void submitCommandBuffer(GPUCommandBuffer cmdBuf, i64 fenceTicket, SwapchainFrame? frame, GPUCommandBuffer? zeros) {
 		self.requireOpen("submit");
-		if (zeros != null) {
-			self.run(zeros, true);
-		}
-		self.run(cmdBuf, false);
-		if (fenceTicket > self.completedTicket) {
-			self.completedTicket = fenceTicket;
-			self.finishTimes.record(fenceTicket, Clock.monotonicNanos());
+		try {
+			self.drainReadySubmits();
+			if (!self.allWaitsSatisfied(self.pendingWaits)) {
+				self.deferredSubmits.push(SoftwareDeferredSubmit(cmdBuf, zeros, self.pendingWaits.clone(), self.pendingSignals.clone(), fenceTicket));
+				return;
+			}
+			self.executeSubmitted(cmdBuf, zeros, self.pendingSignals, fenceTicket);
+			self.drainReadySubmits();
+		} finally {
+			self.pendingWaits.clear();
+			self.pendingSignals.clear();
 		}
 	}
 
@@ -418,10 +634,40 @@ public class SoftwareBackend implements IGPUBackend {
 		}
 	}
 
+	private void writePassTimestamp(GPUPassTimestampWrites? ts, bool isBegin) {
+		if (ts == null) {
+			return;
+		}
+		i32? idx = isBegin ? ts.beginningOfPassWriteIndex : ts.endOfPassWriteIndex;
+		if (idx != null) {
+			self.requireQueryPool(ts.queryPool).writeTimestamp(idx);
+		}
+	}
+
+	private void runIndirectDraw(SoftwareRenderPipelineData pipe, MemoryRange<u8>? indexes, bool index32, Handle<GPUBuffer> indirectBuffer, i64 offset, bool indexed, bool areZeros) {
+		MemoryRange<u8> buf = self.requireBuffer(indirectBuffer);
+		if (indexed) {
+			i32 indexCount = i32(Bytes.readU32LE(buf, offset));
+			i32 instanceCount = i32(Bytes.readU32LE(buf, offset + 4));
+			i32 firstIndex = i32(Bytes.readU32LE(buf, offset + 8));
+			i32 baseVertex = Bytes.readI32LE(buf, offset + 12);
+			i32 firstInstance = i32(Bytes.readU32LE(buf, offset + 16));
+			self.rasterizer.executeDraw(pipe, indexes, index32, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+		} else {
+			i32 vertexCount = i32(Bytes.readU32LE(buf, offset));
+			i32 instanceCount = i32(Bytes.readU32LE(buf, offset + 4));
+			i32 firstVertex = i32(Bytes.readU32LE(buf, offset + 8));
+			i32 firstInstance = i32(Bytes.readU32LE(buf, offset + 12));
+			self.rasterizer.executeDraw(pipe, null, true, vertexCount, instanceCount, firstVertex, 0, firstInstance);
+		}
+		self.count(GPUCounts(draws = 1), areZeros);
+	}
+
 	private void run(GPUCommandBuffer cmdBuf, bool areZeros) {
 		SoftwareRenderPipelineData? renderPipe = null;
 		SoftwareComputePipelineData? computePipe = null;
 		RenderPassDesc? pass = null;
+		GPUPassTimestampWrites? computeTimestamps = null;
 		MemoryRange<u8>? indexes = null;
 		bool index32 = true;
 		self.beginPass();
@@ -429,16 +675,29 @@ public class SoftwareBackend implements IGPUBackend {
 			for cmd in cmdBuf {
 				switch (cmd) {
 					case GPUCommand.BeginRenderPass(index):
-						pass = cmdBuf.passDescAt(index);
+						RenderPassDesc desc = cmdBuf.passDescAt(index);
+						pass = desc;
+						self.writePassTimestamp(desc.timestampWrites, true);
 						self.beginPass();
-						self.attach(cmdBuf.passDescAt(index));
+						self.attach(desc);
 					case GPUCommand.EndRenderPass:
 						if (pass != null) {
 							self.resolve(pass);
+							self.writePassTimestamp(pass.timestampWrites, false);
 						}
 						pass = null;
 						self.beginPass();
-					case GPUCommand.BeginComputePass, GPUCommand.EndComputePass:
+					case GPUCommand.BeginComputePass:
+						computeTimestamps = null;
+						self.beginPass();
+					case GPUCommand.BeginComputePassWithTimestamps(index):
+						GPUPassTimestampWrites ts = cmdBuf.computeTimestampsAt(index);
+						computeTimestamps = ts;
+						self.writePassTimestamp(ts, true);
+						self.beginPass();
+					case GPUCommand.EndComputePass:
+						self.writePassTimestamp(computeTimestamps, false);
+						computeTimestamps = null;
 						self.beginPass();
 					case GPUCommand.SetRenderPipeline(id):
 						self.rasterizer.depthBias = null;
@@ -453,6 +712,8 @@ public class SoftwareBackend implements IGPUBackend {
 						self.bindings.bindTexture(slot, id, stages);
 					case GPUCommand.BindSampler(slot, id, stages):
 						self.bindings.bindSampler(slot, id, stages);
+					case GPUCommand.BindBindlessTable(slot, id, stages):
+						self.bindings.bindBindless(slot, id, stages);
 					case GPUCommand.SetVertexBuffer(slot, id, offset):
 						self.rasterizer.vertexBuffers[slot] = self.bindings.bytesFrom(id, offset);
 					case GPUCommand.SetIndexBuffer(id, offset, wide):
@@ -478,11 +739,63 @@ public class SoftwareBackend implements IGPUBackend {
 							self.rasterizer.executeDraw(renderPipe, indexes, index32, count, instances, firstIndex, baseVertex, firstInstance);
 							self.count(GPUCounts(draws = 1), areZeros);
 						}
+					case GPUCommand.DrawIndirect(indirectBuffer, indirectOffset):
+						if (renderPipe != null) {
+							self.runIndirectDraw(renderPipe, null, true, indirectBuffer, indirectOffset, false, areZeros);
+						}
+					case GPUCommand.DrawIndexedIndirect(indirectBuffer, indirectOffset):
+						if (renderPipe != null) {
+							self.runIndirectDraw(renderPipe, indexes, index32, indirectBuffer, indirectOffset, true, areZeros);
+						}
+					case GPUCommand.DrawIndirectCount(indirectBuffer, indirectOffset, countBuffer, countOffset, maxDrawCount, stride):
+						if (renderPipe != null) {
+							u32 raw = Bytes.readU32LE(self.requireBuffer(countBuffer), countOffset);
+							i32 draws = raw > u32(maxDrawCount) ? maxDrawCount : i32(raw);
+							for (i32 i = 0; i < draws; i += 1) {
+								self.runIndirectDraw(renderPipe, null, true, indirectBuffer, indirectOffset + i64(i) * i64(stride), false, areZeros);
+							}
+						}
+					case GPUCommand.DrawIndexedIndirectCount(indirectBuffer, indirectOffset, countBuffer, countOffset, maxDrawCount, stride):
+						if (renderPipe != null) {
+							u32 raw = Bytes.readU32LE(self.requireBuffer(countBuffer), countOffset);
+							i32 draws = raw > u32(maxDrawCount) ? maxDrawCount : i32(raw);
+							for (i32 i = 0; i < draws; i += 1) {
+								self.runIndirectDraw(renderPipe, indexes, index32, indirectBuffer, indirectOffset + i64(i) * i64(stride), true, areZeros);
+							}
+						}
+					case GPUCommand.DrawMeshTasks(x, y, z):
+						if (renderPipe != null) {
+							self.rasterizer.executeMeshDraw(renderPipe, x, y, z);
+							self.count(GPUCounts(draws = 1), areZeros);
+						}
+					case GPUCommand.DrawMeshTasksIndirect(indirectBuffer, indirectOffset):
+						if (renderPipe != null) {
+							MemoryRange<u8> buf = self.requireBuffer(indirectBuffer);
+							i32 gx = i32(Bytes.readU32LE(buf, indirectOffset));
+							i32 gy = i32(Bytes.readU32LE(buf, indirectOffset + 4));
+							i32 gz = i32(Bytes.readU32LE(buf, indirectOffset + 8));
+							self.rasterizer.executeMeshDraw(renderPipe, gx, gy, gz);
+							self.count(GPUCounts(draws = 1), areZeros);
+						}
 					case GPUCommand.Dispatch(x, y, z):
 						if (computePipe != null) {
 							self.computeRunner.dispatch(computePipe, x, y, z);
 							self.count(GPUCounts(dispatches = 1), areZeros);
 						}
+					case GPUCommand.DispatchIndirect(indirectBuffer, indirectOffset):
+						if (computePipe != null) {
+							MemoryRange<u8> buf = self.requireBuffer(indirectBuffer);
+							i32 gx = i32(Bytes.readU32LE(buf, indirectOffset));
+							i32 gy = i32(Bytes.readU32LE(buf, indirectOffset + 4));
+							i32 gz = i32(Bytes.readU32LE(buf, indirectOffset + 8));
+							self.computeRunner.dispatch(computePipe, gx, gy, gz);
+							self.count(GPUCounts(dispatches = 1), areZeros);
+						}
+					case GPUCommand.WriteTimestamp(poolId, queryIndex):
+						self.requireQueryPool(poolId).writeTimestamp(queryIndex);
+					case GPUCommand.ResolveQueryPool(poolId, firstQuery, queryCount, dstBuffer, dstOffset):
+						self.requireQueryPool(poolId).resolveInto(firstQuery, queryCount, self.requireBuffer(dstBuffer), dstOffset);
+						self.count(GPUCounts(copies = 1), areZeros);
 					case GPUCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
 						self.requireBuffer(dst).copyRange(dstOffset, self.requireBuffer(src), srcOffset, count);
 						self.count(GPUCounts(copies = 1), areZeros);

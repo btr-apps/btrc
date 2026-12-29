@@ -340,14 +340,17 @@ NSView? makeNativeControlView(ControlKind kind, NSView? windowRoot) {
 	}
 }
 
-/// Gives a control the accent of the app's theme, or the system's for null. AppKit has a call for that for these two. The others, such as
-/// a switch, have the accent that the person has chosen in the settings of macOS.
-void tintControl(ControlKind kind, NSView view, Color? accent) {
+/// Gives a control the accent of the app's theme, or the system's for null. On Light macOS windows (including background captures),
+/// an unthemed `NSSegmentedControl` gets an elevated white active segment pill instead of inverted dark-on-light inactive gray.
+void tintControl(ControlKind kind, NSView view, Color? accent, ThemeMode mode = ThemeMode.Dark) {
 	NSColor? color = accent != null ? nsColorOf(accent) : null;
 	if (kind == ControlKind.Slider) {
 		NSSlider_setTrackFillColor(view, color);
 	} else if (kind == ControlKind.SegmentedControl) {
-		NSSegmentedControl_setSelectedSegmentBezelColor(view, color);
+		NSColor? seg = color != null ? color : (mode == ThemeMode.Light ? nsColorOf(Color(255, 255, 255, 255)) : null);
+		NSSegmentedControl_setSelectedSegmentBezelColor(view, seg);
+	} else if (kind == ControlKind.SearchField) {
+		NSAppearanceCustomization_setAppearance(view, appearanceForTheme(mode));
 	}
 }
 
@@ -423,7 +426,7 @@ void applyVisualEffectMaterial(NSView v, ControlKind kind, MaterialKind mat, App
 }
 
 /// Applies dirty visual, value, selection, icon, layer, tooltip, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors, NSView? content = null, Rect? knownFrame = null, bool lessTransparency = false, bool moreContrast = false, bool boldText = false) {
+void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, AppKitColors colors, NSView? content = null, Rect? knownFrame = null, bool lessTransparency = false, bool moreContrast = false, bool boldText = false, f64 textScale = 1.0, bool isRTL = false) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		bool hidden = !tree.isVisible(handle);
 		NSView_setHidden(v, hidden);
@@ -466,6 +469,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 	}
 	if ((dirtyMask & PROP_BIT_CHECKED) != 0 && (kind == ControlKind.Disclosure || kind == ControlKind.Button)) {
 		NSButton_setState(v, tree.isChecked(handle) ? APPKIT_CONTROL_STATE_ON : APPKIT_CONTROL_STATE_OFF);
+		if (kind == ControlKind.Disclosure) {
+			NSButton_setContentTintColor(v, nsColorOf(colors.colorOf(Ink.TextSecondary)));
+		}
 	}
 	if ((dirtyMask & PROP_BIT_TEXT) != 0 && kind == ControlKind.Label) {
 		NSControl_setStringValue(v, makeAppKitString(tree.textOf(handle)));
@@ -479,6 +485,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		NSTextField_setPlaceholderString(v, makeAppKitString(tree.placeholderOf(handle)));
 	}
 	if (kind == ControlKind.Slider) {
+		if ((dirtyMask & (PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE)) != 0) {
+			NSSlider_setTrackFillColor(v, nsColorOf(colors.colorOf(Ink.Accent)));
+		}
 		if ((dirtyMask & PROP_BIT_ROUND) != 0) {
 			NSSlider_setSliderType(v, isKnob(tree, handle) ? NSSliderTypeCircular() : NSSliderTypeLinear());
 		}
@@ -539,6 +548,9 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			}
 		}
 	} else if (kind == ControlKind.SegmentedControl) {
+		if ((dirtyMask & (PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX)) != 0) {
+			tintControl(kind, v, colors.ownOf(Ink.Accent), colors.currentMode);
+		}
 		if ((dirtyMask & PROP_BIT_OPTIONS) != 0) {
 			applyGlassSegments(v, isTabs(tree, handle), tree.storage.prefH[tree.requireSlot(handle)]);
 			Vector<string> opts = tree.optionsOf(handle);
@@ -574,14 +586,14 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		applyGlassSearchField(v, tree.storage.prefH[tree.requireSlot(handle)]);
 	}
 	if ((dirtyMask & PROP_BIT_FONT) != 0 && (kind == ControlKind.Label || kind == ControlKind.Button || isFieldOfAppKit(kind) || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl || kind == ControlKind.DateField)) {
-		NSFont? font = appKitFontOf(tree.fontOf(handle), boldText);
+		NSFont? font = appKitFontOf(tree.fontOf(handle), boldText, textScale);
 		if (font != null) {
 			NSControl_setFont(v, font);
 		}
 	}
-	TextAlign? align = (dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 ? textAlignOf(tree, handle) : null;
-	if (align != null && (kind == ControlKind.Label || isFieldOfAppKit(kind))) {
-		NSControl_setAlignment(v, appKitAlignment(v, align));
+	if ((kind == ControlKind.Label || isFieldOfAppKit(kind)) && ((dirtyMask & PROP_BIT_TEXT_ALIGN) != 0 || isRTL && (dirtyMask & PROP_BIT_TEXT) != 0)) {
+		TextAlign? align = textAlignOf(tree, handle);
+		NSControl_setAlignment(v, appKitAlignment(v, align || TextAlign.Start, isRTL));
 	}
 	if ((dirtyMask & PROP_BIT_HEADING) != 0 && kind == ControlKind.Label) {
 		NSAccessibility_setAccessibilityRole(v, isHeading(tree, handle) ? makeAppKitString("AXHeading") : NSAccessibilityStaticTextRole());
@@ -615,15 +627,28 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 			NSTextField_setTextColor(v, color);
 		}
 	}
-	if ((dirtyMask & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_TITLE | PROP_BIT_FONT)) != 0 && kind == ControlKind.Button && addressOf(tree, handle).isEmpty && (tree.foregroundOf(handle) != null || tree.foregroundInkOf(handle) != null)) {
+	if ((dirtyMask & (PROP_BIT_FOREGROUND | PROP_BIT_BACKGROUND | PROP_BIT_TITLE | PROP_BIT_FONT | PROP_BIT_CHECKED)) != 0 && kind == ControlKind.Button && addressOf(tree, handle).isEmpty) {
 		Color? ownFg = tree.foregroundOf(handle);
 		Ink? fgInk = tree.foregroundInkOf(handle);
-		NSColor? fg = tree.backgroundOf(handle) != null ? nsColorOf(ownFg || colors.colorOf(fgInk || Ink.AccentForeground)) : textColorOf(tree, handle, colors);
-		NSButton_setContentTintColor(v, fg);
-		applyButtonForeground(v, tree.titleOf(handle), fg, appKitFontOf(tree.fontOf(handle), boldText));
+		Color? ownBg = tree.backgroundOf(handle);
+		bool isChecked = tree.isChecked(handle);
+		if (ownFg != null || fgInk != null) {
+			NSColor? fg = (ownBg != null || isChecked) ? nsColorOf(ownFg || colors.colorOf(fgInk || Ink.AccentForeground)) : textColorOf(tree, handle, colors);
+			NSButton_setContentTintColor(v, fg);
+			applyButtonForeground(v, tree.titleOf(handle), fg, appKitFontOf(tree.fontOf(handle), boldText, textScale));
+		} else if (isChecked && ownBg == null) {
+			NSColor? fg = nsColorOf(colors.colorOf(Ink.AccentForeground));
+			NSButton_setContentTintColor(v, fg);
+			applyButtonForeground(v, tree.titleOf(handle), fg, appKitFontOf(tree.fontOf(handle), boldText, textScale));
+		} else if ((dirtyMask & PROP_BIT_CHECKED) != 0) {
+			NSButton_setContentTintColor(v, null);
+			NSButton_setTitle(v, makeAppKitString(tree.titleOf(handle)));
+		}
 	}
-	if ((dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR)) != 0) {
-		Color? bg = tree.backgroundOf(handle);
+	if ((dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CORNER_RADIUS | PROP_BIT_BORDER_WIDTH | PROP_BIT_BORDER_COLOR | PROP_BIT_CHECKED)) != 0) {
+		Color? ownBg = tree.backgroundOf(handle);
+		bool isCheckedBtn = kind == ControlKind.Button && addressOf(tree, handle).isEmpty && tree.isChecked(handle);
+		Color? bg = ownBg || (isCheckedBtn ? colors.colorOf(Ink.Accent) as Color? : null);
 		Color? border = tree.borderColorOf(handle);
 		f64 rawRadius = tree.cornerRadiusOf(handle);
 		CGRect bounds = NSView_frame(v);
@@ -631,7 +656,11 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 		if (isGlassView(kind)) {
 			NSGlassEffectView_setCornerRadius(v, radius);
 		}
-		if (kind == ControlKind.Button && addressOf(tree, handle).isEmpty && (dirtyMask & PROP_BIT_BACKGROUND) != 0) {
+		if (kind == ControlKind.Button && addressOf(tree, handle).isEmpty && (dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CHECKED)) != 0) {
+			bool isIconOnly = tree.iconOf(handle) != IconKind.None && tree.titleOf(handle).isEmpty && !opensMenu(tree, handle);
+			if (isIconOnly) {
+				NSButton_setBordered(v, bg == null);
+			}
 			NSButton_setBezelColor(v, bg != null ? nsColorOf(bg) : null);
 		}
 		if (bg != null || border != null || (!isGlassView(kind) && radius > 0.0)) {
@@ -645,11 +674,18 @@ void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind
 				}
 				if (bg != null) {
 					CALayer_setBackgroundColor(layer, cgColorOf(bg));
+				} else if (kind == ControlKind.Button && (dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CHECKED)) != 0) {
+					CALayer_setBackgroundColor(layer, null);
 				}
 				if (border != null) {
 					CALayer_setBorderColor(layer, cgColorOf(border));
 					CALayer_setBorderWidth(layer, tree.borderWidthOf(handle));
 				}
+			}
+		} else if (kind == ControlKind.Button && (dirtyMask & (PROP_BIT_BACKGROUND | PROP_BIT_CHECKED)) != 0) {
+			CALayer? layer = NSView_layer(v);
+			if (layer != null) {
+				CALayer_setBackgroundColor(layer, null);
 			}
 		}
 	}

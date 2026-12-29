@@ -32,7 +32,8 @@ class CanvasLine {
 	const string text;
 	const TextFont font;
 	const CTLine line;
-	/// How far it goes above its baseline, and below.
+	/// How wide the line is, and how far it goes above its baseline and below.
+	const f64 width;
 	const f64 ascent;
 	const f64 descent;
 
@@ -48,7 +49,8 @@ class CanvasLine {
 		self.text = text;
 		self.font = font;
 		self.line = line;
-		var (_width, ascent, descent, _leading) = CTLineGetTypographicBounds(line);
+		var (width, ascent, descent, _leading) = CTLineGetTypographicBounds(line);
+		self.width = width;
 		self.ascent = ascent;
 		self.descent = descent;
 	}
@@ -144,7 +146,12 @@ class CanvasDrawing {
 						Rect cut = Rect(shape.from.x, shape.from.y, shape.to.x - shape.from.x, shape.to.y - shape.from.y);
 						CGContextSaveGState(context);
 						stateDepth += 1;
-						CGContextClipToRect(context, CGRect(CGPoint(cut.x, cut.y), CGSize(Math.max(0.0, cut.width), Math.max(0.0, cut.height))));
+						if (shape.radius > 0.0) {
+							self.addBox(context, cut, shape.radius);
+							CGContextClip(context);
+						} else {
+							CGContextClipToRect(context, CGRect(CGPoint(cut.x, cut.y), CGSize(Math.max(0.0, cut.width), Math.max(0.0, cut.height))));
+						}
 					} else if (stateDepth > 0) {
 						CGContextRestoreGState(context);
 						stateDepth -= 1;
@@ -166,12 +173,12 @@ class CanvasDrawing {
 				if (!Math.isFinite(area.x + area.y + area.width + area.height) || !Math.isFinite(shape.width) || !Math.isFinite(shape.radius)) {
 					continue;
 				}
-				CGColor? ink = shape.paint.kind == PaintKind.Ink ? self.inks.of(shape.ink) : cgColorOf(shape.colorWith((i) => self.inks.colorOf(i)));
+				CGColor? ink = shape.paint.kind == PaintKind.Ink ? self.inks.of(shape.ink) : cgColorOf(shape.paint.from);
 				CGContextSetFillColorWithColor(context, ink);
 				switch (shape.kind) {
 					case ShapeKind.Box:
-						if (shape.isGradient && shape.radius <= 0.0) {
-							self.gradientBox(context, area, shape.paint);
+						if (shape.isGradient) {
+							self.gradientBox(context, area, shape.radius, shape.paint);
 						} else {
 							self.addBox(context, area, shape.radius);
 							CGContextFillPath(context);
@@ -187,7 +194,7 @@ class CanvasDrawing {
 							CGContextStrokePath(context);
 						}
 					case ShapeKind.Text:
-						self.text(context, canvas.texts[shape.content], shape.font, area);
+						self.text(context, canvas.texts[shape.content], shape.customFont || self.inks.fontOf(shape.font), shape.textAlign, area);
 					case ShapeKind.Picture:
 						self.picture(context, canvas.pictures[shape.content], area);
 					case ShapeKind.Wave:
@@ -208,11 +215,16 @@ class CanvasDrawing {
 		}
 	}
 
-	private void gradientBox(CGContext context, Rect area, Paint paint) {
+	private void gradientBox(CGContext context, Rect area, f64 radius, Paint paint) {
 		if (area.isEmpty) {
 			return;
 		}
-		i64 steps = 32;
+		CGContextSaveGState(context);
+		if (radius > 0.0) {
+			self.addBox(context, area, radius);
+			CGContextClip(context);
+		}
+		i64 steps = 48;
 		bool vertical = Math.abs(paint.end.y - paint.start.y) > Math.abs(paint.end.x - paint.start.x);
 		for (i64 i = 0; i < steps; i += 1) {
 			f64 t = (f64(i) + 0.5) / f64(steps);
@@ -221,15 +233,16 @@ class CanvasDrawing {
 			CGContextSetFillColorWithColor(context, cgColorOf(paint.sample(paint.from, u, v)));
 			if (vertical) {
 				f64 y0 = area.y + area.height * f64(i) / f64(steps);
-				f64 y1 = area.y + area.height * f64(i + 1) / f64(steps);
+				f64 y1 = area.y + area.height * f64(i + 1) / f64(steps) + (i + 1 < steps ? 0.5 : 0.0);
 				CGContextAddRect(context, CGRect(CGPoint(area.x, y0), CGSize(area.width, y1 - y0)));
 			} else {
 				f64 x0 = area.x + area.width * f64(i) / f64(steps);
-				f64 x1 = area.x + area.width * f64(i + 1) / f64(steps);
+				f64 x1 = area.x + area.width * f64(i + 1) / f64(steps) + (i + 1 < steps ? 0.5 : 0.0);
 				CGContextAddRect(context, CGRect(CGPoint(x0, area.y), CGSize(x1 - x0, area.height)));
 			}
 			CGContextFillPath(context);
 		}
+		CGContextRestoreGState(context);
 	}
 
 	private void drawPath(CGContext context, Canvas canvas, PathSpan span, f64 width, CGColor? ink) {
@@ -261,6 +274,8 @@ class CanvasDrawing {
 		} else if (width > 0.0) {
 			CGContextSetStrokeColorWithColor(context, ink);
 			CGContextSetLineWidth(context, width);
+			CGContextSetLineCap(context, kCGLineCapRound());
+			CGContextSetLineJoin(context, kCGLineJoinRound());
 			CGContextStrokePath(context);
 		}
 	}
@@ -318,16 +333,17 @@ class CanvasDrawing {
 		return self.pictures.add(CanvasPicture(picture)).made;
 	}
 
-	/// Writes `text` in the middle of the height of `area`, which cuts it off.
-	private void text(CGContext context, string text, Font font, Rect area) {
+	/// Writes `text` in the middle of the height of `area`, aligned horizontally by `align`, which cuts it off.
+	private void text(CGContext context, string text, TextFont font, TextAlign align, Rect area) {
 		if (area.isEmpty || text.isEmpty) {
 			return;
 		}
-		CanvasLine line = self.lineOf(text, self.inks.fontOf(font));
+		CanvasLine line = self.lineOf(text, font);
+		f64 x = align == TextAlign.Center ? area.x + (area.width - line.width) * 0.5 : align == TextAlign.End ? area.right - line.width : area.x;
 		CGContextSaveGState(context);
 		CGContextClipToRect(context, CGRect(CGPoint(area.x, area.y), CGSize(area.width, area.height)));
 		// Letters stand upright where y goes up.
-		CGContextTranslateCTM(context, area.x, area.y + (area.height + line.ascent - line.descent) * 0.5);
+		CGContextTranslateCTM(context, x, area.y + (area.height + line.ascent - line.descent) * 0.5);
 		CGContextScaleCTM(context, 1.0, -1.0);
 		CGContextSetTextPosition(context, 0.0, 0.0);
 		CTLineDraw(line.line, context);

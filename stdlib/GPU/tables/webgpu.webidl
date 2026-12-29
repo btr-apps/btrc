@@ -282,6 +282,23 @@ dictionary GPURenderPipelineDescriptor : GPUPipelineDescriptorBase {
   GPUFragmentState fragment;
 };
 
+dictionary GPUQuerySetDescriptor : GPUObjectDescriptorBase {
+  required DOMString type;
+  required GPUSize32 count;
+};
+
+dictionary GPURenderPassTimestampWrites {
+  required GPUQuerySet querySet;
+  GPUSize32 beginningOfPassWriteIndex;
+  GPUSize32 endOfPassWriteIndex;
+};
+
+dictionary GPUComputePassTimestampWrites {
+  required GPUQuerySet querySet;
+  GPUSize32 beginningOfPassWriteIndex;
+  GPUSize32 endOfPassWriteIndex;
+};
+
 dictionary GPUCommandEncoderDescriptor : GPUObjectDescriptorBase {
 };
 
@@ -289,6 +306,7 @@ dictionary GPUCommandBufferDescriptor : GPUObjectDescriptorBase {
 };
 
 dictionary GPUComputePassDescriptor : GPUObjectDescriptorBase {
+  GPUComputePassTimestampWrites timestampWrites;
 };
 
 dictionary GPURenderPassColorAttachment {
@@ -314,6 +332,7 @@ dictionary GPURenderPassDepthStencilAttachment {
 dictionary GPURenderPassDescriptor : GPUObjectDescriptorBase {
   required sequence<GPURenderPassColorAttachment?> colorAttachments;
   GPURenderPassDepthStencilAttachment depthStencilAttachment;
+  GPURenderPassTimestampWrites timestampWrites;
 };
 
 dictionary GPUTexelCopyBufferLayout {
@@ -418,6 +437,7 @@ interface GPUDevice {
   GPUShaderModule createShaderModule(GPUShaderModuleDescriptor descriptor);
   GPUComputePipeline createComputePipeline(GPUComputePipelineDescriptor descriptor);
   GPURenderPipeline createRenderPipeline(GPURenderPipelineDescriptor descriptor);
+  GPUQuerySet createQuerySet(GPUQuerySetDescriptor descriptor);
   GPUCommandEncoder createCommandEncoder(optional GPUCommandEncoderDescriptor descriptor);
   undefined pushErrorScope(DOMString filter);
   Promise<GPUError?> popErrorScope();
@@ -479,6 +499,12 @@ interface GPURenderPipeline {
   GPUBindGroupLayout getBindGroupLayout(unsigned long index);
 };
 
+interface GPUQuerySet {
+  undefined destroy();
+  readonly attribute DOMString type;
+  readonly attribute GPUSize32 count;
+};
+
 interface GPUCommandBuffer {
 };
 
@@ -490,6 +516,7 @@ interface GPUCommandEncoder {
   undefined copyTextureToBuffer(GPUTexelCopyTextureInfo source, GPUTexelCopyBufferInfo destination, GPUExtent3DDict copySize);
   undefined copyTextureToTexture(GPUTexelCopyTextureInfo source, GPUTexelCopyTextureInfo destination, GPUExtent3DDict copySize);
   undefined clearBuffer(GPUBuffer buffer, optional GPUSize64 offset, optional GPUSize64 size);
+  undefined resolveQuerySet(GPUQuerySet querySet, GPUSize32 firstQuery, GPUSize32 queryCount, GPUBuffer destination, GPUSize64 destinationOffset);
   GPUCommandBuffer finish(optional GPUCommandBufferDescriptor descriptor);
 };
 
