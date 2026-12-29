@@ -1,0 +1,875 @@
+//! Path-sensitive linear resource obligation checker for `@closes` (`E0141`) and task tracking (`closes.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.ClosesControl;
+import Btrcc.ClosesModel;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+/// Path-sensitive linear resource obligation analyzer for `@closes` and base class for `HandoverFlow` (`closes.py:ClosesFlow`).
+public class ClosesFlow {
+	public const Checker checker;
+	public const Vector<Local> closesParams;
+	public const Function<(bool, bool)(string?)> infoFn;
+	public const string tag;
+	public const Map<string, Local> fields;
+	public const Set<Local> ownFields = Set<Local>();
+	public const Local otherMarker = Local("", "", false, false, null, null, -1, null, true, null, -99999);
+	public const bool silent;
+	public const bool taskMode;
+	public bool ends = false;
+	public Core? declaration = null;
+	ClosureReceivers? receiversCache = null;
+	public Vector<ClosesHandlerFrame> handlers = [];
+	public Vector<ClosesLoopFrame> loops = [];
+	Map<i64, (FnSig, i64)> getters = {};
+	// Task-tracking state (when `taskMode == true`)
+	public Map<i64, Set<Local>> openAtNode = {};
+	public Map<Local, Local> leftTasks = {};
+	public Map<Local, Word> droppedWords = {};
+
+	public ClosesFlow(Checker checker, Vector<Local> closesParams, Function<(bool, bool)(string?)> infoFn, string tag, Map<string, Local>? fieldsArg = null, bool silent = false, bool taskMode = false) {
+		self.checker = checker;
+		self.closesParams = closesParams;
+		self.infoFn = infoFn;
+		self.tag = tag;
+		self.fields = fieldsArg != null ? fieldsArg : {};
+		self.silent = silent;
+		self.taskMode = taskMode;
+		for (i64 i = 0; i < self.fields.length; i += 1) {
+			self.ownFields.add(self.fields.valueAt(i));
+		}
+	}
+
+	public bool isTracked(string? tname) {
+		var (trk, _) = self.infoFn(tname);
+		return trk;
+	}
+
+	public bool isOptionalTracked(string? tname) {
+		var (_, opt) = self.infoFn(tname);
+		return opt;
+	}
+
+	ClosureReceivers getReceivers() {
+		ClosureReceivers? c = self.receiversCache;
+		if (c != null) {
+			return c;
+		}
+		Core? d = self.declaration;
+		ClosureReceivers made = ClosureReceivers(self.checker.language, d || self.checker.newCore(self.checker.language.features[0], [], Word("", 0, Expansion(0))));
+		self.receiversCache = made;
+		return made;
+	}
+
+	public void refuse(Word word, string text) {
+		if (!self.silent) {
+			throw CheckError(word, "E0141", text);
+		}
+	}
+
+	public bool fnCloses(FnSig? fn, CoreVal? recv) {
+		if (fn == null) {
+			return false;
+		}
+		if (self.taskMode) {
+			if (recv == null) {
+				return false;
+			}
+			Core? rc = asCore(recv);
+			Local? rl = asLocal(recv);
+			string? tn = rc != null ? rc.typeName : (rl != null ? rl.typeName : null);
+			return self.isTracked(tn) && !fn.effects.isEmpty;
+		}
+		return fn.closes;
+	}
+
+	public void didNode(Core node, Map<Local, ClosesState> env) {}
+
+	public void checkAlive(Map<Local, ClosesState> env, Local? loc, Word word) {
+		if (loc == null) {
+			return;
+		}
+		ClosesState? st = env[loc];
+		if (st != null && (st.kind == CLOSES_CLOSED || st.kind == CLOSES_MAYBE)) {
+			string how = st.kind == CLOSES_MAYBE ? "may already be" : "was already";
+			self.refuse(word, f"'{loc.text}' {how} closed");
+		}
+	}
+
+	public void ensureClosed(Map<Local, ClosesState> env, Vector<Local> locs, Word word, string tail) {
+		if (self.taskMode) {
+			for loc in locs {
+				ClosesState? st = env[loc];
+				if (st != null && st.isUnclosed()) {
+					bool isAlreadyLeft = false;
+					for (i64 li = 0; li < self.leftTasks.length; li += 1) {
+						if (self.leftTasks.valueAt(li).uid == loc.uid) {
+							isAlreadyLeft = true;
+							break;
+						}
+					}
+					if (!isAlreadyLeft) {
+						if (!self.droppedWords.has(loc)) {
+							self.droppedWords[loc] = word;
+						}
+						Local? lt = self.leftTasks[loc];
+						if (lt == null) {
+							lt = Local(loc.text, loc.typeName, true, false, null, null, -1, null, true, null, -50000 - self.leftTasks.length);
+							self.leftTasks[loc] = lt;
+						}
+						env[lt] = ClosesState(CLOSES_OPEN);
+					}
+				}
+			}
+			return;
+		}
+		for loc in locs {
+			bool stays = self.ownFields.has(loc) && !(self.ends || tail == CLOSES_LOST || (tail == CLOSES_FAILS && self.checker.table.own.isConstructor));
+			ClosesState? st = env[loc];
+			if (st != null && (st.kind == CLOSES_CLOSED || st.kind == CLOSES_MAYBE) && stays) {
+				self.refuse(word, f"'{loc.text}' is closed{tail}: only a function with '{self.tag}' can leave it so");
+			}
+			if (st != null && st.isUnclosed() && !stays) {
+				string verb = (st.kind == CLOSES_MAYBE || tail.startsWith(" if")) ? "may not be" : "must be";
+				string given = !self.checker.table.own.concreteTypes.isEmpty ? f": what keeps it says '{self.tag}' on that parameter" : "";
+				self.refuse(word, f"'{loc.text}' {verb} closed{tail}{given}");
+			}
+		}
+	}
+
+	public Map<Local, ClosesState>? joinEnvs(Vector<Map<Local, ClosesState>?> envs) {
+		Vector<Map<Local, ClosesState>> live = [];
+		for e in envs {
+			if (e != null) {
+				live.push(e);
+			}
+		}
+		if (live.isEmpty) {
+			return null;
+		}
+		Map<Local, ClosesState> out = {};
+		Map<Local, ClosesState> first = live[0];
+		for (i64 i = 0; i < first.length; i += 1) {
+			Local loc = first.keyAt(i);
+			bool inAll = true;
+			ClosesState acc = first.valueAt(i);
+			bool opt = self.isOptionalTracked(loc.typeName);
+			for (i64 j = 1; j < live.length; j += 1) {
+				ClosesState? other = live[j][loc];
+				if (other == null) {
+					inAll = false;
+					break;
+				}
+				acc = joinClosesState(acc, other, opt);
+			}
+			if (inAll) {
+				out[loc] = acc;
+			}
+		}
+		if (self.taskMode) {
+			for each in live {
+				for (i64 i = 0; i < each.length; i += 1) {
+					Local l = each.keyAt(i);
+					for (i64 li = 0; li < self.leftTasks.length; li += 1) {
+						if (self.leftTasks.valueAt(li).uid == l.uid) {
+							out[l] = each.valueAt(i);
+							break;
+						}
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	public Map<Local, ClosesState> withinEnv(Map<Local, ClosesState> env, Set<Local> outer) {
+		Map<Local, ClosesState> out = {};
+		for (i64 i = 0; i < env.length; i += 1) {
+			Local loc = env.keyAt(i);
+			bool keep = outer.has(loc);
+			if (!keep && self.taskMode) {
+				for (i64 li = 0; li < self.leftTasks.length; li += 1) {
+					if (self.leftTasks.valueAt(li).uid == loc.uid) {
+						keep = true;
+						break;
+					}
+				}
+			}
+			if (keep) {
+				out[loc] = env.valueAt(i);
+			}
+		}
+		return out;
+	}
+
+	public Local? rootLocal(CoreVal val, Map<Local, ClosesState>? env = null) {
+		Core? c = asCore(val);
+		if (c != null) {
+			Core base = itselfExpr(self.checker.language, c);
+			string? fname = memberNameOf(base, "Field");
+			if (fname != null) {
+				Vector<CoreVal> bvals = base.values || [];
+				Core? on = !bvals.isEmpty ? asCore(bvals[0]) : null;
+				if (on != null && closingFieldsOf(self.checker.types, on.typeName).has(fname)) {
+					Local? onVar = variableOf(on, true);
+					Local? obj = self.checker.objectLocal;
+					if (onVar != null && obj != null && onVar.uid == obj.uid) {
+						return self.fields[fname] || self.otherMarker;
+					}
+					return self.otherMarker;
+				}
+			}
+			Local? loc = variableOf(base, true);
+			if (loc != null && env != null) {
+				ClosesState? st = env[loc];
+				if (st != null && st.fieldRef != null) {
+					return st.fieldRef;
+				}
+			}
+			return loc;
+		}
+		Local? l = asLocal(val);
+		if (l != null && env != null) {
+			ClosesState? st = env[l];
+			if (st != null && st.fieldRef != null) {
+				return st.fieldRef;
+			}
+		}
+		return l;
+	}
+
+	void checkOwn(Map<Local, ClosesState> env, Local loc, Word word) {
+		ClosesState? st = env[loc];
+		if (st != null && st.kind == CLOSES_LENT) {
+			self.refuse(word, "only the code that has to close this object can close it or give it away");
+		}
+	}
+
+	void checkGiven(Local? loc, Word word) {
+		if (loc != null && loc.borrowed && !self.closesParams.contains(loc)) {
+			self.refuse(word, f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'");
+		}
+	}
+
+	void sawNode(Core node, Map<Local, ClosesState>? env) {
+		if (!self.taskMode || env == null) {
+			return;
+		}
+		Set<Local>? cur = self.openAtNode[node.id];
+		if (cur == null) {
+			cur = Set<Local>();
+			self.openAtNode[node.id] = cur;
+		}
+		for (i64 i = 0; i < env.length; i += 1) {
+			if (env.valueAt(i).isUnclosed()) {
+				cur.add(env.keyAt(i));
+			}
+		}
+	}
+
+	public bool run(Core decl) {
+		self.declaration = decl;
+		Core? bodyNode = withinNode(decl, (Parameter p) => p.has("body") && p.takes == "code");
+		if (bodyNode == null) {
+			return false;
+		}
+		FnSig own = self.checker.table.own;
+		string? ownerType = self.checker.table.owner;
+		Map<Local, ClosesState> env = {};
+		for cp in self.closesParams {
+			env[cp] = ClosesState(CLOSES_OPEN);
+		}
+		Local? obj = self.checker.objectLocal;
+		bool destroys = obj != null && bodyNode.feature.declares.isEmpty;
+		self.ends = destroys || own.closes;
+		if (destroys && obj != null) {
+			env[obj] = ClosesState(CLOSES_STORED);
+		}
+		Vector<CoreVal> bvals = bodyNode.values || [];
+		for (i64 pi = 0; pi < bodyNode.feature.parameters.length && pi < bvals.length; pi += 1) {
+			if (!bodyNode.feature.parameters[pi].has("body")) {
+				for each in everyNodesVal(bvals[pi]) {
+					if (each.feature.inherits) {
+						self.expr(each, env, "");
+					}
+				}
+			}
+		}
+		ResolvedType? ot = ownerType != null ? self.checker.types.get(ownerType) : null;
+		for (i64 i = 0; i < self.fields.length; i += 1) {
+			string nm = self.fields.keyAt(i);
+			Local loc = self.fields.valueAt(i);
+			ShapeField? fld = (own.isConstructor && ot != null) ? ot.fields[nm] : null;
+			bool empty = fld != null && (fld.uninitialized || self.isOptionalTracked(loc.typeName));
+			i32 initKind = (destroys && self.isTracked(ownerType)) ? CLOSES_STORED : (empty ? CLOSES_ABSENT : CLOSES_OPEN);
+			env[loc] = ClosesState(initKind);
+		}
+		CoreVal? bodyVal = markedVal(bodyNode, "body");
+		Vector<CoreVal> bodyItems = bodyVal != null ? (asList(bodyVal) || [bodyVal]) : [];
+		Map<Local, ClosesState>? after = self.stmts(bodyItems, env, bodyNode.word);
+		if (after != null) {
+			self.ensureClosed(after, after.keys(), bodyNode.word, " before leaving this function");
+		}
+		return true;
+	}
+
+	bool mayThrow(Core node) {
+		return self.checker.language.handler != null && throwsExpr(self.checker.types, node);
+	}
+
+	public void emitExit(string kind, Map<Local, ClosesState> env, Word word) {
+		ClosesLoopFrame? lp = null;
+		if (kind != "err" && kind != "ret" && !self.loops.isEmpty) {
+			if (kind == "brk") {
+				lp = self.loops[self.loops.length - 1];
+			} else {
+				for (i64 i = self.loops.length - 1; i >= 0; i -= 1) {
+					if (self.loops[i].isLoop) {
+						lp = self.loops[i];
+						break;
+					}
+				}
+			}
+		}
+		ClosesHandlerFrame? outer = null;
+		for (i64 i = self.handlers.length - 1; i >= 0; i -= 1) {
+			ClosesHandlerFrame h = self.handlers[i];
+			if (kind == "err" || (h.hasFin && (lp == null || h.loopDepth > lp.depth))) {
+				outer = h;
+				break;
+			}
+		}
+		Map<Local, ClosesState> copy = cloneClosesEnv(env);
+		Set<Local> kept = outer != null ? outer.outer : (lp != null ? lp.outer : Set<Local>());
+		Vector<Local> leaving = [];
+		for (i64 i = 0; i < copy.length; i += 1) {
+			Local l = copy.keyAt(i);
+			if (!kept.has(l)) {
+				leaving.push(l);
+			}
+		}
+		string tail = kind == "err" ? CLOSES_FAILS : (lp == null ? " before exiting" : " before leaving");
+		self.ensureClosed(copy, leaving, word, tail);
+		if (outer != null) {
+			Map<Local, ClosesState> w = self.withinEnv(copy, outer.outer);
+			if (kind == "err") {
+				outer.errExits.push((w, word));
+			} else if (kind == "ret") {
+				outer.retExits.push((w, word));
+			} else if (kind == "brk") {
+				outer.brkExits.push((w, word));
+			} else {
+				outer.contExits.push((w, word));
+			}
+		} else if (lp != null) {
+			Map<Local, ClosesState> w = self.withinEnv(copy, lp.outer);
+			if (kind == "brk") {
+				lp.brkExits.push(w);
+			} else {
+				lp.contExits.push(w);
+			}
+		}
+	}
+
+	public Map<Local, ClosesState> applyTruth(Map<Local, ClosesState> env, Core cond, bool truth) {
+		Set<Local> nullLocs = Set<Local>();
+		Map<string, NarrowPlace> facts = self.checker.factsOf(cond, truth, true);
+		for (i64 fi = 0; fi < facts.length; fi += 1) {
+			NarrowPlace fact = facts.valueAt(fi);
+			if (!fact.fields.isEmpty) {
+				Local? obj = self.checker.objectLocal;
+				if (obj != null && fact.base.uid == obj.uid && fact.fields.length == 1) {
+					Local? fl = self.fields[fact.fields[0]];
+					if (fl != null) {
+						nullLocs.add(fl);
+					}
+				}
+			} else {
+				Local? rl = self.rootLocal(CoreVal.LocalVal(fact.base), env);
+				if (rl != null) {
+					nullLocs.add(rl);
+				}
+			}
+		}
+		Map<Local, ClosesState> out = {};
+		for (i64 i = 0; i < env.length; i += 1) {
+			Local l = env.keyAt(i);
+			if (nullLocs.has(l) && self.isOptionalTracked(l.typeName)) {
+				out[l] = ClosesState(CLOSES_ABSENT);
+			} else {
+				out[l] = env.valueAt(i);
+			}
+		}
+		return out;
+	}
+
+	public Map<Local, ClosesState>? stmts(Vector<CoreVal> items, Map<Local, ClosesState>? envArg, Word word) {
+		Map<Local, ClosesState>? env = envArg;
+		Vector<Local> owned = [];
+		for item in items {
+			if (env == null) {
+				break;
+			}
+			Core? c = asCore(item);
+			if (c != null) {
+				env = self.stmt(c, env, owned);
+			}
+		}
+		if (env != null) {
+			self.ensureClosed(env, owned, word, " before leaving this scope");
+			for loc in owned {
+				env.remove(loc);
+			}
+		}
+		return env;
+	}
+
+	public Map<Local, ClosesState>? stmt(Core node, Map<Local, ClosesState> env, Vector<Local> owned) {
+		Map<Local, ClosesState>? after = self.stmtBody(node, env, owned);
+		self.sawNode(node, after);
+		return after;
+	}
+
+	Map<Local, ClosesState>? stmtBody(Core node, Map<Local, ClosesState> env, Vector<Local> owned) {
+		Feature feat = node.feature;
+		Vector<CoreVal> vals = node.values || [];
+		if (feat.hasHandles) {
+			return closesHandlesStmt(self, node, env);
+		}
+		CoreVal? scVal = markedVal(node, "scope");
+		if (scVal != null) {
+			return self.stmts(asList(scVal) || [scVal], env, node.word);
+		}
+		if (vals.length == 1 && !feat.parameters.isEmpty && feat.parameters[0].takes == "code") {
+			Core? inner = asCore(vals[0]);
+			if (inner != null) {
+				return self.stmt(inner, env, owned);
+			}
+		}
+		Annotation? lv = feat.annotation("exits");
+		if (lv != null) {
+			self.emitExit(lv.words().has("loop") ? "cont" : "brk", env, node.word);
+			return null;
+		}
+		Annotation? endAnn = feat.annotation("terminates");
+		if (endAnn != null && endAnn.values.isEmpty && endAnn.named.isEmpty) {
+			bool isErr = feat.effects.contains(self.checker.language.errorEffect);
+			self.evalOperands(node, env, isErr ? "" : "store");
+			self.emitExit(isErr ? "err" : "ret", env, node.word);
+			return null;
+		}
+		if (feat.declares.contains("Variable") && !feat.weak) {
+			CoreVal? declVal = markedVal(node, "declares");
+			Local? loc = declVal != null ? asLocal(declVal) : null;
+			Core? init = null;
+			for pair in inOrderOperands(node) {
+				var (p, v) = pair;
+				if (p.takes == "value") {
+					init = v;
+					break;
+				}
+			}
+			ClosesState st = init != null ? self.evalInit(init, env) : ClosesState(CLOSES_ABSENT);
+			if (loc != null && self.isTracked(loc.typeName)) {
+				env[loc] = st;
+				owned.push(loc);
+			}
+			return env;
+		}
+		if (feat.scrutinee != null) {
+			return closesSwitchStmt(self, node, env);
+		}
+		for p in feat.parameters {
+			if (p.has("loop")) {
+				return closesLoopStmt(self, node, env);
+			}
+		}
+		if (feat.condition != null) {
+			Vector<Map<Local, ClosesState>?> armOuts = [];
+			for armPair in self.guardedArms(node, env) {
+				var (arm, armEnv) = armPair;
+				Core? ac = arm != null ? asCore(arm) : null;
+				armOuts.push(ac != null ? self.stmt(ac, armEnv, []) : armEnv);
+			}
+			return self.joinEnvs(armOuts);
+		}
+		self.evalOperands(node, env, "");
+		if (feat.weak && feat.declares.contains("Variable")) {
+			CoreVal? valArg = null;
+			for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+				if (feat.parameters[pi].takes == "value") {
+					valArg = vals[pi];
+					break;
+				}
+			}
+			Local? ofLoc = valArg != null ? self.rootLocal(valArg) : null;
+			self.checkAlive(env, ofLoc, node.word);
+			CoreVal? declVal = markedVal(node, "declares");
+			Local? dloc = declVal != null ? asLocal(declVal) : null;
+			ClosesState? ofSt = ofLoc != null ? env[ofLoc] : null;
+			if (dloc != null && ofSt != null && (ofSt.isUnclosed() || ofSt.kind == CLOSES_LENT)) {
+				env[dloc] = ClosesState(CLOSES_LENT);
+			}
+		}
+		return env;
+	}
+
+	void evalOperands(Core node, Map<Local, ClosesState> env, string consume) {
+		for pair in inOrderOperands(node) {
+			var (_, vc) = pair;
+			self.expr(vc, env, consume);
+		}
+	}
+
+	Vector<(CoreVal?, Map<Local, ClosesState>)> guardedArms(Core node, Map<Local, ClosesState> env) {
+		i64 condIdx = node.feature.order[node.feature.condition || 0];
+		Vector<CoreVal> vals = node.values || [];
+		Core? cond = condIdx < vals.length ? asCore(vals[condIdx]) : null;
+		if (cond != null) {
+			self.expr(cond, env, "");
+		}
+		Vector<(CoreVal?, Map<Local, ClosesState>)> out = [];
+		for truth in [true, false] {
+			CoreVal? arm = null;
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < vals.length; pi += 1) {
+				bool? g = node.feature.parameters[pi].guard;
+				if (g != null && g == truth) {
+					arm = vals[pi];
+					break;
+				}
+			}
+			Map<Local, ClosesState> armEnv = cond != null ? self.applyTruth(env, cond, truth) : cloneClosesEnv(env);
+			out.push((arm, armEnv));
+		}
+		return out;
+	}
+
+	public ClosesState evalInit(Core init, Map<Local, ClosesState> env) {
+		Local? held = self.rootLocal(CoreVal.Node(init), env);
+		if (held != null && self.ownFields.has(held)) {
+			self.expr(init, env, "");
+			return ClosesState(-1, held);
+		}
+		if (held != null && held.weak) {
+			ClosesState? st = env[held];
+			if (st != null && st.kind == CLOSES_LENT) {
+				self.expr(init, env, "");
+				return ClosesState(CLOSES_LENT);
+			}
+		}
+		ClosesState? res = self.expr(init, env, "transfer");
+		if (res != null && (res.kind == CLOSES_ABSENT || res.kind == CLOSES_STORED || res.kind == CLOSES_OPEN)) {
+			return res;
+		}
+		return ClosesState(self.isTracked(init.typeName) ? CLOSES_OPEN : CLOSES_STORED);
+	}
+
+	public ClosesState? expr(Core node, Map<Local, ClosesState> env, string consume) {
+		ClosureInfo? cl = node.closure;
+		ClosesState? st = (self.taskMode && cl != null && !cl.captures.isEmpty) ? null : self.exprBody(node, env, consume);
+		self.sawNode(node, env);
+		return st;
+	}
+
+	public ClosesState? exprBody(Core node, Map<Local, ClosesState> env, string consume) {
+		Feature feat = node.feature;
+		Vector<CoreVal> vals = node.values || [];
+		ClosureInfo? clos = node.closure;
+		if (feat.callable == "statements" && clos != null) {
+			Map<Local, ClosesState> lent = {};
+			for cap in clos.captures {
+				Local loc = cap.source || cap;
+				ClosesState? st = env[loc];
+				bool isBoxedForbids = true;
+				for (i64 bi = 0; bi < self.checker.language.boxEffects.length; bi += 1) {
+					if (!clos.forbids.has(self.checker.language.boxEffects.get(bi))) {
+						isBoxedForbids = false;
+						break;
+					}
+				}
+				Vector<(Core, i64)>? given = null;
+				if (st != null && st.fieldRef != null) {
+					given = [];
+				} else if (st != null && (st.isUnclosed() || st.kind == CLOSES_LENT) && !cap.boxed && !cap.weak && !isBoxedForbids) {
+					given = self.getReceivers().findCore(node);
+				}
+				if (given != null) {
+					for gp in given {
+						var (call, at) = gp;
+						FnSig? cfn = calledFn(call);
+						string cnm = cfn != null ? cfn.name : "";
+						self.checker.lent.push((call, at, node.word, f"'{loc.text}' must be closed here, but '{cnm}' can keep the closure that has it"));
+					}
+					lent[loc] = ClosesState(CLOSES_LENT);
+					continue;
+				}
+				self.checkAlive(env, loc, node.word);
+				if (st != null && (st.isUnclosed() || st.kind == CLOSES_LENT)) {
+					self.refuse(node.word, f"'{loc.text}' must be closed here, not captured while open");
+				}
+			}
+			ClosesFlow inner = ClosesFlow(self.checker, [], self.infoFn, self.tag, null, self.silent, self.taskMode);
+			inner.declaration = self.declaration;
+			CoreVal? bVal = markedVal(node, "body");
+			Core? bc = bVal != null ? asCore(bVal) : null;
+			Map<Local, ClosesState>? after = bc != null ? inner.stmt(bc, lent, []) : lent;
+			if (after != null) {
+				inner.ensureClosed(after, after.keys(), node.word, " before leaving this closure");
+			}
+			return ClosesState(CLOSES_STORED);
+		}
+		if (feat.generated == "temporary" && vals.length >= 3) {
+			Local? loc = asLocal(vals[0]);
+			Core? init = asCore(vals[1]);
+			Core? res = asCore(vals[2]);
+			ClosesState st = init != null ? self.evalInit(init, env) : ClosesState(CLOSES_ABSENT);
+			bool tracked = loc != null && self.isTracked(loc.typeName);
+			if (tracked && loc != null) {
+				env[loc] = st;
+			}
+			ClosesState? out = res != null ? self.expr(res, env, consume) : ClosesState(CLOSES_STORED);
+			if (tracked && loc != null) {
+				self.ensureClosed(env, [loc], node.word, " before leaving this expression");
+				env.remove(loc);
+			}
+			return out;
+		}
+		if (feat.generated == "sequence" && vals.length >= 2) {
+			Core? first = asCore(vals[0]);
+			Core? second = asCore(vals[1]);
+			if (first != null) {
+				self.expr(first, env, "");
+			}
+			return second != null ? self.expr(second, env, consume) : ClosesState(CLOSES_STORED);
+		}
+		if (!feat.assigns.isEmpty) {
+			return self.assignExpr(node, env);
+		}
+		if (feat.setterFor != null) {
+			Vector<Core> valCores = [];
+			for pair in inOrderOperands(node) {
+				var (p, vc) = pair;
+				if (p.takes == "value") {
+					valCores.push(vc);
+				}
+			}
+			for (i64 vi = 0; vi < valCores.length; vi += 1) {
+				self.expr(valCores[vi], env, vi == valCores.length - 1 ? "store" : "");
+			}
+			self.didNode(node, env);
+			if (self.mayThrow(node)) {
+				self.emitExit("err", env, node.word);
+			}
+			return ClosesState(CLOSES_STORED);
+		}
+		if (feat.condition != null && feat.kind == VALUE_KIND) {
+			Vector<(CoreVal?, Map<Local, ClosesState>)> arms = self.guardedArms(node, env);
+			ClosesState? tr = null;
+			ClosesState? er = null;
+			Vector<Map<Local, ClosesState>?> envs = [];
+			for (i64 ai = 0; ai < arms.length; ai += 1) {
+				var (arm, aEnv) = arms[ai];
+				Core? ac = arm != null ? asCore(arm) : null;
+				ClosesState? r = ac != null ? self.expr(ac, aEnv, consume) : ClosesState(CLOSES_ABSENT);
+				if (ai == 0) {
+					tr = r;
+				} else {
+					er = r;
+				}
+				envs.push(aEnv);
+			}
+			Map<Local, ClosesState>? merged = self.joinEnvs(envs);
+			if (merged != null) {
+				env.clear();
+				for (i64 mi = 0; mi < merged.length; mi += 1) {
+					env[merged.keyAt(mi)] = merged.valueAt(mi);
+				}
+			}
+			return joinClosesState(tr || ClosesState(CLOSES_STORED), er || ClosesState(CLOSES_STORED), self.isOptionalTracked(node.typeName));
+		}
+		if (self.checker.language.converts(feat) && !vals.isEmpty) {
+			Core? inner = asCore(vals[0]);
+			return inner != null ? self.expr(inner, env, consume) : ClosesState(CLOSES_STORED);
+		}
+		Local? loc = self.rootLocal(CoreVal.Node(node), env);
+		if (loc != null) {
+			self.evalOperands(node, env, "");
+			self.checkAlive(env, loc, node.word);
+			ClosesState state = env[loc] || ClosesState(CLOSES_STORED);
+			bool isOther = loc.uid == self.otherMarker.uid;
+			if ((isOther && !consume.isEmpty) || (self.ownFields.has(loc) && state.kind != CLOSES_ABSENT && (consume == "transfer" || consume == "store"))) {
+				string nm = memberNameOf(node, "Field") || loc.text;
+				self.refuse(node.word, f"'{nm}' belongs to its object, which has to close it: no other code can close, keep or replace it");
+			}
+			if (!consume.isEmpty) {
+				self.checkOwn(env, loc, node.word);
+			}
+			if (state.kind == CLOSES_OPEN && (consume == "close" || consume == "transfer" || consume == "store")) {
+				self.checker.moved.add(loc);
+				env[loc] = ClosesState(consume == "store" ? CLOSES_STORED : CLOSES_CLOSED);
+				return consume == "transfer" ? ClosesState(CLOSES_OPEN) : env[loc];
+			}
+			return state;
+		}
+		if (feat.parameters.isEmpty && self.isOptionalTracked(node.typeName)) {
+			return ClosesState(CLOSES_ABSENT);
+		}
+		for p in feat.parameters {
+			if (p.takes == "Field" && p.has("memberOf")) {
+				self.evalOperands(node, env, "");
+				return ClosesState(CLOSES_STORED);
+			}
+		}
+		FnSig? fn = calledFn(node);
+		if (feat.callable == "reference" || feat.callable == "bound") {
+			self.evalOperands(node, env, "");
+			if (fn != null && (fn.closes || !fn.closesParams.isEmpty)) {
+				self.refuse(node.word, f"'{fn.name}' uses '{self.tag}' and can't be a function value");
+			}
+			return ClosesState(CLOSES_STORED);
+		}
+		Set<i64> closedIds = Set<i64>();
+		CoreVal? recv = null;
+		for (i64 pi = 0; pi < feat.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = feat.parameters[pi];
+			if (p.takes == "Arguments") {
+				Vector<CoreVal> args = asList(vals[pi]) || [];
+				if (fn != null) {
+					for idx in fn.closesParams {
+						if (idx < args.length) {
+							Core? ac = asCore(args[idx]);
+							if (ac != null) {
+								closedIds.add(ac.id);
+							}
+						}
+					}
+					for (i64 ai = 0; ai < args.length; ai += 1) {
+						Core? ac = asCore(args[ai]);
+						if (ac != null) {
+							self.getters[itselfExpr(self.checker.language, ac).id] = (fn, ai);
+						}
+					}
+				}
+			} else if (p.takes == "Variable" && !p.has("declares")) {
+				Local? vl = asLocal(vals[pi]);
+				if (vl != null) {
+					self.checkAlive(env, vl, node.word);
+				}
+			}
+			if (recv == null && (p.takes == "value" || p.takes == "Variable") && !p.has("declares")) {
+				recv = vals[pi];
+			}
+		}
+		bool ends = self.fnCloses(fn, recv);
+		for pair in inOrderOperands(node) {
+			var (p, vc) = pair;
+			string mode = closedIds.has(vc.id) ? "close" : ((ends && !feat.parameters.isEmpty && p.name == feat.parameters[0].name) ? "recv_close" : "");
+			self.expr(vc, env, mode);
+		}
+		if (ends && recv != null) {
+			Local? rloc = self.rootLocal(recv, env);
+			Local? obj = self.checker.objectLocal;
+			FnSig own = self.checker.table.own;
+			bool isSelfObj = rloc != null && obj != null && rloc.uid == obj.uid;
+			if (!isSelfObj || (rloc != null && !env.has(rloc) && !own.closes && !(own.isConstructor && !self.ownFields.isEmpty))) {
+				self.checkGiven(rloc, node.word);
+			} else {
+				bool isSuper = false;
+				for p in feat.parameters {
+					if (p.has("super")) {
+						isSuper = true;
+						break;
+					}
+				}
+				ResolvedType? ot = self.checker.table.owner != null ? self.checker.types.get(self.checker.table.owner) : null;
+				for (i64 fi = 0; fi < self.fields.length; fi += 1) {
+					string fnm = self.fields.keyAt(fi);
+					Local floc = self.fields.valueAt(fi);
+					if (!isSuper || ot == null || !ot.fields.has(fnm)) {
+						self.checkAlive(env, floc, node.word);
+						env[floc] = ClosesState(CLOSES_CLOSED);
+					}
+				}
+			}
+			if (rloc != null && env.has(rloc)) {
+				self.checkAlive(env, rloc, node.word);
+				self.checkOwn(env, rloc, node.word);
+				env[rloc] = ClosesState(CLOSES_CLOSED);
+			}
+		}
+		self.didNode(node, env);
+		if (self.mayThrow(node)) {
+			self.emitExit("err", env, node.word);
+		}
+		if (self.isTracked(node.typeName) && (fn != null || feat.callable == "apply") && feat.accessor.isEmpty) {
+			if (consume.isEmpty) {
+				var gPair = self.getters[node.id];
+				if (gPair != null) {
+					var (gfn, gat) = gPair;
+					self.refuse(node.word, unclosedMessage(self.checker.language, node, self.tag, gfn, gat));
+				} else {
+					self.refuse(node.word, unclosedMessage(self.checker.language, node, self.tag, null, 0));
+				}
+			}
+			return ClosesState(CLOSES_OPEN);
+		}
+		return ClosesState(CLOSES_STORED);
+	}
+
+	ClosesState assignExpr(Core node, Map<Local, ClosesState> env) {
+		var (pIdx, vIdx) = node.feature.assigns[0];
+		Vector<CoreVal> vals = node.values || [];
+		Core? left = pIdx < vals.length ? asCore(vals[pIdx]) : null;
+		if (vIdx == null || left == null) {
+			if (left != null) {
+				self.expr(left, env, "");
+			}
+			return ClosesState(CLOSES_STORED);
+		}
+		Core? rhs = vIdx < vals.length ? asCore(vals[vIdx]) : null;
+		Local? loc = self.rootLocal(CoreVal.Node(left));
+		if (loc != null && loc.uid != self.otherMarker.uid && rhs != null) {
+			Local? src = self.ownFields.has(loc) ? self.rootLocal(CoreVal.Node(rhs), env) : null;
+			self.checkGiven(src, node.word);
+			ClosesState st = !self.ownFields.has(loc) ? self.evalInit(rhs, env) : ((self.expr(rhs, env, "transfer") || ClosesState(CLOSES_OPEN)).kind == CLOSES_ABSENT ? ClosesState(CLOSES_ABSENT) : ClosesState(CLOSES_OPEN));
+			self.ensureClosed(env, [loc], node.word, CLOSES_LOST);
+			for (i64 ei = 0; ei < env.length; ei += 1) {
+				Local v = env.keyAt(ei);
+				ClosesState held = env.valueAt(ei);
+				if (src != null && v.uid == src.uid) {
+					env[v] = ClosesState(-1, loc);
+				} else if (held.fieldRef != null && (held.fieldRef || loc).uid == loc.uid) {
+					env[v] = ClosesState(CLOSES_CLOSED);
+				}
+			}
+			if (self.isTracked(loc.typeName)) {
+				env[loc] = st;
+			}
+			self.sawNode(left, env);
+			return ClosesState(CLOSES_STORED);
+		}
+		if (left != null) {
+			if (loc != null && loc.uid == self.otherMarker.uid) {
+				self.expr(left, env, "store");
+			} else {
+				self.evalOperands(left, env, "");
+			}
+		}
+		if (rhs != null) {
+			self.expr(rhs, env, !isWeakExpr(self.checker.types, left) ? "store" : "");
+		}
+		if (left != null) {
+			self.sawNode(left, env);
+		}
+		return ClosesState(CLOSES_STORED);
+	}
+}

@@ -13,6 +13,8 @@ public class TypeTable {
 	public string starting = "";
 	public bool hasNative = false;
 	public const Set<string> deriving = Set<string>();
+	public Map<string, string> readOnlyCache = {};
+	public Map<string, string> storedCache = {};
 	public string lastError = "";
 
 	public TypeTable(Language language, Map<string, TypeShape> shapes) {

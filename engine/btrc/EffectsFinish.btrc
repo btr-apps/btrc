@@ -1,0 +1,339 @@
+//! Finalization of declaration effect summaries: `supposed`, `FieldsCollector`, closure `lends`, `under`/`kinds`/`held` (`effects.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.ClosesModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.EffectModel;
+import Btrcc.Effects;
+import Btrcc.Elements;
+import Btrcc.FlowHelpers;
+import Btrcc.Groups;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.Rules;
+import Btrcc.Sharing;
+import Btrcc.SharingFields;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public Vector<EffectCallRow> effectDroppedRows(EffectSummarizer s, EndItem item) {
+	switch (item) {
+		case EndItem.TypeItem(name):
+			return [s.releaseRow(name)];
+		case EndItem.CallItem(each):
+			FnSig? fn = calledFn(each);
+			if (fn != null && (fn.tag != null || (fn.hasNativeNames && !writtenKinds(s.checker.target, each, ["keep"]).isEmpty))) {
+				return [];
+			}
+			ResolvedType? et = each.typeName != null ? s.types.get(each.typeName) : null;
+			if (fn == null || fn.hasNativeNames || fn.isAbstract || (fn.isConstructor && et != null && et.heap)) {
+				Vector<EffectCallRow> out = [];
+				if (each.typeName != null) {
+					for nm in endingTypes(s.types, each.typeName || "") {
+						out.push(s.releaseRow(nm));
+					}
+				}
+				return out;
+			}
+			return [s.calleeRow(each, fn, false, "$")];
+	}
+}
+
+public Vector<WhenCond> effectConditionsFor(EffectSummarizer s, Core? node, string? typeName) {
+	Vector<WhenCond> out = [];
+	if (typeName != null) {
+		for each in objectTypes(s.types, typeName) {
+			out.push(WhenCond(s.releaseRow(each)));
+		}
+		return out;
+	}
+	if (node != null) {
+		FnSig? fn = calledFn(node);
+		if (fn != null) {
+			out.push(WhenCond(s.calleeRow(node, fn)));
+		} else {
+			var f = fieldOfObj(s.types, node);
+			if (f != null) {
+				var (fo, ff) = f;
+				out.push(WhenCond(s.releaseRow(fo), ff));
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<Vector<WhenCond>> effectChangingWays(EffectSummarizer s, Core call) {
+	string ck = f"{call.id}";
+	Vector<Vector<WhenCond>>? cached = s.changingCache[ck];
+	if (cached != null) {
+		return cached;
+	}
+	Vector<Core> known = [];
+	for arg in getsArgs(call) {
+		Core base = itselfExpr(s.lang, arg);
+		if (base.typeName != null) {
+			bool hasClos = false;
+			for one in objectTypes(s.types, base.typeName || "") {
+				ResolvedType? rt = s.types.get(one);
+				if (rt != null && rt.categories.has(s.lang.closureCategory)) {
+					hasClos = true;
+					break;
+				}
+			}
+			if (hasClos) {
+				known.push(base);
+			}
+		}
+	}
+	Vector<Vector<WhenCond>> out = [];
+	if (known.isEmpty) {
+		out.push([]);
+		s.changingCache[ck] = out;
+		return out;
+	}
+	for each in known {
+		if (each.feature.callable != "statements") {
+			out.push([]);
+			s.changingCache[ck] = out;
+			return out;
+		}
+	}
+	Vector<Core> nodes = [];
+	for each in known {
+		CoreVal? b = markedVal(each, "body");
+		if (b != null) {
+			for one in everyNodesVal(b) {
+				nodes.push(one);
+			}
+		}
+	}
+	for one in nodes {
+		if (writesNode(s.types, one, null) || !filledRanges(s.types, one).isEmpty || s.lasts.ends.has(one.id) || one.feature.callable == "apply") {
+			out.push([]);
+			s.changingCache[ck] = out;
+			return out;
+		}
+	}
+	for one in nodes {
+		FnSig? cf = calledFn(one);
+		if (cf != null && !cf.module.isEmpty) {
+			for way in effectConditionsFor(s, one, null) {
+				out.push([way]);
+				out.push([WhenCond(way.target, way.fieldName, way.paramAt, EFF_STATIC)]);
+			}
+		}
+	}
+	s.changingCache[ck] = out;
+	return out;
+}
+
+public DeclEffectSummary finishEffectSummary(EffectSummarizer s) {
+	s.summary.root = s.summarizeNode(CoreVal.Node(s.declaration), s.own.forbids);
+	s.summary.root.forbids = s.own.forbids.clone();
+	s.summary.root.vouches = vouchesFn(s.lang, s.own);
+	for pname in s.own.promises {
+		Feature? pf = s.lang.byName[pname];
+		if (pf != null && endsLaterEffects(s.lang, pf.forbids)) {
+			s.summary.root.isLate = true;
+		}
+	}
+	if (!s.supposeTypes.isEmpty || !s.supposeCores.isEmpty) {
+		return s.summary;
+	}
+	GroupsAnalyzer? og = s.outerGroups;
+	if (og != null && !og.asked.isEmpty) {
+		Vector<Local> savedOwned = s.checker.ownedParams;
+		Set<i64> savedTaken = s.checker.takenCoreIds;
+		for item in og.asked {
+			var (ac, at) = item;
+			Set<string> st = Set<string>();
+			Set<i64> sc = Set<i64>();
+			if (at != null) {
+				st.add(at);
+			}
+			if (ac != null) {
+				sc.add(ac.id);
+			}
+			Vector<WhenCond> conds = effectConditionsFor(s, ac, at);
+			if (conds.isEmpty) {
+				continue;
+			}
+			try {
+				EffectSummarizer sub = EffectSummarizer(s.checker, s.declaration, st, sc);
+				finishEffectSummary(sub);
+				for inn in sub.summary.inners {
+					if (inn.calls.isEmpty) {
+						continue;
+					}
+					for wc in conds {
+						s.summary.whens.push(WhenCheck([wc], 0, "", "", inn));
+					}
+				}
+			} catch (CheckError err) {
+				for wc in conds {
+					s.summary.whens.push(WhenCheck([wc], originToken(err.word), err.code, err.message()));
+				}
+			}
+		}
+		s.checker.ownedParams = savedOwned;
+		s.checker.takenCoreIds = savedTaken;
+	}
+	for lp in s.checker.lent {
+		var (call, at, word, text) = lp;
+		FnSig? cf = calledFn(call);
+		if (cf != null) {
+			s.summary.whens.push(WhenCheck([WhenCond(s.calleeRow(call, cf), null, at)], originToken(word), "E0141", text));
+		}
+	}
+	FieldsCollector fc = FieldsCollector(s.checker, s.declaration, (string nm) => s.releaseRow(nm), (Core c, FnSig f) => s.calleeRow(c, f), (Core c) => og != null && og.isGiven(c));
+	s.summary.fields = fc.facts();
+	if (!s.closures.isEmpty) {
+		ClosureReceivers rec = ClosureReceivers(s.lang, s.declaration);
+		for (i64 i = 0; i < s.closures.length; i += 1) {
+			Local loc = s.closures.keyAt(i);
+			i64 at = s.closures.valueAt(i);
+			Vector<(Core, i64)>? found = rec.findLocal(loc);
+			if (found != null) {
+				Vector<(EffectCallRow, i64)> rows = [];
+				for fp in found {
+					var (fcore, fat) = fp;
+					FnSig? cf = calledFn(fcore);
+					if (cf != null) {
+						rows.push((s.calleeRow(fcore, cf), fat));
+					}
+				}
+				s.summary.root.lends.push((at, rows));
+			}
+		}
+	}
+	for (i64 i = 0; i < s.staticsMap.length; i += 1) {
+		s.summary.statics.push(s.staticsMap.valueAt(i));
+	}
+	s.summary.needs = constantNeeds(s.checker, s.declaration);
+	s.summary.appFiles = appFileUses(s.checker, s.declaration);
+	Vector<Core> allNodes = everyNodesVal(CoreVal.Node(s.declaration));
+	Vector<(string, string)> flowList = [];
+	for nd in allNodes {
+		for fp in flowsPairs(s.types, nd) {
+			flowList.push(fp);
+		}
+	}
+	Vector<(string, string)> holdList = holdsPairs(s.types, s.checker.owner, s.checker.table.owner, s.own.isConstructor, allNodes, s.takes);
+	Map<string, (EffectCallRow, EffectCallRow)> kindMap = {};
+	for fp in flowList {
+		var (f0, f1) = fp;
+		ResolvedType? et = s.types.get(f1);
+		if (et == null || !et.isUser || s.passes.isConcrete(f1)) {
+			EffectCallRow a = s.releaseRow(f0);
+			EffectCallRow b = s.releaseRow(f1);
+			if (a.keyStr() != b.keyStr()) {
+				kindMap[f"{a.keyStr()}\u{2}{b.keyStr()}"] = (a, b);
+			}
+		}
+	}
+	Set<string> underSeen = Set<string>();
+	for mp in s.lasts.moved {
+		var (m0, m1) = mp;
+		ResolvedType? et = s.types.get(m1);
+		if (et == null || !et.isUser || s.passes.isConcrete(m1)) {
+			EffectCallRow a = s.releaseRow(m0);
+			EffectCallRow b = s.releaseRow(m1);
+			string pk = f"{a.keyStr()}\u{2}{b.keyStr()}";
+			if (a.keyStr() != b.keyStr() && !underSeen.has(pk)) {
+				underSeen.add(pk);
+				s.summary.under.push((a, b));
+			}
+		}
+	}
+	Set<string> heldSeen = Set<string>();
+	for hp in holdList {
+		var (h0, h1) = hp;
+		ResolvedType? et = s.types.get(h1);
+		if (et == null || !et.isUser || s.passes.isConcrete(h1)) {
+			EffectCallRow a = s.releaseRow(h0);
+			EffectCallRow b = s.releaseRow(h1);
+			string pk = f"{a.keyStr()}\u{2}{b.keyStr()}";
+			if (a.keyStr() != b.keyStr()) {
+				if (kindMap.has(pk)) {
+					if (!underSeen.has(pk)) {
+						underSeen.add(pk);
+						s.summary.under.push((a, b));
+					}
+					heldSeen.add(pk);
+				} else if (!heldSeen.has(pk)) {
+					heldSeen.add(pk);
+					s.summary.held.push((a, b));
+				}
+			}
+		}
+	}
+	for (i64 i = 0; i < kindMap.length; i += 1) {
+		if (!heldSeen.has(kindMap.keyAt(i))) {
+			s.summary.kinds.push(kindMap.valueAt(i));
+		}
+	}
+	if (!s.lasts.results.isEmpty) {
+		EffectNodeSummary resSum = EffectNodeSummary();
+		Set<string> rseen = Set<string>();
+		for each in s.lasts.results {
+			for rkey in effectDroppedRows(s, EndItem.CallItem(each)) {
+				string rk = rkey.keyStr();
+				if (!rseen.has(rk)) {
+					rseen.add(rk);
+					resSum.calls.push(rkey);
+				}
+			}
+		}
+		s.summary.nodes.push((f"{s.own.name}$", s.own.n, resSum));
+	}
+	if (s.checker.owner != null) {
+		ResolvedType? ot = s.types.get(s.checker.owner);
+		if (ot != null && ot.heap) {
+			EffectNodeSummary relSum = EffectNodeSummary();
+			for e in s.ending {
+				relSum.calls.push(e);
+			}
+			for pair in ownedFields(s.types, ot.name) {
+				var (ft, _) = pair;
+				for name in endingTypes(s.types, ft) {
+					relSum.calls.push(s.releaseRow(name));
+				}
+			}
+			s.summary.nodes.push((f"{ot.word}#", 0, relSum));
+			Vector<ResolvedType> chain = s.types.chain(ot.name);
+			for (i64 ci = 1; ci < chain.length; ci += 1) {
+				s.summary.under.push((s.releaseRow(chain[ci].name), s.releaseRow(ot.name)));
+			}
+		}
+	}
+	for rep in s.checker.replaced {
+		var (bPair, oPair) = rep;
+		var (baseT, baseFn) = bPair;
+		var (ownT, ownFn) = oPair;
+		s.summary.under.push((makeTargetCallRow(s.types, baseFn.module, f"{baseFn.name}#", baseFn.n, baseT.allArgTypes()), makeTargetCallRow(s.types, ownFn.module, f"{ownFn.name}#", ownFn.n, ownT.allArgTypes())));
+		s.summary.under.push((makeTargetCallRow(s.types, baseFn.module, f"{baseFn.name}#$", baseFn.n, baseT.allArgTypes()), makeTargetCallRow(s.types, ownFn.module, f"{ownFn.name}#$", ownFn.n, ownT.allArgTypes())));
+	}
+	return s.summary;
+}
+
+public DeclEffectSummary summarizeEffects(Checker checker, Core declaration) {
+	FnSig own = checker.table.own;
+	Word declWord = checker.declaredWord || declaration.word;
+	string declName = !declWord.text.isEmpty ? declWord.text : own.name;
+	Core? innerNode = withinNode(declaration, (Parameter p) => p.has("declares") && p.takes == "Function");
+	Core inner = innerNode != null ? innerNode : declaration;
+	for eff in own.effects {
+		string? forb = matchingForbid(own.forbids, eff);
+		if (forb != null && (!inner.feature.effects.contains(eff) || matchingForbid(inner.feature.forbids, eff) == null)) {
+			string pe = plainEffect(eff);
+			string pf = plainEffect(forb);
+			throw CheckError(declWord, "E0136", f"effect '{pe}' conflicts with restriction '{pf}' on '{declName}'");
+		}
+	}
+	EffectSummarizer sum = EffectSummarizer(checker, declaration);
+	return finishEffectSummary(sum);
+}

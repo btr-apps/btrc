@@ -475,3 +475,29 @@ public i64? evalWholeNumber(Map<string, TypeInfo> langTypes, string textArg, Map
 	}
 	return null;
 }
+
+public Set<string> privateMembersOfSig(RawTypeSig? rts) {
+	Set<string> out = Set<string>();
+	if (rts == null) {
+		return out;
+	}
+	for f in rts.fields {
+		if (f.access == "private" && f.name.indexOf(".") < 0) {
+			out.add(f.name);
+		}
+	}
+	for sf in rts.staticFields {
+		if (sf.access == "private") {
+			out.add(sf.name);
+		}
+	}
+	for (i64 fi = 0; fi < rts.functions.length; fi += 1) {
+		for fn in rts.functions.valueAt(fi) {
+			if (fn.access == "private") {
+				out.add(rts.functions.keyAt(fi));
+				break;
+			}
+		}
+	}
+	return out;
+}

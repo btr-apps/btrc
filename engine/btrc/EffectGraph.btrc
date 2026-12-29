@@ -1,0 +1,812 @@
+//! Whole-program effect verification (`E0136`, `E0148`, `E0141`, `E0116`), `keeps` (`\1...\1`), `forward` (`\0...\0`),
+//! and app-file literal validation (`E0144`) (`effect_graph.py`, `effect_queries.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.EffectModel;
+import Btrcc.Elements;
+import Btrcc.KeepsGraph;
+import Btrcc.Languages;
+import Btrcc.Sharing;
+import Btrcc.SharingFields;
+import Btrcc.Templates;
+
+const i32 ST_PLAIN = 0;
+const i32 ST_OWNED = 1;
+const i32 ST_GIVEN = 2;
+const i32 ST_SENT = 3;
+const i32 ST_LATER = 4;
+
+class SearchStep {
+	public const i64 order;
+	public const string key;
+	public const i32 state;
+	public const string needs; // "" or "place\u{2}typeKey"
+	public const string? nextKey;
+	public const i32 nextState;
+	public const string nextNeeds;
+
+	public SearchStep(i64 order, string key, i32 state, string needs, string? nextKey = null, i32 nextState = 0, string nextNeeds = "") {
+		self.order = order;
+		self.key = key;
+		self.state = state;
+		self.needs = needs;
+		self.nextKey = nextKey;
+		self.nextState = nextState;
+		self.nextNeeds = nextNeeds;
+	}
+}
+
+class RootStart {
+	public const Vector<WhenCond> whenConds;
+	public const string forbid;
+	public const i32 state;
+	public const string path;
+	public const string label;
+	public const i64 n;
+	public const string opening;
+	public const string risk;
+	public const Vector<string> forbids;
+	public const string meKey;
+	public const Vector<EffectCallRow> calls;
+
+	public RootStart(Vector<WhenCond> whenConds, string forbid, i32 state, string path, string label, i64 n, string opening, string risk, Vector<string> forbids, string meKey, Vector<EffectCallRow> calls) {
+		self.whenConds = whenConds;
+		self.forbid = forbid;
+		self.state = state;
+		self.path = path;
+		self.label = label;
+		self.n = n;
+		self.opening = opening;
+		self.risk = risk;
+		self.forbids = forbids;
+		self.meKey = meKey;
+		self.calls = calls;
+	}
+}
+
+class EffectVerifier {
+	const Language language;
+	const BuiltGraph graph;
+	const Set<string> packagePaths;
+	const Set<string> shared;
+	const string errEff;
+	Map<string, Vector<string>> below = {};
+	Map<string, Vector<string>> above = {};
+	Map<string, Vector<GraphEdge>> callers = {};
+	Map<string, Vector<GraphEdge>> references = {};
+	Vector<string> suspects = [];
+	Set<string> entryForbids = Set<string>();
+	Map<string, string> changes = {};
+	Map<string, Set<string>> familyMemo = {};
+	Map<string, Map<string, Map<string, SearchStep>>> searchMemo = {};
+	UnsafeFieldChecker? unsafeChecker = null;
+
+	public EffectVerifier(Language language, BuiltGraph graph, Set<string> packagePaths) {
+		self.language = language;
+		self.graph = graph;
+		self.packagePaths = packagePaths;
+		self.shared = language.boxEffects;
+		self.errEff = language.errorEffect;
+	}
+
+	EffectNodeSummary? declaredOf(string key) {
+		Vector<string> parts = key.split("\u{1}");
+		if (parts.length >= 2 && parts[1].endsWith("#")) {
+			parts[1] = parts[1].slice(0, parts[1].length - 1);
+		}
+		string stripped = callKeyStr(parts);
+		return self.graph.nodes[stripped] || self.graph.nodes[shortKeyOf(stripped)];
+	}
+
+	i32? afterState(i32 state, string toKey, bool made, string forbid) {
+		EffectNodeSummary? target = self.graph.nodes[toKey];
+		if (target != null && target.given != null && (self.shared.has(forbid) || isFactForbid(forbid))) {
+			return null;
+		}
+		if (toKey == VALUE_NODE_KEY) {
+			if (state != ST_PLAIN || self.shared.has(forbid)) {
+				return null;
+			}
+			bool anyCovers = false;
+			for req in self.language.endsLater {
+				if (coversForbids(req, [forbid])) {
+					anyCovers = true;
+					break;
+				}
+			}
+			if (!anyCovers) {
+				return null;
+			}
+		}
+		if (!self.shared.has(forbid) || state == ST_OWNED) {
+			return (state == ST_LATER && isReleaseKeyStr(toKey)) ? null : state;
+		}
+		if ((isReleaseKeyStr(toKey) && (made || state != ST_GIVEN)) || (target != null && target.vouches)) {
+			return ST_PLAIN;
+		}
+		Vector<string> tp = toKey.split("\u{1}");
+		bool endsHash = tp.length >= 2 && tp[1].endsWith("#");
+		if (made || state != ST_SENT || !endsHash) {
+			return made ? ST_OWNED : state;
+		}
+		EffectNodeSummary? dec = self.declaredOf(toKey);
+		return (dec != null && dec.forbids.contains(forbid)) ? ST_SENT : ST_GIVEN;
+	}
+
+	Vector<(string, string)> brokenOf(string key, i32 state, string forbid, bool changed) {
+		Vector<(string, string)> out = [];
+		if (changed && self.changes.has(key)) {
+			Vector<string> kp = key.split("\u{1}");
+			string kname = kp.length >= 2 ? kp[1] : key;
+			out.push((f"'{kname}', which '{self.changes[key] || ""}' changes", ""));
+			return out;
+		}
+		Vector<string> kp = key.split("\u{1}");
+		if (state != ST_OWNED && kp.length >= 2 && kp[1].indexOf("'") >= 0) {
+			return out;
+		}
+		EffectNodeSummary? info = self.graph.nodes[key];
+		if (info == null) {
+			return out;
+		}
+		for dp in info.direct {
+			var (eff, _) = dp;
+			if (matchingForbid([forbid], eff) != null || (state == ST_GIVEN && eff == EFF_WRITE)) {
+				out.push((eff == EFF_WRITE ? "a write to an object" : f"'{plainEffect(eff)}'", ""));
+			}
+		}
+		for vc in info.vcalls {
+			Set<string> vf = Set<string>();
+			for f in vc.forbids {
+				vf.add(f);
+			}
+			bool ok = state == ST_OWNED || coversForbids(vf, [forbid]) || (vc.caught && forbid == self.errEff) || (!self.shared.has(forbid) && vc.lent);
+			if (!ok) {
+				string nm = vc.name.endsWith("'") ? vc.name.slice(0, vc.name.length - 1) : vc.name;
+				out.push(("unguaranteed call", nm));
+			}
+		}
+		return out;
+	}
+
+	Set<string> familyOf(string typeKey) {
+		Set<string>? c = self.familyMemo[typeKey];
+		if (c != null) {
+			return c;
+		}
+		Set<string> kin = Set<string>();
+		for each in graphReached([typeKey], self.below) {
+			kin.add(each);
+			kin.add(f"{shortKeyOf(each)}\u{1}*");
+		}
+		for each in graphReached([typeKey], self.above) {
+			kin.add(each);
+			kin.add(f"{shortKeyOf(each)}\u{1}*");
+		}
+		self.familyMemo[typeKey] = kin;
+		return kin;
+	}
+
+	(bool, string) backNeeds(string needs, string key, GraphEdge ed) {
+		if (ed.kindFlags != 0) {
+			if (ed.kindFlags == FLAG_SAME) {
+				return (true, needs);
+			}
+			if (isReleaseKeyStr(key)) {
+				return (true, "");
+			}
+			if (!needs.isEmpty) {
+				return (true, needs);
+			}
+			Vector<string> own = ownerKeysOf(ed.toKey);
+			return (true, !own.isEmpty ? f"-1\u{2}{own[own.length - 1]}" : "");
+		}
+		if (needs.isEmpty) {
+			return (true, "");
+		}
+		i64 sep = needs.indexOf("\u{2}");
+		if (sep < 0) {
+			return (true, "");
+		}
+		i64 place = needs.slice(0, sep).parseI64() || -999;
+		string needType = needs.sliceFrom(sep + 1);
+		string? what = null;
+		for sp in ed.signs {
+			var (p, w) = sp;
+			if (p == place) {
+				what = w;
+			}
+		}
+		if (what == null) {
+			return (true, "");
+		}
+		bool isParamIdx = isDigitsStr(what);
+		Vector<string> its = [];
+		if (!isParamIdx) {
+			its.push(what);
+			its.push(shortKeyOf(what));
+		} else if (what == "-1") {
+			Vector<string> kp = key.split("\u{1}");
+			Vector<string> owns = ownerKeysOf(key);
+			if (kp.length > 3) {
+				its = owns;
+			} else if (!owns.isEmpty) {
+				its.push(f"{owns[0]}\u{1}*");
+			}
+		}
+		if (!its.isEmpty) {
+			Set<string> fam = self.familyOf(needType);
+			bool hit = false;
+			for t in its {
+				if (fam.has(t)) {
+					hit = true;
+					break;
+				}
+			}
+			if (!hit) {
+				return (false, "");
+			}
+		}
+		return (true, !isParamIdx ? "" : f"{what}\u{2}{needType}");
+	}
+
+	Map<string, Map<string, SearchStep>> searchFor(string forbid, bool changed = false) {
+		string mk = f"{forbid}\u{3}{changed ? "1" : "0"}";
+		Map<string, Map<string, SearchStep>>? c = self.searchMemo[mk];
+		if (c != null) {
+			return c;
+		}
+		Vector<i32> states = self.shared.has(forbid) ? [ST_PLAIN, ST_OWNED, ST_GIVEN, ST_SENT] : (isFactForbid(forbid) ? [ST_OWNED] : [ST_PLAIN, ST_LATER]);
+		if (self.entryForbids.has(forbid) && !states.contains(ST_OWNED)) {
+			states.push(ST_OWNED);
+		}
+		Vector<(string, i32, string)> todo = [];
+		Map<string, Map<string, SearchStep>> ahead = {};
+		for st in states {
+			for key in self.suspects {
+				if (!self.brokenOf(key, st, forbid, changed).isEmpty) {
+					i64 ord = todo.length;
+					todo.push((key, st, ""));
+					string sk = f"{st}:{key}";
+					Map<string, SearchStep>? nm = ahead[sk];
+					if (nm == null) {
+						nm = {};
+						ahead[sk] = nm;
+					}
+					nm[""] = SearchStep(ord, key, st, "");
+				}
+			}
+		}
+		i64 qi = 0;
+		while (qi < todo.length) {
+			var (atKey, atState, atNeeds) = todo[qi];
+			qi += 1;
+			Vector<string> atParts = atKey.split("\u{1}");
+			bool forbidWriteHash = forbid.startsWith(EFF_WRITE) && atParts.length >= 2 && atParts[1].endsWith("#");
+			if (forbidWriteHash) {
+				continue;
+			}
+			Vector<GraphEdge> prev = (self.callers[atKey] || []).clone();
+			if (self.entryForbids.has(forbid) && atState == ST_OWNED) {
+				for r in self.references[atKey] || [] {
+					prev.push(r);
+				}
+			}
+			bool atBrokenKept = forbid == EFF_KEPT && !self.brokenOf(atKey, atState, forbid, false).isEmpty;
+			for ed in prev {
+				var (okNeeds, needs) = self.backNeeds(atNeeds, ed.fromKey, ed);
+				if (!okNeeds || (ed.closed && atBrokenKept)) {
+					continue;
+				}
+				Vector<string> kp = ed.fromKey.split("\u{1}");
+				bool hasQuote = kp.length >= 2 && kp[1].indexOf("'") >= 0;
+				for st in states {
+					if (ed.caught && forbid == self.errEff) {
+						continue;
+					}
+					if (st != ST_OWNED && hasQuote) {
+						continue;
+					}
+					if (self.afterState(st, atKey, ed.made, forbid) != atState) {
+						continue;
+					}
+					string sk = f"{st}:{ed.fromKey}";
+					Map<string, SearchStep>? nm = ahead[sk];
+					if (nm != null && (nm.has("") || nm.has(needs))) {
+						continue;
+					}
+					if (nm == null) {
+						nm = {};
+						ahead[sk] = nm;
+					}
+					i64 ord = todo.length;
+					nm[needs] = SearchStep(ord, ed.fromKey, st, needs, atKey, atState, atNeeds);
+					todo.push((ed.fromKey, st, needs));
+				}
+			}
+		}
+		self.searchMemo[mk] = ahead;
+		return ahead;
+	}
+
+	public bool writesKey(string key) {
+		for (i64 i = 0; i < self.shared.length; i += 1) {
+			string f = self.shared.get(i);
+			i32? aft = self.afterState(ST_GIVEN, key, false, f);
+			if (aft != null && self.searchFor(f).has(f"{aft}:{key}")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool keepsClosure(string key, i64 place) {
+		Vector<(string, i64)> todo = [(key, place)];
+		Set<string> seen = Set<string>();
+		seen.add(f"{key}\u{3}{place}");
+		i64 qi = 0;
+		while (qi < todo.length) {
+			var (each, at) = todo[qi];
+			qi += 1;
+			Vector<string> ep = each.split("\u{1}");
+			Vector<string> group = (ep.length >= 2 && ep[1].endsWith("#")) ? graphReached([each], self.below) : [each];
+			for one in group {
+				EffectNodeSummary? dec = self.declaredOf(one);
+				Vector<(EffectCallRow, i64)>? calls = null;
+				if (dec != null) {
+					for lp in dec.lends {
+						var (lat, lcalls) = lp;
+						if (lat == at) {
+							calls = lcalls;
+							break;
+						}
+					}
+				}
+				if (calls == null) {
+					return true;
+				}
+				for cp in calls {
+					var (ccall, cplace) = cp;
+					string ck = ccall.keyStr();
+					string sk = f"{ck}\u{3}{cplace}";
+					if (!seen.has(sk)) {
+						seen.add(sk);
+						todo.push((ck, cplace));
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	bool holdsConds(Vector<WhenCond> conds) {
+		for c in conds {
+			string to = c.target.keyStr();
+			i64? pat = c.paramAt;
+			string? fact = c.fact;
+			string? fld = c.fieldName;
+			if (pat != null) {
+				if (!self.keepsClosure(to, pat)) {
+					return false;
+				}
+			} else if (fact != null && isFactForbid(fact)) {
+				string k = self.graph.nodes.has(to) ? to : shortKeyOf(to);
+				if (!self.searchFor(fact, fact == EFF_STATIC).has(f"{ST_OWNED}:{k}")) {
+					return false;
+				}
+			} else if (isReleaseKeyStr(to)) {
+				UnsafeFieldChecker? uc = self.unsafeChecker;
+				if (uc == null || !uc.ask(to, fld || "")) {
+					return false;
+				}
+			} else {
+				if (!self.writesKey(to)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	public Vector<WholeProgramDiag> run(Vector<DeclEffectSummary> summaries) {
+		propagateClosureRuns(self.graph);
+		Vector<RootStart> roots = [];
+		Vector<FieldFact> allFacts = [];
+		Map<string, WholeProgramDiag> found = {};
+		Map<string, string> makers = {};
+		Map<string, (string, string, i64)> places = {};
+		Vector<(string, string, EffectCallRow?)> allStatics = [];
+		Vector<(string, string, i64, WhenCheck)> laterWhens = [];
+		Map<string, (string, string, i64, i64, Vector<(string, string)>)> constants = {};
+		Map<string, string> homes = {};
+		for s in summaries {
+			homes[f"{s.module}\u{1}{s.label}\u{1}{s.n}"] = s.path;
+			for ff in s.fields {
+				allFacts.push(ff);
+			}
+			for nd in s.needs {
+				var (nm, tok, reads) = nd;
+				constants[f"{s.module}\u{1}{nm}"] = (s.path, s.label, s.n, tok, reads);
+			}
+			for st in s.statics {
+				var (sm, sf, sc) = st;
+				allStatics.push((f"{sm}\u{1}{sf}\u{1}0", s.label, sc));
+			}
+			Vector<string> lblParts = s.label.split(".");
+			bool isCtorLbl = !lblParts.isEmpty;
+			for p in lblParts {
+				if (p != lblParts[0]) {
+					isCtorLbl = false;
+					break;
+				}
+			}
+			if (isCtorLbl) {
+				Vector<string> mk = [s.module, s.label, f"{s.n}"];
+				Vector<string> tk = [s.module, f"{lblParts[0]}#", "0"];
+				for t in s.types {
+					mk.push(t);
+					tk.push(t);
+				}
+				makers[callKeyStr(mk)] = callKeyStr(tk);
+			}
+			bool replaces = false;
+			for u in s.under {
+				var (base, end) = u;
+				places[end.keyStr()] = (s.path, s.label, s.n);
+				if (!base.module.isEmpty && base.label.indexOf(".") >= 0) {
+					replaces = true;
+				}
+			}
+			Vector<string> ownForbids = (replaces || s.types.isEmpty) ? s.root.forbids : [];
+			Vector<string> meParts = [s.module, s.label, f"{s.n}"];
+			for t in s.types {
+				meParts.push(t);
+			}
+			string meKey = callKeyStr(meParts);
+			Vector<(Vector<WhenCond>, Vector<string>, Vector<EffectCallRow>, string?, bool, string)> items = [
+				([], ownForbids, s.root.calls, null, false, s.label),
+			];
+			for inn in s.inners {
+				items.push(([], inn.forbids, inn.calls, inn.risk, inn.isClosure, inn.who));
+			}
+			for wc in s.whens {
+				InnerCheck? wi = wc.inner;
+				if (wi != null) {
+					items.push((wc.conds, wi.forbids, wi.calls, wi.risk, wi.isClosure, wi.who));
+				} else {
+					laterWhens.push((s.path, s.label, s.n, wc));
+				}
+			}
+			for it in items {
+				var (wconds, forbids, calls, risk, isClos, whoLbl) = it;
+				string who = isClos ? f"closure in '{s.label}'" : f"'{!whoLbl.isEmpty ? whoLbl : s.label}'";
+				bool late = risk == null ? s.root.isLate : endsLaterEffects(self.language, forbids);
+				if (late && risk != null) {
+					for r in calls {
+						self.graph.rows.push((VALUE_NODE_KEY, r));
+					}
+				}
+				for forbid in forbids {
+					string opening = (isClos || risk == null) ? f"{who} forbids '{plainEffect(forbid)}', reached" : f"{who} reaches";
+					i32 st = late ? ST_LATER : ST_PLAIN;
+					if (risk == null && s.root.entry.contains(forbid)) {
+						self.entryForbids.add(forbid);
+						st = ST_OWNED;
+					} else if (self.shared.has(forbid)) {
+						st = (risk != null && !risk.isEmpty) ? ST_GIVEN : (risk == null ? ST_SENT : ST_PLAIN);
+					}
+					Vector<EffectCallRow> reach = [];
+					for r in calls {
+						if (self.shared.has(forbid) || (r.flags & FLAG_HAS) == 0) {
+							reach.push(r);
+						}
+					}
+					if (st == ST_OWNED) {
+						for r in s.root.references {
+							if (self.shared.has(forbid) || (r.flags & FLAG_HAS) == 0) {
+								reach.push(r);
+							}
+						}
+					}
+					roots.push(RootStart(wconds, forbid, st, s.path, s.label, s.n, opening, risk || "", forbids, meKey, reach));
+				}
+			}
+		}
+		for p in self.graph.pairs {
+			var (base, end) = p;
+			addAdj(self.below, base.keyStr(), end.keyStr());
+			addAdj(self.above, end.keyStr(), base.keyStr());
+		}
+		// Resolve every call & reference into reverse edges
+		i64 rIdx = 0;
+		while (rIdx < self.graph.rows.length) {
+			var (fk, row) = self.graph.rows[rIdx];
+			rIdx += 1;
+			GraphEdge ed = self.graph.edgeOf(fk, row);
+			Vector<GraphEdge>? cl = self.callers[ed.toKey];
+			if (cl == null) {
+				self.callers[ed.toKey] = [ed];
+			} else {
+				cl.push(ed);
+			}
+		}
+		for (i64 i = 0; i < self.graph.nodes.length; i += 1) {
+			string k = self.graph.nodes.keyAt(i);
+			EffectNodeSummary info = self.graph.nodes.valueAt(i);
+			if (!info.direct.isEmpty || !info.vcalls.isEmpty) {
+				self.suspects.push(k);
+			}
+			for r in info.references {
+				GraphEdge ed = self.graph.edgeOf(k, r);
+				Vector<GraphEdge>? rl = self.references[ed.toKey];
+				if (rl == null) {
+					self.references[ed.toKey] = [ed];
+				} else {
+					rl.push(ed);
+				}
+			}
+		}
+		for st in allStatics {
+			var (fieldKey, who, callOpt) = st;
+			if (!self.changes.has(fieldKey)) {
+				if (callOpt == null || self.writesKey(self.graph.resolveKnownKey(callOpt))) {
+					self.changes[fieldKey] = who;
+					if (!self.suspects.contains(fieldKey)) {
+						self.suspects.push(fieldKey);
+					}
+				}
+			}
+		}
+		self.unsafeChecker = UnsafeFieldChecker(allFacts, self.below, self.above, (string k) => self.writesKey(k));
+		for lw in laterWhens {
+			var (p, lbl, nn, wc) = lw;
+			if (self.holdsConds(wc.conds)) {
+				string fk = f"{p}\u{1}{lbl}\u{1}{nn}\u{1}{wc.token}\u{1}{wc.code}";
+				if (!found.has(fk)) {
+					found[fk] = WholeProgramDiag(p, lbl, nn, wc.token, wc.code, wc.text);
+				}
+			}
+		}
+		// Order roots: non-package first, package second (matching Python `sorted(starts, key=lambda each: each[3][0] in package)`)
+		Vector<RootStart> ordered = [];
+		for r in roots {
+			if (!self.packagePaths.has(r.path)) {
+				ordered.push(r);
+			}
+		}
+		for r in roots {
+			if (self.packagePaths.has(r.path)) {
+				ordered.push(r);
+			}
+		}
+		Set<string> told = Set<string>();
+		Set<string> blamed = Set<string>();
+		Map<string, (bool, i64, WholeProgramDiag)> bestWays = {};
+		Vector<string> forbidOrder = [];
+		for r in roots {
+			if (!forbidOrder.contains(r.forbid)) {
+				forbidOrder.push(r.forbid);
+			}
+		}
+		for forbid in forbidOrder {
+			Map<string, Map<string, SearchStep>> ahead = self.searchFor(forbid, self.shared.has(forbid) && !self.changes.isEmpty);
+			for rs in ordered {
+				if (rs.forbid != forbid || !self.holdsConds(rs.whenConds)) {
+					continue;
+				}
+				SearchStep? bestStep = null;
+				i64 bestToken = 0;
+				for row in rs.calls {
+					GraphEdge ed = self.graph.edgeOf(rs.meKey, row);
+					if (ed.caught && forbid == self.errEff) {
+						continue;
+					}
+					i32? aft = self.afterState(rs.state, ed.toKey, ed.made, forbid);
+					if (aft == null) {
+						continue;
+					}
+					Map<string, SearchStep>? nm = ahead[f"{aft}:{ed.toKey}"];
+					if (nm == null) {
+						continue;
+					}
+					for (i64 ni = 0; ni < nm.length; ni += 1) {
+						SearchStep stp = nm.valueAt(ni);
+						var (okB, _) = self.backNeeds(stp.needs, rs.meKey, ed);
+						if (!okB) {
+							continue;
+						}
+						if (bestStep == null || stp.order < (bestStep || stp).order || (stp.order == (bestStep || stp).order && row.token < bestToken)) {
+							bestStep = stp;
+							bestToken = row.token;
+						}
+					}
+				}
+				if (bestStep == null) {
+					continue;
+				}
+				Vector<string> chain = [rs.label];
+				string why = (self.shared.has(forbid) && bestStep.state != ST_OWNED) ? rs.risk : "";
+				Vector<(string, string, i64, i64)> mine = [];
+				SearchStep cur = bestStep;
+				while (true) {
+					string step = stepLabelOf(cur.key);
+					if (!chain.isEmpty && chain[chain.length - 1] != step) {
+						chain.push(step);
+					}
+					Vector<string> ckp = cur.key.split("\u{1}");
+					i64 cn = ckp.length >= 3 ? (ckp[2].parseI64() || 0) : 0;
+					string? home = ckp.length > 0 ? homes[f"{ckp[0]}\u{1}{step}\u{1}{cn}"] : null;
+					if (home != null && self.packagePaths.has(home) && !isReleaseKeyStr(cur.key)) {
+						mine.push((home, step, cn, chain.length - 1));
+					}
+					if (isReleaseKeyStr(cur.key) && cur.state != ST_GIVEN) {
+						why = f": this can drop the last reference to a '{step}', so hand it to code without this restriction and drop it there";
+					}
+					string? nk = cur.nextKey;
+					if (nk == null) {
+						break;
+					}
+					Map<string, SearchStep>? nnm = ahead[f"{cur.nextState}:{nk}"];
+					SearchStep? nxt = nnm != null ? nnm[cur.nextNeeds] : null;
+					if (nxt == null) {
+						break;
+					}
+					cur = nxt;
+				}
+				Vector<(string, string)> brk = self.brokenOf(cur.key, cur.state, forbid, self.shared.has(forbid));
+				if (brk.isEmpty) {
+					continue;
+				}
+				var (what, callName) = brk[0];
+				string helps = adviceFor(self.language, rs.forbids, forbid);
+				Vector<string> ckp = cur.key.split("\u{1}");
+				bool isStaticWait = false;
+				Set<string> oneForb = Set<string>();
+				oneForb.add(forbid);
+				if (coversForbids(oneForb, self.language.waits.toVector()) && ckp.length >= 2) {
+					EffectNodeSummary? cinfo = self.graph.nodes[cur.key];
+					string expectEff = f"{EFF_WRITE}{ckp[0]}.{ckp[1]}";
+					if (cinfo != null) {
+						for dp in cinfo.direct {
+							var (deff, _) = dp;
+							if (deff == expectEff) {
+								isStaticWait = true;
+								break;
+							}
+						}
+					}
+				}
+				if (isStaticWait && ckp.length >= 2) {
+					helps = f": '{ckp[1]}' is made when it's first used, and another thread may be making it then: read it before, and give this code the object in a variable or a field";
+				} else {
+					i64 cAt = -1;
+					for (i64 ci = 0; ci < chain.length; ci += 1) {
+						if (chain[ci].startsWith(CALLED_BY_C)) {
+							cAt = ci;
+							break;
+						}
+					}
+					if (cAt > 0) {
+						string cname = chain[cAt].sliceFrom(CALLED_BY_C.length);
+						callName = "";
+						i64 cut = cAt - (chain[cAt - 1].startsWith(f"{cname}.") ? 1 : 0);
+						Vector<string> trimmed = [];
+						for (i64 ci = 0; ci < cut; ci += 1) {
+							trimmed.push(chain[ci]);
+						}
+						trimmed.push(cname);
+						chain = trimmed;
+						if (!helps.isEmpty) {
+							helps = f": C can call the closure of '{cname}' then. If C calls it on the main thread, say thread = \"ui\" for that callback in btrc.toml";
+						}
+					}
+				}
+				if (why.isEmpty && callName.isEmpty) {
+					why = helps;
+				}
+				bool itself = forbid.startsWith(EFF_WRITE) && !self.shared.has(forbid);
+				Vector<string> fullChain = chain.clone();
+				if (!callName.isEmpty) {
+					fullChain.push(callName);
+				}
+				string text = "";
+				if (itself) {
+					Vector<string> tail = [];
+					for (i64 ci = 1; ci < chain.length; ci += 1) {
+						tail.push(chain[ci]);
+					}
+					string openClean = rs.opening.endsWith(" reaches") ? rs.opening.slice(0, rs.opening.length - 8) : rs.opening;
+					text = f"{openClean} needs itself: {string.join(tail, " > ")}";
+				} else {
+					text = f"{rs.opening} {what} via {string.join(fullChain, " > ")}";
+				}
+				string dp = rs.path;
+				string dlbl = rs.label;
+				i64 dn = rs.n;
+				i64 dtok = bestToken;
+				string sameKey = string.join(fullChain, "\u{2}");
+				bool rankNoWhy = why.isEmpty;
+				i64 rankIdx = 0;
+				for (i64 fi = 0; fi < rs.forbids.length; fi += 1) {
+					if (rs.forbids[fi] == forbid) {
+						rankIdx = fi;
+						break;
+					}
+				}
+				if (!self.packagePaths.has(rs.path) && !mine.isEmpty) {
+					var (mh, ms, mn, mat) = mine[0];
+					dp = mh;
+					dlbl = ms;
+					dn = mn;
+					dtok = 0;
+					sameKey = "";
+					rankNoWhy = false;
+					rankIdx = 0;
+					Vector<string> sub = [];
+					i64 startAt = mat < chain.length ? mat : (chain.length - 1);
+					for (i64 ci = startAt; ci < fullChain.length; ci += 1) {
+						sub.push(fullChain[ci]);
+					}
+					Vector<string> mp = rs.meKey.split("\u{1}");
+					string meMod = !mp.isEmpty ? mp[0] : "";
+					text = f"{meMod} runs this: {rs.opening} {what} via {string.join(sub, " > ")}";
+					why = "";
+					blamed.add(f"{dp}\u{1}{dlbl}\u{1}{dn}\u{1}{forbid}");
+				} else {
+					string toldKey = f"{dp}\u{1}{dlbl}\u{1}{dn}\u{1}{dtok}\u{1}{forbid}";
+					bool anyBlamed = false;
+					for m in mine {
+						var (mh, ms, mn, _) = m;
+						if (blamed.has(f"{mh}\u{1}{ms}\u{1}{mn}\u{1}{forbid}")) {
+							anyBlamed = true;
+							break;
+						}
+					}
+					if (told.has(toldKey) || anyBlamed) {
+						continue;
+					}
+					told.add(toldKey);
+				}
+				string wk = f"{dp}\u{1}{dlbl}\u{1}{dn}\u{1}{dtok}\u{1}{sameKey}";
+				var prevBest = bestWays[wk];
+				bool better = prevBest == null;
+				if (prevBest != null) {
+					var (pNoWhy, pIdx, _) = prevBest;
+					better = (!rankNoWhy && pNoWhy) || (rankNoWhy == pNoWhy && rankIdx < pIdx);
+				}
+				if (better) {
+					bestWays[wk] = (rankNoWhy, rankIdx, WholeProgramDiag(dp, dlbl, dn, dtok, "E0136", text + why));
+				}
+			}
+		}
+		checkCyclesAndCtors(self.graph, self.below, constants, makers, places, found);
+		Vector<WholeProgramDiag> out = [];
+		for (i64 i = 0; i < found.length; i += 1) {
+			out.push(found.valueAt(i));
+		}
+		for (i64 i = 0; i < bestWays.length; i += 1) {
+			var (_, _, bwDiag) = bestWays.valueAt(i);
+			out.push(bwDiag);
+		}
+		return out;
+	}
+}
+
+/// Runs whole-program effect verification (`effect_graph.py:verify`).
+public Vector<WholeProgramDiag> verifyWholeProgramEffects(Vector<DeclEffectSummary> summaries, Language lang, Set<string> packagePaths) {
+	bool anyWork = false;
+	for s in summaries {
+		if (s.hasWholeProgramWork()) {
+			anyWork = true;
+			break;
+		}
+	}
+	if (!anyWork) {
+		return [];
+	}
+	BuiltGraph g = BuiltGraph(summaries);
+	EffectVerifier verifier = EffectVerifier(lang, g, packagePaths);
+	return verifier.run(summaries);
+}

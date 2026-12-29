@@ -21,6 +21,7 @@ import Btrcc.TargetMatch;
 import Btrcc.Templates;
 import Btrcc.TypeTable;
 import Btrcc.UnwindEmit;
+import Btrcc.Workgroups;
 import Btrcc.WriterBase;
 
 public Map<string, Vector<SectionEntry>> groupedNeeds(Map<string, (string, SectionEntry)> needs) {
@@ -559,7 +560,10 @@ public (string, i64, string) emitSlot(Writer w, Core core, Slot slot) {
 			return (aroundSlot(w, slot), 0, "");
 		}
 		if (slot.name == "kept") {
-			return ("", 0, "");
+			return (string.join(keepWorkgroupLocals(w, core, (Core c, Slot s) => {
+				var (t, _, _) = emitSlot(w, c, s);
+				return t;
+			}), slot.separator), 0, "");
 		}
 		return (cleanupSlot(w, core, slot), 0, "");
 	}

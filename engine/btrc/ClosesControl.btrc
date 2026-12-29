@@ -1,0 +1,208 @@
+//! Control-flow statement handlers (`switch`, loops, `try`/`catch`/`finally`) and entry point for `@closes` (`closes.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.Closes;
+import Btrcc.ClosesModel;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.SymbolTable;
+
+public Map<Local, ClosesState>? closesSwitchStmt(ClosesFlow flow, Core node, Map<Local, ClosesState> env) {
+	i64 scIdx = node.feature.scrutinee || 0;
+	Vector<CoreVal> vals = node.values || [];
+	Core? scr = scIdx < vals.length ? asCore(vals[scIdx]) : null;
+	if (scr != null) {
+		flow.expr(scr, env, "");
+	}
+	ClosesLoopFrame frame = ClosesLoopFrame(false, flow.loops.length, envKeySet(env));
+	flow.loops.push(frame);
+	Vector<Map<Local, ClosesState>?> outs = [];
+	CoreVal? armsVal = markedVal(node, "matches", "code");
+	for armVal in (armsVal != null ? (asList(armsVal) || [armsVal]) : []) {
+		Core? arm = asCore(armVal);
+		if (arm != null && arm.feature.generated != "unreachable") {
+			outs.push(flow.stmts(stepsOf(arm), cloneClosesEnv(env), arm.word));
+		}
+	}
+	flow.loops.pop();
+	for brk in frame.brkExits {
+		outs.push(brk);
+	}
+	return flow.joinEnvs(outs);
+}
+
+public Map<Local, ClosesState>? closesLoopStmt(ClosesFlow flow, Core node, Map<Local, ClosesState> env) {
+	Feature feat = node.feature;
+	CoreVal? bodyVal = markedVal(node, "loop");
+	Core? body = bodyVal != null ? asCore(bodyVal) : null;
+	Core? cond = loopTestOf(node);
+	Core? step = null;
+	for pair in inOrderOperands(node) {
+		var (p, v) = pair;
+		if (p.takes == "value" && p.guard == true) {
+			step = v;
+			break;
+		}
+	}
+	Map<Local, ClosesState>? cur = null;
+	Map<Local, ClosesState>? before = cloneClosesEnv(env);
+	Vector<Map<Local, ClosesState>?> exits = [];
+	ClosesLoopFrame frame = ClosesLoopFrame(true, flow.loops.length, envKeySet(env));
+	flow.loops.push(frame);
+	while (before != null && !sameClosesEnv(before, cur)) {
+		cur = before;
+		frame.contExits.clear();
+		Map<Local, ClosesState> iterIn = cloneClosesEnv(cur);
+		if (feat.condition != null && cond != null) {
+			flow.expr(cond, iterIn, "");
+			if (!alwaysTruth(cond, true)) {
+				exits.push(flow.applyTruth(iterIn, cond, false));
+			}
+			iterIn = flow.applyTruth(iterIn, cond, true);
+		}
+		Map<Local, ClosesState>? back = body != null ? flow.stmt(body, iterIn, []) : iterIn;
+		Vector<Map<Local, ClosesState>?> contList = [back];
+		for ce in frame.contExits {
+			contList.push(ce);
+		}
+		back = flow.joinEnvs(contList);
+		if (back != null && feat.condition == null && cond != null) {
+			flow.expr(cond, back, "");
+			if (!alwaysTruth(cond, true)) {
+				exits.push(flow.applyTruth(back, cond, false));
+			}
+			back = flow.applyTruth(back, cond, true);
+		} else if (back != null && step != null) {
+			flow.expr(step, back, "");
+		}
+		before = flow.joinEnvs([cur, back]);
+	}
+	flow.loops.pop();
+	for brk in frame.brkExits {
+		exits.push(brk);
+	}
+	return flow.joinEnvs(exits);
+}
+
+public Map<Local, ClosesState>? closesHandlesStmt(ClosesFlow flow, Core node, Map<Local, ClosesState> env) {
+	Vector<CoreVal> vals = node.values || [];
+	CoreVal guardedVal = vals[node.feature.handlesGuarded];
+	Vector<CoreVal> handlers = asList(vals[node.feature.handlesHandlers]) || [];
+	Vector<CoreVal> cleanup = node.feature.handlesCleanup < vals.length ? (asList(vals[node.feature.handlesCleanup]) || []) : [];
+	ClosesHandlerFrame frame = ClosesHandlerFrame(!cleanup.isEmpty, flow.loops.length, envKeySet(env));
+	flow.handlers.push(frame);
+	Core? gCore = asCore(guardedVal);
+	Map<Local, ClosesState>? norm = gCore != null ? flow.stmt(gCore, cloneClosesEnv(env), []) : cloneClosesEnv(env);
+	Vector<(Map<Local, ClosesState>, Word)> caught = frame.errExits.clone();
+	frame.errExits.clear();
+	Vector<Map<Local, ClosesState>?> outs = [norm];
+	if (!handlers.isEmpty) {
+		Vector<Map<Local, ClosesState>?> cEnvs = [];
+		for pair in caught {
+			var (ce, _) = pair;
+			cEnvs.push(ce);
+		}
+		Map<Local, ClosesState> cIn = (!cEnvs.isEmpty ? flow.joinEnvs(cEnvs) : null) || cloneClosesEnv(env);
+		for hVal in handlers {
+			Core? hc = asCore(hVal);
+			if (hc != null) {
+				outs.push(flow.stmts(stepsOf(hc), cloneClosesEnv(cIn), hc.word));
+			}
+		}
+	}
+	Vector<(Map<Local, ClosesState>, Word)> uncaught = [];
+	if (!catchesAll(flow.checker.language, node)) {
+		for pair in caught {
+			uncaught.push(pair);
+		}
+	}
+	for pair in frame.errExits {
+		uncaught.push(pair);
+	}
+	flow.handlers.pop();
+	Map<Local, ClosesState>? normAfter = flow.stmts(cleanup, flow.joinEnvs(outs), node.word);
+	for group in [("err", uncaught), ("ret", frame.retExits), ("brk", frame.brkExits), ("cont", frame.contExits)] {
+		var (kind, items) = group;
+		for pair in items {
+			var (exEnv, exWord) = pair;
+			Map<Local, ClosesState>? finE = flow.stmts(cleanup, cloneClosesEnv(exEnv), node.word);
+			if (finE != null) {
+				flow.emitExit(kind, finE, exWord);
+			}
+		}
+	}
+	return normAfter;
+}
+
+/// Runs `@closes` resource obligation checking on a declaration (`ownership.py:check` closes hook).
+public void checkCloses(Checker checker, Core declaration) {
+	string tag = "@closes";
+	for f in checker.language.features {
+		if (f.closes) {
+			tag = f.label;
+			break;
+		}
+	}
+	FnSig own = checker.table.own;
+	Set<string> genericSet = Set<string>();
+	for (i64 gi = 0; gi < own.generics.length; gi += 1) {
+		genericSet.add(own.generics.keyAt(gi));
+	}
+	Map<string, string> written = {};
+	for (i64 li = 0; li < own.labels.length && li < own.parameters.length; li += 1) {
+		written[own.labels[li]] = own.parameters[li];
+	}
+	Vector<Core> nodes = everyNodesVal(CoreVal.Node(declaration));
+	Vector<Local> closesParams = [];
+	for node in nodes {
+		Vector<CoreVal> vals = node.values || [];
+		if (node.feature.closes && !vals.isEmpty) {
+			Core? v0 = asCore(vals[0]);
+			if (v0 != null && v0.feature.declares.contains("Variable")) {
+				CoreVal? dm = markedVal(v0, "declares");
+				Local? loc = dm != null ? asLocal(dm) : null;
+				if (loc != null) {
+					var (trk, _) = closesTypeInfo(checker.types, loc.typeName);
+					if (trk) {
+						closesParams.push(loc);
+					} else if (!genericSet.has(written[loc.text] || "")) {
+						throw CheckError(node.word, "E0141", f"'{tag}' parameter '{loc.text}' must have a type with '{tag}' functions");
+					}
+				}
+			}
+		}
+	}
+	if (checker.table.isGenerated) {
+		return;
+	}
+	Map<string, Local> fields = ownClosingFields(checker);
+	bool needed = !closesParams.isEmpty || !fields.isEmpty;
+	if (!needed) {
+		for n in nodes {
+			if (n.typeName != null) {
+				var (trk, _) = closesTypeInfo(checker.types, n.typeName);
+				if (trk) {
+					needed = true;
+					break;
+				}
+			}
+			for v in n.values || [] {
+				FnSig? fn = asFn(v);
+				if (fn != null && (fn.closes || !fn.closesParams.isEmpty)) {
+					needed = true;
+					break;
+				}
+			}
+			if (needed) {
+				break;
+			}
+		}
+	}
+	if (!needed) {
+		return;
+	}
+	ClosesFlow flow = ClosesFlow(checker, closesParams, (string? tn) => closesTypeInfo(checker.types, tn), tag, fields);
+	flow.run(declaration);
+}

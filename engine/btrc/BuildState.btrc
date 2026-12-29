@@ -1,0 +1,684 @@
+//! Build options, step/result types, persistent incremental state, no-op check, and body-edit fast path (`build.py`).
+
+import Library.Core.Concurrency.Thread;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, File, Path, Process};
+import Btrcc.CoreAst;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.LoweringPrep;
+import Btrcc.Program;
+import Btrcc.Scheduler;
+import Btrcc.Store;
+import Btrcc.Templates;
+import Btrcc.Toolchain;
+import Btrcc.Tools;
+
+public const i64 STATE_VERSION = 1;
+
+public class BuildOptions {
+	public string specDir = "";
+	public string pkgPath = "";
+	public string outDirArg = "";
+	public string targetName = "";
+	public string processor = "";
+	public string profile = "";
+	public string asKind = "";
+	public string storeDir = "";
+	public i64 jobs = 0;
+	public i64 keepDays = 30;
+	public bool checkOnly = false;
+	public bool emitOnly = false;
+	public bool trace = false;
+
+	public BuildOptions() {}
+
+	public i64 effectiveJobs() {
+		return self.jobs > 0 ? self.jobs : Math.max(1, Thread.cpuCount());
+	}
+}
+
+public struct BuildStep {
+	public const string stage;
+	public const string name;
+	public const bool ran;
+}
+
+public class BuildResult {
+	public Vector<string> diagnostics = [];
+	public string? executable = null;
+	public Vector<string> outputs = [];
+	public string why = "";
+	public Vector<BuildStep> steps = [];
+	public i64 filesRead = 0;
+	public i64 lookups = 0;
+	public f64 elapsedMs = 0.0;
+	public i64 inWorkers = 0;
+	public string targetName = "";
+
+	public BuildResult() {}
+
+	public bool anyRan() {
+		for s in self.steps {
+			if (s.ran) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public i64 ranCount() {
+		i64 n = 0;
+		for s in self.steps {
+			if (s.ran) {
+				n += 1;
+			}
+		}
+		return n;
+	}
+}
+
+public string joinedBuildTag(string a, string b = "", string c = "") {
+	Vector<string> parts = [];
+	if (!a.isEmpty) {
+		parts.push(a);
+	}
+	if (!b.isEmpty) {
+		parts.push(b);
+	}
+	if (!c.isEmpty) {
+		parts.push(c);
+	}
+	return string.join(parts, "-");
+}
+
+public string stateFilePath(string pkgRoot, string targetTag, string profile) {
+	Vector<string> parts = ["btrcc-state"];
+	if (!targetTag.isEmpty) {
+		parts.push(targetTag);
+	}
+	if (!profile.isEmpty) {
+		parts.push(profile);
+	}
+	return Path.joinAll([pkgRoot, "build", f"{string.join(parts, ".")}.json"]);
+}
+
+public string readDefaultTarget(string pkgRoot) {
+	string p = Path.joinAll([pkgRoot, "build", "default-target"]);
+	if (!File.exists(p)) {
+		return "";
+	}
+	try {
+		string t = File.readText(p).trim();
+		return t.length > 0 && t.length < 64 ? t : "";
+	} catch (Error ignore) {
+		return "";
+	}
+}
+
+public void writeIfChangedText(string path, string text) {
+	MemoryRange<u8> bytes = text.toBytes();
+	if (File.exists(path)) {
+		try {
+			MemoryRange<u8> old = File.readBytes(path);
+			if (old.length == bytes.length && SHA256.hashHex(old) == SHA256.hashHex(bytes)) {
+				return;
+			}
+		} catch (Error ignore) {}
+	}
+	atomicWriteBytes(path, bytes);
+}
+
+void collectWatchedBtrc(string dir, string root, Vector<string> out) {
+	if (!File.exists(dir)) {
+		return;
+	}
+	for e in Directory.list(dir) {
+		if (dir == root && e.name == "build") {
+			continue;
+		}
+		if (e.isDirectory && !e.isSymlink) {
+			collectWatchedBtrc(e.path, root, out);
+		} else if (e.isFile && e.name.endsWith(".btrc")) {
+			out.push(Path.relativeTo(e.path, root).replace("\\", "/"));
+		}
+	}
+}
+
+public Vector<string> sortedWatchedBtrc(string root) {
+	Vector<string> out = [];
+	collectWatchedBtrc(root, root, out);
+	out.sort();
+	return out;
+}
+
+public void collectSpecFiles(string dir, Vector<string> out) {
+	if (!File.exists(dir)) {
+		return;
+	}
+	for e in Directory.list(dir) {
+		if (e.isDirectory && !e.isSymlink) {
+			collectSpecFiles(e.path, out);
+		} else if (e.isFile && (e.name.endsWith(".btrd") || e.name.endsWith(".toml"))) {
+			out.push(e.path);
+		}
+	}
+}
+
+bool stampFresh(FileStamp cur, FileStamp prev, i64 savedNanos, bool checkRacy) {
+	if (!cur.sameStat(prev)) {
+		return false;
+	}
+	if (checkRacy) {
+		i64 mtimeNanos = cur.mtimeSec * 1000000000 + i64(cur.mtimeNsec);
+		if (mtimeNanos >= savedNanos) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool mapStampsMatch(Map<string, JSONValue>? savedObj, i64 savedNanos, bool checkRacy) {
+	if (savedObj == null) {
+		return false;
+	}
+	for (i64 i = 0; i < savedObj.length; i += 1) {
+		string p = savedObj.keyAt(i);
+		FileStamp? prev = FileStamp.fromJson(savedObj.valueAt(i));
+		FileStamp? cur = statFile(p);
+		if (prev == null || cur == null || !stampFresh(cur, prev, savedNanos, checkRacy)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool watchedDirsMatch(Map<string, JSONValue>? watchedObj) {
+	if (watchedObj == null) {
+		return false;
+	}
+	for (i64 i = 0; i < watchedObj.length; i += 1) {
+		string root = watchedObj.keyAt(i);
+		Vector<JSONValue>? arr = JSON.asArray(watchedObj.valueAt(i));
+		if (arr == null) {
+			return false;
+		}
+		Vector<string> cur = sortedWatchedBtrc(root);
+		if (cur.length != arr.length) {
+			return false;
+		}
+		for (i64 j = 0; j < cur.length; j += 1) {
+			if (cur[j] != (JSON.asString(arr[j]) || "")) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool envMatches(Map<string, JSONValue>? savedEnvObj) {
+	if (savedEnvObj == null) {
+		return false;
+	}
+	Map<string, string> cur = compilerEnvironment();
+	if (cur.length != savedEnvObj.length) {
+		return false;
+	}
+	for (i64 i = 0; i < cur.length; i += 1) {
+		string k = cur.keyAt(i);
+		if ((JSON.asString(savedEnvObj[k]) || "\u{0}") != cur.valueAt(i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public Map<string, JSONValue>? loadStateJson(string stPath) {
+	if (!File.exists(stPath)) {
+		return null;
+	}
+	try {
+		Map<string, JSONValue>? obj = JSON.asObject(JSON.parse(File.readText(stPath)));
+		if (obj == null || (JSON.asInt(obj["version"]) || 0) != STATE_VERSION) {
+			return null;
+		}
+		return obj;
+	} catch (Error ignore) {
+		return null;
+	}
+}
+
+/// Fast pre-`loadLanguage` no-op check (`build.py:unchanged`).
+public BuildResult? tryNoopBuild(BuildOptions opts, i64 startedNanos, Map<string, JSONValue>? state, string pkgRoot, string storeRoot, string specRoot, string effProfile) {
+	if (state == null || opts.checkOnly || opts.emitOnly || !opts.outDirArg.isEmpty) {
+		return null;
+	}
+	if ((JSON.asString(state["pkgRoot"]) || "") != pkgRoot || (JSON.asString(state["storeRoot"]) || "") != storeRoot || (JSON.asString(state["specRoot"]) || "") != specRoot) {
+		return null;
+	}
+	if ((JSON.asString(state["profile"]) || "") != effProfile || (JSON.asString(state["asKind"]) || "") != opts.asKind) {
+		return null;
+	}
+	i64 savedNanos = JSON.asInt(state["savedNanos"]) || 0;
+	string exePath = realPathOrNorm(Process.executablePath());
+	if ((JSON.asString(state["engineExe"]) || "") != exePath) {
+		return null;
+	}
+	FileStamp? prevEng = FileStamp.fromJson(state["engineStamp"]);
+	FileStamp? curEng = statFile(exePath);
+	if (prevEng == null || curEng == null || !curEng.sameStat(prevEng)) {
+		return null;
+	}
+	if (!envMatches(JSON.asObject(state["compilerEnv"])) || !watchedDirsMatch(JSON.asObject(state["watchedDirs"]))) {
+		return null;
+	}
+	if (!mapStampsMatch(JSON.asObject(state["specStamps"]), savedNanos, true) || !mapStampsMatch(JSON.asObject(state["manifestStamps"]), savedNanos, true)) {
+		return null;
+	}
+	if (!mapStampsMatch(JSON.asObject(state["inputStamps"]), savedNanos, true) || !mapStampsMatch(JSON.asObject(state["outputStamps"]), savedNanos, false)) {
+		return null;
+	}
+	BuildResult res = BuildResult();
+	res.targetName = JSON.asString(state["targetName"]) || "";
+	string? exe = JSON.asString(state["executable"]);
+	if (exe != null && !exe.isEmpty) {
+		res.executable = exe;
+	}
+	res.why = JSON.asString(state["why"]) || "";
+	Vector<JSONValue>? outs = JSON.asArray(state["outputs"]);
+	if (outs != null) {
+		for o in outs {
+			res.outputs.push(JSON.asString(o) || "");
+		}
+	}
+	Vector<JSONValue>? stps = JSON.asArray(state["steps"]);
+	if (stps != null) {
+		for it in stps {
+			Vector<JSONValue>? pair = JSON.asArray(it);
+			if (pair != null && pair.length >= 2) {
+				res.steps.push(BuildStep(JSON.asString(pair[0]) || "", JSON.asString(pair[1]) || "", false));
+			}
+		}
+	}
+	res.elapsedMs = f64(Clock.monotonicNanos() - startedNanos) / 1000000.0;
+	return res;
+}
+
+/// Fast incremental body-edit path: re-checks, re-emits, and re-compiles ONLY changed `.btrc` files when public signatures,
+/// forward declarations, and effect summaries are unchanged, then re-links cached `.o` files.
+public BuildResult? tryBodyEditBuild(BuildOptions opts, i64 startedNanos, Map<string, JSONValue>? state, string pkgRoot, string storeRoot, string specRoot, string effProfile) {
+	if (state == null || opts.checkOnly || opts.emitOnly || !opts.outDirArg.isEmpty || !opts.asKind.isEmpty) {
+		return null;
+	}
+	if ((JSON.asString(state["pkgRoot"]) || "") != pkgRoot || (JSON.asString(state["storeRoot"]) || "") != storeRoot || (JSON.asString(state["specRoot"]) || "") != specRoot) {
+		return null;
+	}
+	if ((JSON.asString(state["profile"]) || "") != effProfile || (JSON.asString(state["asKind"]) || "") != "") {
+		return null;
+	}
+	bool badFlags = (JSON.asBool(state["hasBindings"]) == true) || (JSON.asBool(state["hasTests"]) == true) || (JSON.asBool(state["hasGenerics"]) == true) || (JSON.asBool(state["hasEmbedded"]) == true) || (JSON.asBool(state["hasKeeps"]) == true);
+	if (badFlags) {
+		return null;
+	}
+	ProbedToolchain? tc = ProbedToolchain.fromJson(state["toolchain"]);
+	if (tc == null || !tc.ok) {
+		return null;
+	}
+	i64 savedNanos = JSON.asInt(state["savedNanos"]) || 0;
+	string exePath = realPathOrNorm(Process.executablePath());
+	if ((JSON.asString(state["engineExe"]) || "") != exePath) {
+		return null;
+	}
+	FileStamp? prevEng = FileStamp.fromJson(state["engineStamp"]);
+	FileStamp? curEng = statFile(exePath);
+	if (prevEng == null || curEng == null || !curEng.sameStat(prevEng)) {
+		return null;
+	}
+	if (!envMatches(JSON.asObject(state["compilerEnv"])) || !watchedDirsMatch(JSON.asObject(state["watchedDirs"]))) {
+		return null;
+	}
+	if (!mapStampsMatch(JSON.asObject(state["specStamps"]), savedNanos, true) || !mapStampsMatch(JSON.asObject(state["manifestStamps"]), savedNanos, true)) {
+		return null;
+	}
+	Map<string, JSONValue>? inStamps = JSON.asObject(state["inputStamps"]);
+	Map<string, JSONValue>? modsObj = JSON.asObject(state["modules"]);
+	if (inStamps == null || modsObj == null) {
+		return null;
+	}
+	Vector<string> changedPaths = [];
+	for (i64 i = 0; i < inStamps.length; i += 1) {
+		string p = inStamps.keyAt(i);
+		FileStamp? prev = FileStamp.fromJson(inStamps.valueAt(i));
+		FileStamp? cur = statFile(p);
+		if (prev == null || cur == null) {
+			return null;
+		}
+		if (!stampFresh(cur, prev, savedNanos, true)) {
+			if (!modsObj.has(p)) {
+				return null;
+			}
+			changedPaths.push(p);
+		}
+	}
+	if (changedPaths.isEmpty || changedPaths.length > 4) {
+		return null;
+	}
+	Set<string> changedSet = Set<string>();
+	for cp in changedPaths {
+		changedSet.add(cp);
+	}
+	for (i64 i = 0; i < modsObj.length; i += 1) {
+		string mp = modsObj.keyAt(i);
+		if (changedSet.has(mp)) {
+			continue;
+		}
+		Map<string, JSONValue>? m = JSON.asObject(modsObj.valueAt(i));
+		string op = m != null ? (JSON.asString(m["objPath"]) || "") : "";
+		if (!op.isEmpty && !File.exists(op)) {
+			return null;
+		}
+	}
+	string targetName = JSON.asString(state["targetName"]) || opts.targetName;
+	Language fastLang = loadLanguage(specRoot, targetName, false);
+	prepareLanguage(fastLang);
+	Target fastTgt = loadTarget(fastLang, targetName);
+	Compiler comp = Compiler(specRoot, pkgRoot, targetName, effProfile, storeRoot, opts.processor, fastLang, fastTgt);
+	try {
+		if (!comp.table.diagnostics.isEmpty) {
+			return null;
+		}
+		Set<string> ownPkg = Set<string>();
+		for p in changedPaths {
+			if (comp.table.owner[p] == comp.table.rootPackage) {
+				ownPkg.add(p);
+			}
+		}
+		ShardOutput shard = runShardOnCompiler(comp, changedPaths, ownPkg, false, true);
+		if (!shard.diagnostics.isEmpty || !shard.instances.isEmpty || !shard.entries.isEmpty || !shard.asks.isEmpty || !shard.deferredEmitPaths.isEmpty) {
+			return null;
+		}
+		Vector<CompileUnit> toCompile = [];
+		Map<string, string> updatedCHash = {};
+		Vector<string> cflags = comp.target.flagsOf("compile", effProfile);
+		for p in changedPaths {
+			ModuleMeta? mm = shard.metas[p];
+			Map<string, JSONValue>? prevM = JSON.asObject(modsObj[p]);
+			if (mm == null || prevM == null || mm.hasGenerics || mm.hasForbids || mm.hasEmbedded || mm.hasKeeps || mm.hasTests || mm.isBinding) {
+				return null;
+			}
+			bool prevEntry = JSON.asBool(prevM["hasEntry"]) == true;
+			if (mm.sigHash != (JSON.asString(prevM["sigHash"]) || "") || mm.forwardHash != (JSON.asString(prevM["forwardHash"]) || "") || mm.effectHash != (JSON.asString(prevM["effectHash"]) || "") || mm.hasEntry != prevEntry) {
+				return null;
+			}
+			string cPath = JSON.asString(prevM["cPath"]) || "";
+			string objPath = JSON.asString(prevM["objPath"]) || "";
+			string? rawC = shard.renderedRawC[p];
+			if (rawC == null || cPath.isEmpty || objPath.isEmpty) {
+				return null;
+			}
+			writeIfChangedText(cPath, rawC);
+			string ch = SHA256.hashStringHex(rawC);
+			updatedCHash[p] = ch;
+			if (ch != (JSON.asString(prevM["cHash"]) || "") || !File.exists(objPath)) {
+				string ck = actionKey(JSONValue.Array([
+					JSONValue.Text("btrcc-obj-v1"),
+					JSONValue.Text(tc.compilerKey),
+					JSONValue.Text(comp.target.name),
+					JSONValue.Text(effProfile),
+					JSONValue.Text(mm.modName),
+					JSONValue.Text(ch),
+				]));
+				toCompile.push(CompileUnit(cPath, objPath, mm.modName, ch, [], ck));
+			}
+		}
+		var (_, inWorkers) = compileUnitsParallel(toCompile, comp.store, tc, comp.ccCmd, cflags, opts.effectiveJobs());
+		Vector<string> allObjPaths = [];
+		for (i64 i = 0; i < modsObj.length; i += 1) {
+			Map<string, JSONValue>? m = JSON.asObject(modsObj.valueAt(i));
+			string op = m != null ? (JSON.asString(m["objPath"]) || "") : "";
+			if (!op.isEmpty) {
+				allObjPaths.push(op);
+			}
+		}
+		Vector<JSONValue>? extraObjs = JSON.asArray(state["extraObjPaths"]);
+		if (extraObjs != null) {
+			for eo in extraObjs {
+				string eop = JSON.asString(eo) || "";
+				if (!eop.isEmpty) {
+					allObjPaths.push(eop);
+				}
+			}
+		}
+		Vector<string> extraFlags = [];
+		Vector<JSONValue>? efArr = JSON.asArray(state["extraLinkFlags"]);
+		if (efArr != null) {
+			for ef in efArr {
+				extraFlags.push(JSON.asString(ef) || "");
+			}
+		}
+		string? exeOut = JSON.asString(state["executable"]);
+		if (exeOut == null || exeOut.isEmpty) {
+			return null;
+		}
+		string binName = Path.fileName(exeOut);
+		MemoryRange<u8> linkedBytes = linkObjectsToBytes(comp.target, effProfile, comp.ccCmd, tc.linkCmd, allObjPaths, extraFlags, binName);
+		atomicWriteBytes(exeOut, linkedBytes, true);
+		Map<string, JSONValue> nextIn = {};
+		for (i64 i = 0; i < inStamps.length; i += 1) {
+			string ip = inStamps.keyAt(i);
+			if (changedSet.has(ip)) {
+				FileStamp? ns = statFile(ip);
+				if (ns != null) {
+					nextIn[ip] = ns.toJson();
+				}
+			} else {
+				nextIn[ip] = inStamps.valueAt(i);
+			}
+		}
+		Map<string, JSONValue> nextOut = {};
+		Map<string, JSONValue>? oldOut = JSON.asObject(state["outputStamps"]);
+		if (oldOut != null) {
+			for (i64 i = 0; i < oldOut.length; i += 1) {
+				string op = oldOut.keyAt(i);
+				FileStamp? ns = statFile(op);
+				if (ns != null) {
+					nextOut[op] = ns.toJson();
+				}
+			}
+		}
+		Map<string, JSONValue> nextMods = {};
+		for (i64 i = 0; i < modsObj.length; i += 1) {
+			string mp = modsObj.keyAt(i);
+			if (changedSet.has(mp)) {
+				Map<string, JSONValue>? pm = JSON.asObject(modsObj.valueAt(i));
+				if (pm != null) {
+					Map<string, JSONValue> cm = {};
+					for (i64 k = 0; k < pm.length; k += 1) {
+						cm[pm.keyAt(k)] = pm.valueAt(k);
+					}
+					cm["cHash"] = JSONValue.Text(updatedCHash[mp] || "");
+					nextMods[mp] = JSONValue.Object(cm);
+				}
+			} else {
+				nextMods[mp] = modsObj.valueAt(i);
+			}
+		}
+		state["savedNanos"] = JSONValue.Int(Clock.realtimeNanos());
+		state["inputStamps"] = JSONValue.Object(nextIn);
+		state["outputStamps"] = JSONValue.Object(nextOut);
+		state["modules"] = JSONValue.Object(nextMods);
+		string stPath = stateFilePath(pkgRoot, joinedBuildTag(comp.target.name, opts.processor), effProfile);
+		atomicWriteText(stPath, compactJson(JSONValue.Object(state)));
+		BuildResult res = BuildResult();
+		res.targetName = comp.target.name;
+		res.executable = exeOut;
+		res.filesRead = changedPaths.length;
+		res.lookups = comp.store.lookups;
+		res.inWorkers = inWorkers;
+		for p in changedPaths {
+			ModuleMeta? mm = shard.metas[p];
+			res.steps.push(BuildStep("check", mm != null ? mm.modName : p, true));
+		}
+		for u in toCompile {
+			res.steps.push(BuildStep("compile", u.modName, true));
+		}
+		res.steps.push(BuildStep("link", binName, true));
+		res.elapsedMs = f64(Clock.monotonicNanos() - startedNanos) / 1000000.0;
+		return res;
+	} finally {
+		comp.close();
+	}
+}
+
+public void saveBuildState(Compiler c, BuildOptions opts, string pkgRoot, string storeRoot, string specRoot, string effProfile, ProbedToolchain tc, ShardOutput merged, Vector<string> modules, Map<string, DeclUseKey> allInstances, Map<string, string> modCPath, Map<string, string> modCHash, string objDir, Vector<string> extraObjPaths, Vector<string> extraLinkFlags, string pkgName, BuildResult res) {
+	Map<string, JSONValue> state = {};
+	state["version"] = JSONValue.Int(STATE_VERSION);
+	state["pkgRoot"] = JSONValue.Text(pkgRoot);
+	state["storeRoot"] = JSONValue.Text(storeRoot);
+	state["specRoot"] = JSONValue.Text(specRoot);
+	state["targetName"] = JSONValue.Text(c.target.name);
+	state["profile"] = JSONValue.Text(effProfile);
+	state["asKind"] = JSONValue.Text(opts.asKind);
+	string exeSelf = realPathOrNorm(Process.executablePath());
+	state["engineExe"] = JSONValue.Text(exeSelf);
+	FileStamp? engSt = statFile(exeSelf);
+	state["engineStamp"] = engSt != null ? engSt.toJson() : JSONValue.Null;
+	Map<string, string> cenv = compilerEnvironment();
+	Map<string, JSONValue> cenvObj = {};
+	for (i64 i = 0; i < cenv.length; i += 1) {
+		cenvObj[cenv.keyAt(i)] = JSONValue.Text(cenv.valueAt(i));
+	}
+	state["compilerEnv"] = JSONValue.Object(cenvObj);
+	state["toolchain"] = tc.toJson();
+	state["executable"] = res.executable != null ? JSONValue.Text(res.executable || "") : JSONValue.Null;
+	state["why"] = JSONValue.Text(res.why);
+	Vector<JSONValue> outsArr = [];
+	for o in res.outputs {
+		outsArr.push(JSONValue.Text(o));
+	}
+	state["outputs"] = JSONValue.Array(outsArr);
+	bool anyBind = !c.table.bindingPlans.isEmpty;
+	bool anyTests = false;
+	bool anyGen = !allInstances.isEmpty;
+	bool anyEmb = false;
+	bool anyKeeps = !merged.asks.isEmpty;
+	Map<string, JSONValue> modsObj = {};
+	Map<string, JSONValue> inStamps = {};
+	Map<string, JSONValue> outStamps = {};
+	for path in modules {
+		FileStamp? is = statFile(path);
+		if (is != null) {
+			inStamps[path] = is.toJson();
+		}
+		ModuleMeta? mm = merged.metas[path];
+		if (mm != null) {
+			if (mm.isBinding) {
+				anyBind = true;
+			}
+			if (mm.hasTests) {
+				anyTests = true;
+			}
+			if (mm.hasGenerics) {
+				anyGen = true;
+			}
+			if (mm.hasEmbedded) {
+				anyEmb = true;
+			}
+			if (mm.hasKeeps) {
+				anyKeeps = true;
+			}
+			string cp = modCPath[path] || "";
+			string op = !cp.isEmpty ? Path.join(objDir, f"{mm.modName}.o") : "";
+			if (!cp.isEmpty) {
+				FileStamp? cs = statFile(cp);
+				if (cs != null) {
+					outStamps[cp] = cs.toJson();
+				}
+			}
+			if (!op.isEmpty) {
+				FileStamp? os = statFile(op);
+				if (os != null) {
+					outStamps[op] = os.toJson();
+				}
+			}
+			Map<string, JSONValue> mo = {};
+			mo["modName"] = JSONValue.Text(mm.modName);
+			mo["sigHash"] = JSONValue.Text(mm.sigHash);
+			mo["forwardHash"] = JSONValue.Text(mm.forwardHash);
+			mo["effectHash"] = JSONValue.Text(mm.effectHash);
+			mo["cPath"] = JSONValue.Text(cp);
+			mo["cHash"] = JSONValue.Text(modCHash[path] || "");
+			mo["objPath"] = JSONValue.Text(op);
+			mo["hasEntry"] = JSONValue.Bool(mm.hasEntry);
+			mo["ownerRoot"] = JSONValue.Text(mm.ownerRoot);
+			modsObj[path] = JSONValue.Object(mo);
+		}
+	}
+	if (res.executable != null) {
+		FileStamp? bs = statFile(res.executable || "");
+		if (bs != null) {
+			outStamps[res.executable || ""] = bs.toJson();
+		}
+	}
+	for o in res.outputs {
+		FileStamp? os = statFile(o);
+		if (os != null) {
+			outStamps[o] = os.toJson();
+		}
+	}
+	state["hasBindings"] = JSONValue.Bool(anyBind);
+	state["hasTests"] = JSONValue.Bool(anyTests);
+	state["hasGenerics"] = JSONValue.Bool(anyGen);
+	state["hasEmbedded"] = JSONValue.Bool(anyEmb);
+	state["hasKeeps"] = JSONValue.Bool(anyKeeps);
+	state["modules"] = JSONValue.Object(modsObj);
+	state["inputStamps"] = JSONValue.Object(inStamps);
+	state["outputStamps"] = JSONValue.Object(outStamps);
+	Vector<string> specFiles = [];
+	collectSpecFiles(specRoot, specFiles);
+	Map<string, JSONValue> specStamps = {};
+	for sf in specFiles {
+		FileStamp? st = statFile(sf);
+		if (st != null) {
+			specStamps[sf] = st.toJson();
+		}
+	}
+	state["specStamps"] = JSONValue.Object(specStamps);
+	Map<string, JSONValue> manStamps = {};
+	Map<string, JSONValue> watchedDirs = {};
+	for root in c.table.roots {
+		string mp = Path.join(root, "btrc.toml");
+		FileStamp? ms = statFile(mp);
+		if (ms != null) {
+			manStamps[mp] = ms.toJson();
+		}
+		Vector<JSONValue> relArr = [];
+		for r in sortedWatchedBtrc(root) {
+			relArr.push(JSONValue.Text(r));
+		}
+		watchedDirs[root] = JSONValue.Array(relArr);
+	}
+	state["manifestStamps"] = JSONValue.Object(manStamps);
+	state["watchedDirs"] = JSONValue.Object(watchedDirs);
+	Vector<JSONValue> eoArr = [];
+	for eo in extraObjPaths {
+		eoArr.push(JSONValue.Text(eo));
+	}
+	state["extraObjPaths"] = JSONValue.Array(eoArr);
+	Vector<JSONValue> efArr = [];
+	for ef in extraLinkFlags {
+		efArr.push(JSONValue.Text(ef));
+	}
+	state["extraLinkFlags"] = JSONValue.Array(efArr);
+	Vector<JSONValue> stepArr = [];
+	for s in res.steps {
+		stepArr.push(JSONValue.Array([JSONValue.Text(s.stage), JSONValue.Text(s.name)]));
+	}
+	state["steps"] = JSONValue.Array(stepArr);
+	state["pkgName"] = JSONValue.Text(pkgName);
+	state["savedNanos"] = JSONValue.Int(Clock.realtimeNanos());
+	string stPath = stateFilePath(pkgRoot, joinedBuildTag(c.target.name, opts.processor), effProfile);
+	atomicWriteText(stPath, compactJson(JSONValue.Object(state)));
+}

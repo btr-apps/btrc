@@ -1,27 +1,41 @@
-//! `btrcc`: self-hosted BTRC compiler entrypoint.
+//! `btrcc`: self-hosted BTRC compiler and `btrc-build` CLI entrypoint (`cli.py`).
 
 import Library.Core.Data.JSON;
-import Library.System.{Directory, File, Path, Process};
+import Library.System.{Directory, Env, File, Path, Process};
 import Btrcc.BtrdModel;
-import Btrcc.BuildDriver;
+import Btrcc.BuildState;
 import Btrcc.Grammar;
+import Btrcc.Incremental;
 import Btrcc.LanguageLoader;
 import Btrcc.Languages;
 import Btrcc.Lexer;
+import Btrcc.Libraries;
+import Btrcc.Packages;
 import Btrcc.Parser;
 import Btrcc.Program;
+import Btrcc.Queries;
+import Btrcc.Store;
 import Btrcc.Templates;
+import Btrcc.Toolchain;
+import Btrcc.Tools;
+
+string usageText() {
+	return "usage: btrcc <command> <path...> [options]\n\n" + "Commands:\n" + "  build <pkg>       Build a package's program, or with --as KIND a library for C\n" + "  run <pkg>         Build and run a package, with arguments behind `--`\n" + "  check <pkg>       Type-check a package without C compilation or linking\n" + "  emit <pkg>        Emit target C files into --out DIR (or build/<target>)\n" + "  fmt <path...>     Format source files in place (or verify with --check)\n" + "  test <path...>    Run package tests via tools/btrc-test\n" + "  docs <path...>    Generate Markdown documentation via tools/btrc-docs\n" + "  docs-test <path>  Compile and run fenced doc samples via tools/btrc-docs\n" + "  bind <pkg>        Write native C declarations via tools/declarations\n" + "  add <pkg> ...     Add a package dependency via tools/packages\n" + "  update <pkg> ...  Update package dependencies via tools/packages\n" + "  queries [pkg]     Run JSON-lines IDE/tool query server on stdin/stdout\n" + "  new|watch|bundle|debug|live|lsp|dap  Delegate to tools/*\n\n" + "Options:\n" + "  --jobs N          Parallel workers (default: CPU count)\n" + "  --store DIR       Content-addressed cache directory\n" + "  --keep-days N     Store retention window in days (default: 30)\n" + "  --language DIR    Language .btrd spec directory (alias: --spec)\n" + "  --target NAME     Target platform name\n" + "  --processor NAME  Target CPU architecture\n" + "  --profile NAME    Build profile (default, debug, release, live)\n" + "  --as KIND         Build C library (static or shared)\n" + "  --out DIR         Output directory for emit/build\n" + "  --trace           Print per-job cache/run trace\n";
+}
 
 string findSpecDir(string explicitSpec) {
 	if (!explicitSpec.isEmpty) {
-		return explicitSpec;
+		return realPathOrNorm(explicitSpec);
 	}
-	string cwd = Directory.current();
-	string cur = cwd;
+	string envSpec = Env.get("BTRC_SPEC") || "";
+	if (!envSpec.isEmpty && File.exists(Path.join(envSpec, "schema.btrd"))) {
+		return realPathOrNorm(envSpec);
+	}
+	string cur = Directory.current();
 	for (i64 depth = 0; depth < 8; depth += 1) {
 		string cand = Path.join(cur, "spec");
 		if (File.exists(Path.join(cand, "schema.btrd"))) {
-			return cand;
+			return realPathOrNorm(cand);
 		}
 		string parent = Path.parent(cur);
 		if (parent == cur) {
@@ -29,12 +43,11 @@ string findSpecDir(string explicitSpec) {
 		}
 		cur = parent;
 	}
-	string exeDir = Path.parent(Process.executablePath());
-	cur = exeDir;
+	cur = Path.parent(realPathOrNorm(Process.executablePath()));
 	for (i64 depth = 0; depth < 8; depth += 1) {
 		string cand = Path.join(cur, "spec");
 		if (File.exists(Path.join(cand, "schema.btrd"))) {
-			return cand;
+			return realPathOrNorm(cand);
 		}
 		string parent = Path.parent(cur);
 		if (parent == cur) {
@@ -42,7 +55,32 @@ string findSpecDir(string explicitSpec) {
 		}
 		cur = parent;
 	}
-	throw Error("could not locate spec/schema.btrd; pass --spec <specDir>");
+	throw Error("could not locate spec/schema.btrd; pass --language <specDir>");
+}
+
+string? toolForCommand(string cmd) {
+	if (cmd == "docs" || cmd == "docs-test") {
+		return "btrc-docs";
+	}
+	if (cmd == "test") {
+		return "btrc-test";
+	}
+	if (cmd == "lsp" || cmd == "dap") {
+		return "btrc-editor";
+	}
+	if (cmd == "new" || cmd == "live" || cmd == "watch" || cmd == "debug" || cmd == "bundle") {
+		return "btrc-dev";
+	}
+	return null;
+}
+
+i32 runChildInherited(string program, Vector<string> args, Map<string, string>? env = null) {
+	ChildProcess child = Process.spawn(program, args, env = env);
+	try {
+		return child.wait();
+	} finally {
+		child.close();
+	}
 }
 
 i32 cmdDumpSpec(string specDir, string targetName) {
@@ -128,112 +166,239 @@ i32 cmdDumpParse(string specDir, string filePath) {
 	Vector<JSONValue> items = [];
 	for item in decls {
 		var (tokIdx, node) = item;
-		items.push(JSONValue.Array([
-			JSONValue.Int(tokIdx),
-			astToJson(node),
-		]));
+		items.push(JSONValue.Array([JSONValue.Int(tokIdx), astToJson(node)]));
 	}
 	Console.print(JSON.stringify(JSONValue.Array(items)));
 	return 0;
 }
 
-i32 cmdEmit(string specDir, string pkgPath, string outDirArg, string targetName, string profile) {
-	Compiler comp = Compiler(specDir, pkgPath, targetName, profile);
-	string outDir = outDirArg.isEmpty ? Path.join(Path.join(pkgPath, "build"), comp.target.name) : outDirArg;
-	CompileOutput res = runEmitOrCheck(comp, outDir);
-	if (!res.diagnostics.isEmpty) {
-		for d in res.diagnostics {
-			Console.printError(d);
+i32 cmdBind(BuildOptions opts) {
+	string pkgRoot = realPathOrNorm(opts.pkgPath);
+	Language lang = loadLanguage(opts.specDir);
+	Target tgt = loadTarget(lang, opts.targetName);
+	string storeRoot = !opts.storeDir.isEmpty ? opts.storeDir : defaultStoreDir();
+	ToolSession ts = ToolSession(opts.specDir, storeRoot);
+	try {
+		Vector<string> lines = runBindDeclarations(ts, lang, tgt, storeRoot, pkgRoot, resolveCcCommand(), tgt.flagsOf("compile"));
+		for line in lines {
+			Console.print(line);
 		}
-		return 1;
+		return 0;
+	} finally {
+		ts.close();
 	}
-	return 0;
 }
 
-i32 cmdCheck(string specDir, string pkgPath, string targetName, string profile) {
-	Compiler comp = Compiler(specDir, pkgPath, targetName, profile);
-	CompileOutput res = runEmitOrCheck(comp, null);
-	if (!res.diagnostics.isEmpty) {
-		for d in res.diagnostics {
-			Console.printError(d);
+i32 cmdDependencies(BuildOptions opts, string cmd, Vector<string> words) {
+	string pkgRoot = realPathOrNorm(opts.pkgPath);
+	string storeRoot = !opts.storeDir.isEmpty ? opts.storeDir : defaultStoreDir();
+	ToolSession ts = ToolSession(opts.specDir, storeRoot);
+	try {
+		Vector<string> lines = changePackageDependencies(ts, storeRoot, pkgRoot, cmd, words);
+		for line in lines {
+			Console.print(line);
 		}
-		return 1;
+		return 0;
+	} finally {
+		ts.close();
 	}
-	return 0;
 }
 
-i32 cmdBuild(string specDir, string pkgPath, string outDirArg, string targetName, string profile) {
-	Compiler comp = Compiler(specDir, pkgPath, targetName, profile);
-	string outDir = outDirArg.isEmpty ? Path.join(Path.join(pkgPath, "build"), comp.target.name) : outDirArg;
-	CompileOutput res = buildExecutable(comp, outDir);
-	if (!res.diagnostics.isEmpty) {
-		for d in res.diagnostics {
-			Console.printError(d);
-		}
-		return 1;
+i32 cmdFmt(BuildOptions opts, Vector<string> paths, bool checkFlag) {
+	string storeRoot = !opts.storeDir.isEmpty ? opts.storeDir : defaultStoreDir();
+	string fmtBin = resolveTool(opts.specDir, storeRoot, "formatter");
+	string synPath = formatterSyntaxPath(opts.specDir, storeRoot);
+	Vector<string> args = [synPath];
+	if (checkFlag) {
+		args.push("--check");
 	}
-	string? exe = res.executable;
-	if (exe != null) {
-		Console.print(exe);
+	args.extend(paths);
+	return runChildInherited(fmtBin, args);
+}
+
+i32 cmdDelegatedTool(string cmd, string toolName, BuildOptions opts, Vector<string> toolWords) {
+	string storeRoot = !opts.storeDir.isEmpty ? opts.storeDir : defaultStoreDir();
+	string toolBin = resolveTool(opts.specDir, storeRoot, toolName);
+	Vector<string> args = cmd == "lsp" ? toolWords.sliceFrom(1) : toolWords;
+	Vector<JSONValue> engArr = [
+		JSONValue.Text(realPathOrNorm(Process.executablePath())),
+		JSONValue.Text("--language"),
+		JSONValue.Text(opts.specDir),
+		JSONValue.Text("--store"),
+		JSONValue.Text(realPathOrNorm(storeRoot)),
+	];
+	if (opts.jobs > 0) {
+		engArr.push(JSONValue.Text("--jobs"));
+		engArr.push(JSONValue.Text(f"{opts.jobs}"));
 	}
-	return 0;
+	if (!opts.targetName.isEmpty) {
+		engArr.push(JSONValue.Text("--target"));
+		engArr.push(JSONValue.Text(opts.targetName));
+	}
+	Map<string, string> env = {"BTRC_ENGINE": compactJson(JSONValue.Array(engArr))};
+	return runChildInherited(toolBin, args, env = env);
 }
 
 i32 main(Vector<string> args) {
-	if (args.length < 2) {
-		Console.printError("usage: btrcc <emit|check|build|dump-spec|dump-lex|dump-parse> <path> [--out <dir>] [--target <name>] [--profile <name>] [--spec <dir>]");
-		return 2;
+	if (args.length < 2 || args[1] == "-h" || args[1] == "--help") {
+		Console.print(usageText());
+		return 0;
 	}
-	string cmd = args[1];
-	string specDir = "";
-	string targetName = "";
-	string profile = "";
-	string outDir = "";
+	BuildOptions opts = BuildOptions();
+	bool checkFlag = false;
 	Vector<string> positional = [];
-	i64 i = 2;
+	Vector<string> passthrough = [];
+	Vector<string> toolWords = [];
+	bool sawDashDash = false;
+	i64 i = 1;
 	while (i < args.length) {
 		string a = args[i];
-		if ((a == "--language" || a == "--spec") && i + 1 < args.length) {
-			specDir = args[i + 1];
-			i += 2;
-		} else if (a == "--target" && i + 1 < args.length) {
-			targetName = args[i + 1];
-			i += 2;
-		} else if (a == "--profile" && i + 1 < args.length) {
-			profile = args[i + 1];
-			i += 2;
-		} else if (a == "--out" && i + 1 < args.length) {
-			outDir = args[i + 1];
-			i += 2;
+		if (sawDashDash) {
+			passthrough.push(a);
+			toolWords.push(a);
+			i += 1;
+			continue;
+		}
+		if (a == "--") {
+			sawDashDash = true;
+			toolWords.push(a);
+			i += 1;
+			continue;
+		}
+		string name = a;
+		string? eqVal = null;
+		i64 eq = a.indexOf("=");
+		if (a.startsWith("--") && eq > 0) {
+			name = a.slice(0, eq);
+			eqVal = a.sliceFrom(eq + 1);
+		}
+		if (name == "--language" || name == "--spec") {
+			opts.specDir = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--target") {
+			opts.targetName = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--processor") {
+			opts.processor = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--profile") {
+			opts.profile = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--as") {
+			opts.asKind = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--out") {
+			opts.outDirArg = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--store") {
+			opts.storeDir = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--jobs") {
+			string raw = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i64? parsed = raw.parseI64();
+			if (parsed == null || parsed <= 0) {
+				Console.printError(f"btrcc: --jobs takes a positive integer, not '{raw}'");
+				return 2;
+			}
+			opts.jobs = parsed || 1;
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--keep-days") {
+			string raw = eqVal != null ? (eqVal || "") : (i + 1 < args.length ? args[i + 1] : "");
+			i64? parsed = raw.parseI64();
+			opts.keepDays = parsed || 30;
+			i += eqVal != null ? 1 : 2;
+		} else if (name == "--trace") {
+			opts.trace = true;
+			i += 1;
+		} else if (name == "--check") {
+			checkFlag = true;
+			i += 1;
+		} else if (name == "-h" || name == "--help") {
+			Console.print(usageText());
+			return 0;
 		} else {
 			positional.push(a);
+			toolWords.push(a);
 			i += 1;
 		}
 	}
+	if (positional.isEmpty) {
+		Console.printError("btrcc: give a command");
+		return 2;
+	}
+	string cmd = positional[0];
+	Vector<string> rest = positional.sliceFrom(1);
 	try {
-		string resolvedSpec = findSpecDir(specDir);
+		opts.specDir = findSpecDir(opts.specDir);
+		if (opts.storeDir.isEmpty) {
+			opts.storeDir = defaultStoreDir();
+		}
+		string? delegated = toolForCommand(cmd);
+		if (delegated != null) {
+			return cmdDelegatedTool(cmd, delegated, opts, toolWords);
+		}
 		if (cmd == "dump-spec") {
-			return cmdDumpSpec(resolvedSpec, targetName);
+			return cmdDumpSpec(opts.specDir, opts.targetName);
 		}
-		if (cmd == "dump-lex" && !positional.isEmpty) {
-			return cmdDumpLex(resolvedSpec, positional[0]);
+		if (cmd == "dump-lex" && !rest.isEmpty) {
+			return cmdDumpLex(opts.specDir, rest[0]);
 		}
-		if (cmd == "dump-parse" && !positional.isEmpty) {
-			return cmdDumpParse(resolvedSpec, positional[0]);
+		if (cmd == "dump-parse" && !rest.isEmpty) {
+			return cmdDumpParse(opts.specDir, rest[0]);
 		}
-		if (cmd == "emit" && !positional.isEmpty) {
-			return cmdEmit(resolvedSpec, positional[0], outDir, targetName, profile);
+		if (cmd == "fmt" && !rest.isEmpty) {
+			return cmdFmt(opts, rest, checkFlag);
 		}
-		if (cmd == "check" && !positional.isEmpty) {
-			return cmdCheck(resolvedSpec, positional[0], targetName, profile);
+		if (cmd == "bind" && rest.length == 1) {
+			opts.pkgPath = rest[0];
+			return cmdBind(opts);
 		}
-		if (cmd == "build" && !positional.isEmpty) {
-			return cmdBuild(resolvedSpec, positional[0], outDir, targetName, profile);
+		if ((cmd == "add" || cmd == "update") && !rest.isEmpty) {
+			opts.pkgPath = rest[0];
+			return cmdDependencies(opts, cmd, rest.sliceFrom(1));
 		}
-		Console.printError(f"unknown command or missing path: {cmd}");
+		if (cmd == "queries") {
+			opts.pkgPath = !rest.isEmpty ? realPathOrNorm(rest[0]) : Directory.current();
+			return serveQueries(opts);
+		}
+		if ((cmd == "build" || cmd == "run" || cmd == "check" || cmd == "emit") && rest.length == 1) {
+			opts.pkgPath = rest[0];
+			opts.checkOnly = cmd == "check";
+			opts.emitOnly = cmd == "emit";
+			BuildResult res = runBuild(opts);
+			for d in res.diagnostics {
+				Console.printError(d);
+			}
+			if (opts.trace) {
+				for s in res.steps {
+					string tag = s.ran ? "ran   " : "cached";
+					Console.print(f"{tag}  {s.stage} {s.name}");
+				}
+				Console.print(f"{res.steps.length} jobs, {res.ranCount()} ran ({res.inWorkers} in workers), {res.lookups} looked up, {res.filesRead} files read, {res.elapsedMs} ms");
+			}
+			if (!res.why.isEmpty) {
+				Console.printError(f"btrcc: {res.why}");
+			}
+			if (!res.diagnostics.isEmpty || (!res.why.isEmpty && (!res.outputs.isEmpty || cmd == "run"))) {
+				return 1;
+			}
+			if (cmd == "build" && !opts.outDirArg.isEmpty && res.executable != null) {
+				Console.print(res.executable || "");
+			}
+			if (cmd == "run") {
+				string? exe = res.executable;
+				if (exe == null) {
+					Console.printError("btrcc: this target doesn't produce an executable");
+					return 1;
+				}
+				return runChildInherited(exe, passthrough);
+			}
+			return 0;
+		}
+		Console.printError(f"btrcc: invalid command or arguments: {cmd}");
 		return 2;
 	} catch (Error err) {
-		Console.printError(err.message());
+		Console.printError(f"btrcc: {err.message()}");
 		return 1;
 	}
 }

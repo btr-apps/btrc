@@ -3,6 +3,7 @@
 import Btrcc.BtrdModel;
 import Btrcc.Changes;
 import Btrcc.CheckerState;
+import Btrcc.ClosesControl;
 import Btrcc.CoreAst;
 import Btrcc.DerivedTypes;
 import Btrcc.FlowHelpers;
@@ -532,6 +533,7 @@ public void checkOwnership(Checker checker, Core declaration) {
 		}
 		checkWeakType(checker, typeName, feat.weakCategory, feat.label, node.word);
 	}
+	checkCloses(checker, declaration);
 }
 
 public void readFieldsRewrite(Checker checker, Core declaration) {

@@ -1,0 +1,796 @@
+//! Per-declaration field-mutation facts (`sharing.py:Fields`) and whole-program field-safety query (`sharing.py:unsafe`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.EffectModel;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.Sharing;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+class FieldEntry {
+	public const EffectCallRow ownerKey;
+	public const string name;
+	public const Vector<string> objects;
+	public const string sig;
+
+	public FieldEntry(EffectCallRow ownerKey, string name, Vector<string> objects) {
+		self.ownerKey = ownerKey;
+		self.name = name;
+		self.objects = objects;
+		string objs = string.join(objects, "\u{2}");
+		self.sig = f"{ownerKey.keyStr()}\u{3}{name}\u{3}{objs}";
+	}
+
+	public string pairKey() {
+		return f"{self.ownerKey.keyStr()}\u{3}{self.name}";
+	}
+}
+
+/// Collects thread-sharing field read/write/escape facts for one declaration (`sharing.py:Fields`).
+public class FieldsCollector {
+	const Checker checker;
+	const TypeTable types;
+	const Function<EffectCallRow(string)> releaseFn;
+	const Function<EffectCallRow(Core, FnSig)> calleeFn;
+	const Function<bool(Core)> givenFn;
+	Local? newObj;
+	string? resultType;
+	const bool destroys;
+	Map<Local, Map<string, FieldEntry>> has = {};
+	Map<string, FieldFact> foundMap = {};
+	Map<string, FieldEntry> others = {};
+
+	public FieldsCollector(Checker checker, Core declaration, Function<EffectCallRow(string)> releaseFn, Function<EffectCallRow(Core, FnSig)> calleeFn, Function<bool(Core)> givenFn) {
+		self.checker = checker;
+		self.types = checker.types;
+		self.releaseFn = releaseFn;
+		self.calleeFn = calleeFn;
+		self.givenFn = givenFn;
+		Local? nw = aloneLocal(checker, declaration);
+		self.newObj = nw;
+		self.resultType = checker.table.own.result;
+		bool isDestroys = nw != null && !checker.table.own.isConstructor;
+		self.destroys = isDestroys;
+		Vector<Core> nodes = everyNodesVal(CoreVal.Node(declaration));
+		while (self.learn(nodes)) {}
+		FnSig own = checker.table.own;
+		bool sent = vecHasBoxEffects(checker.language, own.forbids);
+		self.note(CoreVal.Node(declaration), sent, vouchesFn(checker.language, own) && !isDestroys);
+		Set<string> kept = Set<string>();
+		for (i64 i = 0; i < self.has.length; i += 1) {
+			Map<string, FieldEntry> m = self.has.valueAt(i);
+			for (i64 j = 0; j < m.length; j += 1) {
+				kept.add(m.valueAt(j).pairKey());
+			}
+		}
+		Vector<FieldEntry> heldOthers = [];
+		for (i64 i = 0; i < self.others.length; i += 1) {
+			FieldEntry fe = self.others.valueAt(i);
+			if (kept.has(fe.pairKey())) {
+				heldOthers.push(fe);
+			}
+		}
+		self.addFacts(SHARING_HELD, heldOthers);
+	}
+
+	public Vector<FieldFact> facts() {
+		Vector<FieldFact> out = [];
+		for (i64 i = 0; i < self.foundMap.length; i += 1) {
+			out.push(self.foundMap.valueAt(i));
+		}
+		return out;
+	}
+
+	FieldEntry? fieldEntry(Core node) {
+		var f = fieldOfObj(self.types, node);
+		if (f == null || node.typeName == null) {
+			return null;
+		}
+		var (owner, fname) = f;
+		return self.namedEntry(owner, fname, node.typeName || "");
+	}
+
+	FieldEntry namedEntry(string owner, string fname, string tname) {
+		return FieldEntry(self.releaseFn(owner), fname, self.leadsOf(tname));
+	}
+
+	Vector<string> leadsOf(string tname) {
+		Vector<string> out = [];
+		if (self.isOpenType(tname)) {
+			out.push(KEY_GIVEN);
+		}
+		for each in objectTypes(self.types, tname) {
+			if (!self.checker.language.texts.has(each)) {
+				out.push(self.isSentType(each) ? KEY_SENT : self.releaseFn(each).keyStr());
+			}
+		}
+		return out;
+	}
+
+	bool isOpenType(string tname) {
+		Vector<string> todo = [tname];
+		Set<string> seen = Set<string>();
+		seen.add(tname);
+		i64 qi = 0;
+		while (qi < todo.length) {
+			string cur = todo[qi];
+			qi += 1;
+			ResolvedType? rt = self.types.get(cur);
+			if (rt == null) {
+				continue;
+			}
+			if (rt.isTypeParam) {
+				return true;
+			}
+			if (!rt.heap) {
+				for nxt in insideTypes(self.types, rt) {
+					if (!seen.has(nxt)) {
+						seen.add(nxt);
+						todo.push(nxt);
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	bool isSentType(string tname) {
+		ResolvedType? rt = self.types.get(tname);
+		return rt != null && !rt.isUser && hasBoxEffects(self.checker.language, rt.forbids);
+	}
+
+	Map<string, FieldEntry> seenEntries(Map<string, FieldEntry> entries, string? tname, string given = "") {
+		bool reads = isRangeType(self.types, tname) && tname != null && !writableType(self.types, tname);
+		if (reads) {
+			string checkT = !given.isEmpty ? given : (tname || "");
+			ResolvedType? rt = self.types.get(checkT);
+			if (rt != null) {
+				for a in rt.allArgTypes() {
+					if (countedType(self.types, a)) {
+						reads = false;
+						break;
+					}
+				}
+			}
+		}
+		if (!reads) {
+			return entries;
+		}
+		Map<string, FieldEntry> out = {};
+		for (i64 i = 0; i < entries.length; i += 1) {
+			FieldEntry fe = entries.valueAt(i);
+			FieldEntry mapped = FieldEntry(fe.ownerKey, fe.name, [KEY_READS]);
+			out[mapped.sig] = mapped;
+		}
+		return out;
+	}
+
+	Map<string, FieldEntry> sourceOf(CoreVal val) {
+		Vector<CoreVal>? lst = asList(val);
+		if (lst != null) {
+			Map<string, FieldEntry> acc = {};
+			for each in lst {
+				mergeFieldMap(acc, self.sourceOf(each));
+			}
+			return acc;
+		}
+		Local? lv = asLocal(val);
+		if (lv != null) {
+			Local base = lv.source || lv;
+			Map<string, FieldEntry>? m = self.has[base];
+			return m != null ? self.seenEntries(m, lv.typeName) : {};
+		}
+		Core? node = asCore(val);
+		if (node == null || node.values == null || !countedType(self.types, node.typeName)) {
+			return {};
+		}
+		FnSig? fn = calledFn(node);
+		if (fn != null && !fn.exclusive.isEmpty) {
+			return {};
+		}
+		string ntype = node.typeName || "";
+		Vector<string> leads = objectTypes(self.types, ntype);
+		if (!leads.isEmpty && !self.isOpenType(ntype)) {
+			bool allTexts = true;
+			for l in leads {
+				if (!self.checker.language.texts.has(l)) {
+					allTexts = false;
+					break;
+				}
+			}
+			if (allTexts) {
+				return {};
+			}
+		}
+		Map<string, FieldEntry> acc = {};
+		FieldEntry? own = self.fieldEntry(node);
+		if (own != null && !own.objects.isEmpty) {
+			acc[own.sig] = own;
+		}
+		ClosureInfo? cl = node.closure;
+		if (cl != null) {
+			for cap in cl.captures {
+				mergeFieldMap(acc, self.sourceOf(CoreVal.LocalVal(cap)));
+			}
+		}
+		for gm in self.getsEntries(node, node.values || []) {
+			mergeFieldMap(acc, gm);
+		}
+		Map<string, FieldEntry> found = self.seenEntries(acc, ntype);
+		if (self.isItemNode(node)) {
+			Vector<string> itemObjs = [KEY_ITEMS];
+			for l in self.leadsOf(ntype) {
+				itemObjs.push(l);
+			}
+			Map<string, FieldEntry> wrapped = {};
+			for (i64 i = 0; i < found.length; i += 1) {
+				FieldEntry fe = found.valueAt(i);
+				if (fe.objects.length == 1 && fe.objects[0] == KEY_READS) {
+					wrapped[fe.sig] = fe;
+				} else {
+					FieldEntry w = FieldEntry(fe.ownerKey, fe.name, itemObjs);
+					wrapped[w.sig] = w;
+				}
+			}
+			return wrapped;
+		}
+		return found;
+	}
+
+	bool isItemNode(Core node) {
+		FnSig? fn = calledFn(node);
+		if (fn == null || !fn.isObject || !(fn.result || "").startsWith("$")) {
+			return false;
+		}
+		for arg in getsArgs(node) {
+			if (countedType(self.types, arg.typeName)) {
+				for each in objectTypes(self.types, arg.typeName || "") {
+					if (!self.checker.language.texts.has(each)) {
+						return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	Vector<Map<string, FieldEntry>> getsEntries(Core node, Vector<CoreVal> values) {
+		Map<i64, string> argTypes = {};
+		FnSig? fn = calledFn(node);
+		if (fn != null) {
+			Vector<Core> gets = getsArgs(node);
+			for (i64 i = 0; i < gets.length && i < fn.parameters.length; i += 1) {
+				argTypes[gets[i].id] = fn.parameters[i];
+			}
+		}
+		Vector<Map<string, FieldEntry>> out = [];
+		for each in values {
+			Map<string, FieldEntry> acc = {};
+			for one in asList(each) || [each] {
+				Core? oc = asCore(one);
+				string? pt = oc != null ? argTypes[oc.id] : null;
+				if (oc != null && pt != null) {
+					mergeFieldMap(acc, self.seenEntries(self.sourceOf(one), pt, oc.typeName || ""));
+				} else {
+					mergeFieldMap(acc, self.sourceOf(one));
+				}
+			}
+			out.push(acc);
+		}
+		return out;
+	}
+
+	bool learn(Vector<Core> nodes) {
+		i64 before = 0;
+		for (i64 i = 0; i < self.has.length; i += 1) {
+			before += self.has.valueAt(i).length;
+		}
+		for node in nodes {
+			Vector<CoreVal> vals = node.values || [];
+			Vector<Local> to = [];
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < vals.length; pi += 1) {
+				Parameter p = node.feature.parameters[pi];
+				Local? loc = asLocal(vals[pi]);
+				if (loc != null && (p.has("declares") || node.feature.generated == "temporary")) {
+					to.push(loc);
+				}
+			}
+			for assign in node.feature.assigns {
+				var (placeIdx, _) = assign;
+				if (placeIdx < vals.length) {
+					Local? loc = asLocal(vals[placeIdx]) || variableOf(asCore(vals[placeIdx]));
+					if (loc != null) {
+						to.push(loc);
+					}
+				}
+			}
+			if (node.feature.scrutinee != null) {
+				CoreVal? m = markedVal(node, "matches", "code");
+				if (m != null) {
+					for arm in everyNodesVal(m) {
+						for dl in declaredLocals(arm) {
+							to.push(dl);
+						}
+					}
+				}
+			}
+			if (!to.isEmpty) {
+				Map<string, FieldEntry> src = self.sourceOf(CoreVal.List(vals));
+				if (!src.isEmpty) {
+					for each in to {
+						if (countedType(self.types, each.typeName)) {
+							Local base = each.source || each;
+							Map<string, FieldEntry>? cur = self.has[base];
+							if (cur == null) {
+								cur = {};
+								self.has[base] = cur;
+							}
+							mergeFieldMap(cur, src);
+						}
+					}
+				}
+			}
+		}
+		i64 after = 0;
+		for (i64 i = 0; i < self.has.length; i += 1) {
+			after += self.has.valueAt(i).length;
+		}
+		return after > before;
+	}
+
+	void addFacts(string kind, Vector<FieldEntry> entries, EffectCallRow? callee = null) {
+		for fe in entries {
+			string k = kind;
+			Vector<string> objs = fe.objects;
+			if (!objs.isEmpty && objs[0] == KEY_ITEMS) {
+				k = (callee == null && kind == SHARING_OUT) ? SHARING_ITEM : kind;
+				Vector<string> tail = [];
+				for (i64 i = 1; i < objs.length; i += 1) {
+					tail.push(objs[i]);
+				}
+				objs = tail;
+			} else if (objs.length == 1 && objs[0] == KEY_READS) {
+				if (callee != null || kind != SHARING_OUT) {
+					continue;
+				}
+				k = SHARING_SHOWN;
+			}
+			string cKey = callee != null ? callee.keyStr() : k;
+			string fk = f"{fe.ownerKey.keyStr()}\u{3}{fe.name}\u{3}{cKey}\u{3}{string.join(objs, "\u{2}")}";
+			if (!self.foundMap.has(fk)) {
+				self.foundMap[fk] = FieldFact(fe.ownerKey, fe.name, callee != null ? "" : k, objs, callee);
+			}
+		}
+	}
+
+	void addMapFacts(string kind, Map<string, FieldEntry> m, EffectCallRow? callee = null) {
+		Vector<FieldEntry> list = [];
+		for (i64 i = 0; i < m.length; i += 1) {
+			list.push(m.valueAt(i));
+		}
+		self.addFacts(kind, list, callee);
+	}
+
+	void note(CoreVal val, bool sent, bool vouched) {
+		Vector<CoreVal>? lst = asList(val);
+		if (lst != null) {
+			for each in lst {
+				self.note(each, sent, vouched);
+			}
+			return;
+		}
+		Core? node = asCore(val);
+		if (node == null || node.values == null || node.feature.table) {
+			return;
+		}
+		Feature feat = node.feature;
+		FnSig? fn = calledFn(node);
+		ClosureInfo? cl = node.closure;
+		if (feat.callable == "statements" && cl != null) {
+			bool other = hasBoxEffects(self.checker.language, cl.forbids);
+			Local? savedNew = self.newObj;
+			string? savedRes = self.resultType;
+			self.newObj = null;
+			self.resultType = null;
+			CoreVal? body = markedVal(node, "body");
+			if (body != null) {
+				self.note(body, sent || other, vouched || other);
+			}
+			self.newObj = savedNew;
+			self.resultType = savedRes;
+			return;
+		}
+		FieldEntry? own = self.fieldEntry(node);
+		if (own != null) {
+			bool last = self.destroys && (self.newObj != null || !sent);
+			if (sent || self.destroys) {
+				self.addFacts(last ? SHARING_LAST : SHARING_READ, [own]);
+			}
+			Local? rv = variableOf(receiverNode(node));
+			Local? obj = self.checker.objectLocal;
+			if (rv == null || obj == null || rv.uid != obj.uid) {
+				self.others[own.sig] = own;
+			}
+		}
+		Vector<CoreVal> nvals = node.values || [];
+		for idx in changedIndices(node) {
+			if (idx < nvals.length) {
+				self.changePlace(asCore(nvals[idx]), vouched);
+			}
+		}
+		Vector<(FieldEntry, Core, string)> sets = [];
+		for assign in feat.assigns {
+			var (pIdx, vIdx) = assign;
+			if (vIdx != null && pIdx < nvals.length && vIdx < nvals.length) {
+				Core? pc = asCore(nvals[pIdx]);
+				Core? vc = asCore(nvals[vIdx]);
+				if (pc != null && vc != null) {
+					FieldEntry? fe = self.fieldEntry(pc);
+					if (fe != null) {
+						sets.push((fe, vc, pc.typeName || ""));
+					}
+				}
+			}
+		}
+		if (feat.declares.contains("Field")) {
+			CoreVal? retV = markedVal(node, "retains");
+			CoreVal? declV = markedVal(node, "declares");
+			Core? first = retV != null ? asCore(retV) : null;
+			Word? dw = declV != null ? asWord(declV) : null;
+			if (first != null && first.typeName != null && dw != null && self.checker.owner != null) {
+				sets.push((self.namedEntry(self.checker.owner || "", dw.text, first.typeName || ""), first, first.typeName || ""));
+			}
+		}
+		for s in sets {
+			var (fe, vc, tname) = s;
+			bool onlySent = fe.objects.length == 1 && fe.objects[0] == KEY_SENT;
+			self.addMapFacts(SHARING_OUT, self.seenEntries(self.sourceOf(CoreVal.Node(vc)), tname));
+			if (!onlySent && self.givenFn(vc)) {
+				self.addFacts(SHARING_OUT, [fe]);
+			}
+			if (!self.makesValue(vc)) {
+				self.addFacts(SHARING_HELD, [fe]);
+			}
+		}
+		Vector<CoreVal> ordVals = [];
+		for pair in inOrderOperands(node) {
+			var (_, oc) = pair;
+			ordVals.push(CoreVal.Node(oc));
+		}
+		Map<string, FieldEntry> has = {};
+		for gm in self.getsEntries(node, ordVals) {
+			mergeFieldMap(has, gm);
+		}
+		bool isRet = markedVal(node, "result") != null;
+		if ((feat.exits || feat.callable == "apply" || isRet) && self.checker.table.own.exclusive.isEmpty) {
+			Map<string, FieldEntry> gives = feat.exits ? self.sourceOf(CoreVal.List(nvals)) : has;
+			if (isRet) {
+				gives = self.seenEntries(gives, self.resultType);
+			}
+			Vector<FieldEntry> outList = [];
+			for (i64 i = 0; i < gives.length; i += 1) {
+				FieldEntry fe = gives.valueAt(i);
+				bool onlySent = fe.objects.length == 1 && fe.objects[0] == KEY_SENT;
+				if (sent || feat.callable != "apply" || !onlySent) {
+					outList.push(fe);
+				}
+			}
+			self.addFacts(SHARING_OUT, outList);
+		} else if (fn != null && !waitsFn(self.checker.language, fn)) {
+			Vector<FieldEntry> sentList = [];
+			for (i64 i = 0; i < has.length; i += 1) {
+				FieldEntry fe = has.valueAt(i);
+				if (fe.objects.contains(KEY_SENT)) {
+					sentList.push(fe);
+				}
+			}
+			self.addFacts(SHARING_OUT, sentList);
+		}
+		if (feat.callable != "apply" && feat.kind == VALUE_KIND && !vouched && fn != null && !fn.module.isEmpty && !fn.hasNativeNames && fn.tag == null && !vouchesFn(self.checker.language, fn)) {
+			CoreVal? on = null;
+			for v in nvals {
+				if (asCore(v) != null || asLocal(v) != null) {
+					on = v;
+					break;
+				}
+			}
+			bool anyGiven = false;
+			for g in getsArgs(node) {
+				if (self.givenFn(g)) {
+					anyGiven = true;
+					break;
+				}
+			}
+			Map<string, FieldEntry> ownMap = {};
+			if (fn.isObject && !anyGiven) {
+				FieldEntry? of = self.ownedEntry(on);
+				if (of != null && has.has(of.sig)) {
+					ownMap[of.sig] = of;
+				}
+			}
+			Vector<FieldEntry> rest = [];
+			for (i64 i = 0; i < has.length; i += 1) {
+				if (!ownMap.has(has.keyAt(i))) {
+					rest.push(has.valueAt(i));
+				}
+			}
+			self.addFacts("", rest, self.calleeFn(node, fn));
+			self.addMapFacts(SHARING_FILLED, ownMap);
+		}
+		if (!vouched) {
+			for each in filledRanges(self.types, node) {
+				self.changesVal(each);
+			}
+		}
+		for each in nvals {
+			self.note(each, sent, vouched);
+		}
+	}
+
+	FieldEntry? ownedEntry(CoreVal? val) {
+		if (self.newObj == null || val == null) {
+			return null;
+		}
+		Core? c = asCore(val);
+		if (c == null) {
+			return null;
+		}
+		Local? rv = variableOf(receiverNode(c));
+		Local? nw = self.newObj;
+		if (rv != null && nw != null && rv.uid == nw.uid) {
+			return self.fieldEntry(c);
+		}
+		return null;
+	}
+
+	bool makesValue(Core value) {
+		Local? v = variableOf(itselfExpr(self.checker.language, value));
+		if (v != null && self.checker.ownedParams.contains(v)) {
+			return true;
+		}
+		Core src = rcSource(self.types, value);
+		FnSig? fn = calledFn(src);
+		return !src.feature.calls.isEmpty && (fn == null || fn.module.isEmpty || !fn.exclusive.isEmpty || fn.isConstructor);
+	}
+
+	void changesVal(CoreVal value) {
+		Map<string, FieldEntry> found = self.sourceOf(value);
+		FieldEntry? own = self.ownedEntry(value);
+		Vector<FieldEntry> rest = [];
+		for (i64 i = 0; i < found.length; i += 1) {
+			if (own == null || found.keyAt(i) != own.sig) {
+				rest.push(found.valueAt(i));
+			}
+		}
+		self.addFacts(SHARING_CHANGED, rest);
+		if (own != null && found.has(own.sig)) {
+			self.addFacts(SHARING_FILLED, [own]);
+		}
+	}
+
+	void changePlace(Core? placeArg, bool vouched) {
+		Core? place = placeArg;
+		while (!vouched && place != null) {
+			Core? value = receiverNode(place);
+			if (value == null) {
+				return;
+			}
+			ResolvedType? vt = value.typeName != null ? self.types.get(value.typeName) : null;
+			if (vt != null && vt.heap) {
+				Local? vv = variableOf(value);
+				Local? nw = self.newObj;
+				if (nw == null || vv == null || vv.uid != nw.uid) {
+					FieldEntry? fe = self.fieldEntry(place);
+					if (fe != null) {
+						self.addFacts(SHARING_CHANGED, [fe]);
+					}
+					self.changesVal(CoreVal.Node(value));
+				}
+				return;
+			}
+			place = value;
+		}
+	}
+}
+
+void mergeFieldMap(Map<string, FieldEntry> dst, Map<string, FieldEntry> src) {
+	for (i64 i = 0; i < src.length; i += 1) {
+		dst[src.keyAt(i)] = src.valueAt(i);
+	}
+}
+
+public Vector<string> typeArgReleaseKeys(Vector<string> names) {
+	Vector<string> out = [];
+	for nm in names {
+		var (head, args) = splitType(nm);
+		i64 dot = head.lastIndexOf(".");
+		if (dot >= 0) {
+			Vector<string> parts = [head.slice(0, dot), f"{head.sliceFrom(dot + 1)}#", "0"];
+			for a in args {
+				parts.push(a);
+			}
+			out.push(callKeyStr(parts));
+		}
+		for sub in typeArgReleaseKeys(args) {
+			out.push(sub);
+		}
+	}
+	return out;
+}
+
+/// Whole-program query answering whether a type's `@send` code or destructor can observe unsynchronized mutation (`sharing.py:unsafe`).
+public class UnsafeFieldChecker {
+	Map<string, Map<string, Vector<FieldFact>>> fields = {};
+	const Map<string, Vector<string>> below;
+	const Map<string, Vector<string>> above;
+	const Function<bool(string)> writesFn;
+	Map<string, bool> memo = {};
+
+	public UnsafeFieldChecker(Vector<FieldFact> facts, Map<string, Vector<string>> below, Map<string, Vector<string>> above, Function<bool(string)> writesFn) {
+		self.below = below;
+		self.above = above;
+		self.writesFn = writesFn;
+		for f in facts {
+			string tk = f.ownerKey.keyStr();
+			Map<string, Vector<FieldFact>>? fm = self.fields[tk];
+			if (fm == null) {
+				fm = {};
+				self.fields[tk] = fm;
+			}
+			Vector<FieldFact>? fl = fm[f.fieldName];
+			if (fl == null) {
+				fm[f.fieldName] = [f];
+			} else {
+				fl.push(f);
+			}
+		}
+	}
+
+	public bool ask(string typeKey, string fieldName = "") {
+		string mk = f"{typeKey}\u{3}{fieldName}";
+		bool? c = self.memo[mk];
+		if (c != null) {
+			return c;
+		}
+		bool ans = self.compute(typeKey, fieldName);
+		self.memo[mk] = ans;
+		return ans;
+	}
+
+	bool compute(string typeKey, string fieldName) {
+		string shortT = shortKeyOf(typeKey);
+		if (!fieldName.isEmpty) {
+			for k in [typeKey, shortT] {
+				Map<string, Vector<FieldFact>>? fm = self.fields[k];
+				if (fm != null) {
+					for ff in fm[fieldName] || [] {
+						if (ff.callee == null && (ff.kind == SHARING_OUT || ff.kind == SHARING_ITEM)) {
+							return true;
+						}
+					}
+				}
+			}
+			return false;
+		}
+		Vector<(string, bool)> todo = [(typeKey, false)];
+		Set<string> seen = Set<string>();
+		seen.add(f"0:{typeKey}");
+		i64 qi = 0;
+		while (qi < todo.length) {
+			var (each, had) = todo[qi];
+			qi += 1;
+			Vector<string> family = graphReached(graphReached([each], self.below), self.above);
+			for other in family {
+				Vector<Vector<FieldFact>> allUses = [];
+				for k in [other, shortKeyOf(other)] {
+					Map<string, Vector<FieldFact>>? fm = self.fields[k];
+					if (fm != null) {
+						for (i64 fi = 0; fi < fm.length; fi += 1) {
+							allUses.push(fm.valueAt(fi));
+						}
+					}
+				}
+				for uses in allUses {
+					Set<string> kinds = Set<string>();
+					Vector<string> callees = [];
+					for ff in uses {
+						if (ff.callee != null) {
+							callees.push((ff.callee || ff.ownerKey).keyStr());
+						} else {
+							kinds.add(ff.kind);
+						}
+					}
+					bool active = had || kinds.has(SHARING_READ) || (kinds.has(SHARING_LAST) && (kinds.has(SHARING_OUT) || kinds.has(SHARING_SHOWN) || kinds.has(SHARING_ITEM) || each != typeKey));
+					if (!active) {
+						continue;
+					}
+					if (kinds.has(SHARING_CHANGED)) {
+						return true;
+					}
+					if (kinds.has(SHARING_FILLED) && (kinds.has(SHARING_HELD) || kinds.has(SHARING_OUT) || kinds.has(SHARING_ITEM) || (kinds.has(SHARING_LAST) && kinds.has(SHARING_SHOWN)))) {
+						return true;
+					}
+					for ck in callees {
+						if (self.writesFn(ck)) {
+							return true;
+						}
+					}
+					Vector<string> otherArgs = tailArgsOfKey(other);
+					Vector<string> eachArgs = !otherArgs.isEmpty ? otherArgs : tailArgsOfKey(each);
+					for ff in uses {
+						if (ff.callee == null && (ff.kind == SHARING_OUT || ff.kind == SHARING_ITEM)) {
+							bool nextHad = had || ff.kind == SHARING_ITEM;
+							for obj in ff.objects {
+								Vector<string> targets = obj == KEY_GIVEN ? typeArgReleaseKeys(eachArgs) : [obj];
+								for one in targets {
+									string sk = f"{nextHad ? "1" : "0"}:{one}";
+									if (!seen.has(sk)) {
+										seen.add(sk);
+										todo.push((one, nextHad));
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		for pair in todo {
+			var (each, _) = pair;
+			Vector<string> parts = each.split("\u{1}");
+			if (parts.length >= 2 && parts[0].isEmpty && !parts[1].isEmpty) {
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+public string shortKeyOf(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length <= 3) {
+		return key;
+	}
+	return callKeyStr([parts[0], parts[1], parts[2]]);
+}
+
+Vector<string> tailArgsOfKey(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	Vector<string> out = [];
+	for (i64 i = 3; i < parts.length; i += 1) {
+		out.push(parts[i]);
+	}
+	return out;
+}
+
+public Vector<string> graphReached(Vector<string> start, Map<string, Vector<string>> adj) {
+	Vector<string> todo = [];
+	Set<string> seen = Set<string>();
+	for s in start {
+		if (!seen.has(s)) {
+			seen.add(s);
+			todo.push(s);
+		}
+	}
+	i64 qi = 0;
+	while (qi < todo.length) {
+		string cur = todo[qi];
+		qi += 1;
+		for nxt in adj[cur] || [] {
+			if (!seen.has(nxt)) {
+				seen.add(nxt);
+				todo.push(nxt);
+			}
+		}
+	}
+	return todo;
+}

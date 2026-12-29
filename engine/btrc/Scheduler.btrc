@@ -1,0 +1,745 @@
+//! Parallel build scheduler: concurrent frontend checking/emission (`Task<T>.take`) and batched C compilation (`scheduler.py`).
+
+import Library.Core.Concurrency.{Mutex, Task};
+import Library.Core.Data.JSON;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, File, Path};
+import Btrcc.BindGen;
+import Btrcc.BuildDriver;
+import Btrcc.CoreAst;
+import Btrcc.EffectModel;
+import Btrcc.Embedded;
+import Btrcc.Grammar;
+import Btrcc.InterfaceModel;
+import Btrcc.KeepsGraph;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.LoweringPrep;
+import Btrcc.Manifest;
+import Btrcc.Meta;
+import Btrcc.ModuleParser;
+import Btrcc.Parts;
+import Btrcc.Program;
+import Btrcc.Signatures;
+import Btrcc.Store;
+import Btrcc.Templates;
+import Btrcc.Toolchain;
+import Btrcc.Tools;
+import Btrcc.WriterBase;
+
+const i64 DIRECT_BATCH_SIZE = 4;
+
+public class ModuleMeta {
+	public const string path;
+	public const string modName;
+	public const string sigHash;
+	public const string forwardHash;
+	public const string effectHash;
+	public const bool hasEntry;
+	public const bool hasGenerics;
+	public const bool hasForbids;
+	public const bool hasEmbedded;
+	public const bool hasKeeps;
+	public const bool hasTests;
+	public const bool isBinding;
+	public const string ownerRoot;
+	public Vector<string> bindingIncFlags = [];
+
+	public ModuleMeta(string path, string modName, string sigHash, string forwardHash, string effectHash, bool hasEntry, bool hasGenerics, bool hasForbids, bool hasEmbedded, bool hasKeeps, bool hasTests, bool isBinding, string ownerRoot) {
+		self.path = path;
+		self.modName = modName;
+		self.sigHash = sigHash;
+		self.forwardHash = forwardHash;
+		self.effectHash = effectHash;
+		self.hasEntry = hasEntry;
+		self.hasGenerics = hasGenerics;
+		self.hasForbids = hasForbids;
+		self.hasEmbedded = hasEmbedded;
+		self.hasKeeps = hasKeeps;
+		self.hasTests = hasTests;
+		self.isBinding = isBinding;
+		self.ownerRoot = ownerRoot;
+	}
+}
+
+public class ShardOutput {
+	public Vector<string> diagnostics = [];
+	public Vector<DeclEffectSummary> summaries = [];
+	public Vector<DeclUseKey> instances = [];
+	public Map<string, DeclUseKey> instParents = {};
+	public Vector<VtableEntryOut> entries = [];
+	public Set<string> asks = Set<string>();
+	public Map<string, string> renderedRawC = {}; // path -> raw C before `answerQuestions`
+	public Vector<string> deferredEmitPaths = [];
+	public Map<string, Vector<(string, i64)>> modDecls = {};
+	public Map<string, ModuleMeta> metas = {};
+	public Map<string, CheckResult> checkedCache = {};
+	public i64 checkedDecls = 0;
+
+	public ShardOutput() {}
+}
+
+class FrontendDispatch {
+	public bool ready = false;
+	public bool aborted = false;
+	public bool includeTests = false;
+	public bool wantEmit = false;
+	public Vector<string> encodedShards = [];
+	public string ownPkgPathsEncoded = "";
+
+	public FrontendDispatch() {}
+}
+
+public class CompiledObjectOut {
+	public const i64 index;
+	public const MemoryRange<u8> bytes;
+
+	public CompiledObjectOut(i64 index, MemoryRange<u8> bytes) {
+		self.index = index;
+		self.bytes = bytes;
+	}
+}
+
+class CompileWorkerOut {
+	public Vector<CompiledObjectOut> objects = [];
+	public string errorMessage = "";
+
+	public CompileWorkerOut() {}
+}
+
+/// Computes deterministic signature, forward-declaration, and effect hashes for incremental body-edit verification.
+public (string, string, string) computeModuleHashes(Compiler c, string path, ParsedFile pf, Vector<(string, i64)> dlist, Vector<DeclEffectSummary> modSummaries) {
+	StringBuilder sigSb = StringBuilder();
+	for imp in pf.imports {
+		var (imod, _, _) = imp;
+		sigSb.append("I:");
+		sigSb.append(imod);
+		sigSb.append("\n");
+	}
+	for pd in pf.declarations {
+		DeclInterface di = pd.declares;
+		sigSb.append(f"D:{pd.label}:{pd.n}:{pd.access}:{pd.entry}:{pd.owner || ""}:{di.kind}:{di.name || ""}:{di.result || ""}:{di.isConstructor}:{di.isInline}:{di.whole != null}:{di.closes}:{di.overrides}:{di.exported != null}:{di.extendsType || ""}");
+		for gp in di.generics {
+			var (gn, gc) = gp;
+			sigSb.append(f"|G:{gn}:{gc || ""}");
+		}
+		for p in di.parameters {
+			sigSb.append(f"|P:{p}");
+		}
+		for f in di.fields {
+			sigSb.append(f"|F:{f.name}:{f.typeText}:{f.access}:{f.weak}:{f.uninitialized}");
+		}
+		for sf in di.staticFields {
+			sigSb.append(f"|SF:{sf.name}:{sf.typeText}:{sf.access}");
+		}
+		for it in di.implementsTypes {
+			sigSb.append(f"|IM:{it}");
+		}
+		for cp in di.closesParams {
+			sigSb.append(f"|CP:{cp}");
+		}
+		for ef in di.effects {
+			sigSb.append(f"|E:{ef}");
+		}
+		for fb in di.forbids {
+			sigSb.append(f"|FB:{fb}");
+		}
+		for (i64 vi = 0; vi < di.variants.length; vi += 1) {
+			sigSb.append(f"|VR:{di.variants.keyAt(vi)}");
+		}
+		if (di.isInline || di.whole != null || !di.forbids.isEmpty || !di.effects.isEmpty || di.testLimits != null) {
+			sigSb.append("|AST:");
+			sigSb.append(compactJson(astToJson(pd.tree)));
+		}
+		sigSb.append("\n");
+	}
+	StringBuilder fwSb = StringBuilder();
+	for pair in dlist {
+		var (lbl, nn) = pair;
+		ForwardOut? fw = resolvedForward(c, path, lbl, nn, []);
+		if (fw != null) {
+			fwSb.append(f"FW:{lbl}:{nn}:{fw.isInline}\n");
+			for h in fw.includes {
+				fwSb.append("H:");
+				fwSb.append(h);
+				fwSb.append("\n");
+			}
+			for (i64 si = 0; si < fw.sections.length; si += 1) {
+				fwSb.append("S:");
+				fwSb.append(fw.sections.keyAt(si));
+				fwSb.append("=");
+				fwSb.append(fw.sections.valueAt(si));
+				fwSb.append("\n");
+			}
+		}
+	}
+	StringBuilder efSb = StringBuilder();
+	for es in modSummaries {
+		efSb.append(f"ES:{es.module}:{es.label}:{es.n}:{es.root.isLate}:{es.root.vouches}:{es.inners.length}:{es.whens.length}:{es.fields.length}:{es.under.length}:{es.kinds.length}:{es.held.length}:{es.needs.length}");
+		for de in es.root.direct {
+			var (eff, _) = de;
+			efSb.append(f"|OE:{eff}");
+		}
+		for fb in es.root.forbids {
+			efSb.append(f"|F:{fb}");
+		}
+		for ccall in es.root.calls {
+			efSb.append(f"|C:{ccall.module}.{ccall.label}:{ccall.n}:{ccall.flags}");
+		}
+		for vc in es.root.vcalls {
+			efSb.append(f"|VC:{vc.name}:{vc.caught}:{vc.lent}");
+		}
+		for af in es.appFiles {
+			var (fnm, apath, _) = af;
+			efSb.append(f"|AF:{fnm}:{apath}");
+		}
+		efSb.append("\n");
+	}
+	return (SHA256.hashStringHex(sigSb.toString()), SHA256.hashStringHex(fwSb.toString()), SHA256.hashStringHex(efSb.toString()));
+}
+
+/// Checks and (when pure) renders raw C for one shard of modules on `c`.
+public ShardOutput runShardOnCompiler(Compiler c, Vector<string> shardPaths, Set<string> ownPkgPaths, bool includeTests, bool wantEmit) {
+	ShardOutput out = ShardOutput();
+	if (includeTests && c.packageTests.isEmpty) {
+		Vector<(string, ParsedFile)> pairs = [];
+		for (i64 i = 0; i < ownPkgPaths.length; i += 1) {
+			string op = ownPkgPaths.get(i);
+			pairs.push((c.table.modules[op] || "", c.parsePath(op)));
+		}
+		c.packageTests = discoverPackageTests(pairs);
+	}
+	for path in shardPaths {
+		ParsedFile pf = c.parsePath(path);
+		for d in pf.diagnostics {
+			var (line, col, code, msg) = d;
+			out.diagnostics.push(f"{path}:{line}:{col}: error {code}: {msg}");
+		}
+		ModuleScope sc = c.scopeOf(path);
+		for u in sc.unknown {
+			var (line, col, msg) = u;
+			out.diagnostics.push(f"{path}:{line}:{col}: error E0112: {msg}");
+		}
+		if (!pf.diagnostics.isEmpty) {
+			continue;
+		}
+		bool isOwnPkg = ownPkgPaths.has(path);
+		string mod = c.table.modules[path] || "";
+		Vector<(string, i64)> dlist = [];
+		Vector<CheckResult> made = [];
+		Vector<DeclUseKey> ownKeys = [];
+		Vector<DeclEffectSummary> modSummaries = [];
+		bool anyDef = false;
+		bool modHasDiag = false;
+		bool modHasEntries = false;
+		bool modHasEmbedded = false;
+		bool modHasEntry = false;
+		bool modHasGenerics = false;
+		bool modHasForbids = false;
+		bool modHasKeeps = false;
+		bool modHasTests = false;
+		for pd in pf.declarations {
+			if (pd.declares.testLimits != null) {
+				modHasTests = true;
+				if (!isOwnPkg || !includeTests) {
+					continue;
+				}
+			}
+			if (pd.entry) {
+				modHasEntry = true;
+			}
+			if (!pd.declares.generics.isEmpty) {
+				modHasGenerics = true;
+			}
+			if (!pd.declares.forbids.isEmpty || pd.declares.overrides) {
+				modHasForbids = true;
+			}
+			dlist.push((pd.label, pd.n));
+			CheckResult cr = c.checkDecl(path, pd.label, pd.n, []);
+			out.checkedDecls += 1;
+			if (!cr.diagnostics.isEmpty) {
+				modHasDiag = true;
+				for diag in cr.diagnostics {
+					var (tok, code, msg) = diag;
+					i64 ln = lineOfDeclToken(c, path, pd.label, pd.n, tok);
+					out.diagnostics.push(f"{path}:{ln}:1: error {code}: {msg}");
+				}
+			}
+			DeclEffectSummary? es = cr.effectSum;
+			if (es != null) {
+				out.summaries.push(es);
+				modSummaries.push(es);
+			}
+			if (!cr.emitOut.asks.isEmpty) {
+				modHasKeeps = true;
+				for (i64 ai = 0; ai < cr.emitOut.asks.length; ai += 1) {
+					out.asks.add(cr.emitOut.asks.get(ai));
+				}
+			}
+			if (!cr.emitOut.entries.isEmpty) {
+				modHasEntries = true;
+				for e in cr.emitOut.entries {
+					out.entries.push(e);
+				}
+			}
+			DeclUseKey curKey = DeclUseKey(mod, pd.label, pd.n);
+			for u in cr.emitOut.uses {
+				if (!u.types.isEmpty) {
+					modHasGenerics = true;
+					string uk = u.keyString();
+					if (!out.instParents.has(uk)) {
+						out.instances.push(u);
+						out.instParents[uk] = curKey;
+					}
+				}
+			}
+			if (wantEmit && !modHasDiag) {
+				CheckResult copy = CheckResult();
+				copy.emitOut = cr.emitOut;
+				if (!cr.emitOut.definition.isEmpty) {
+					anyDef = true;
+					string defText = resolveLinesInText(c, path, pd.label, pd.n, cr.emitOut.definition);
+					if (!findEmbeddedSpots(defText).isEmpty) {
+						modHasEmbedded = true;
+					}
+					copy.emitOut.definition = defText;
+				}
+				made.push(copy);
+				ownKeys.push(curKey);
+			}
+		}
+		out.modDecls[path] = dlist;
+		if (!modHasDiag) {
+			var (sh, fh, eh) = computeModuleHashes(c, path, pf, dlist, modSummaries);
+			bool isBind = c.table.bindingPlans.has(path);
+			string ownerRoot = c.table.owner[path] || "";
+			ModuleMeta mm = ModuleMeta(path, mod, sh, fh, eh, modHasEntry, modHasGenerics, modHasForbids, modHasEmbedded, modHasKeeps, modHasTests, isBind, ownerRoot);
+			GeneratedBinding? gb = c.generatedBindings[path];
+			if (gb != null) {
+				mm.bindingIncFlags = gb.incFlags.clone();
+			}
+			out.metas[path] = mm;
+			if (wantEmit && anyDef) {
+				if (!modHasEntries && !modHasEmbedded) {
+					out.renderedRawC[path] = assembleFile(c, mod, made, ownKeys, {}, Set<string>(), false);
+				} else {
+					out.deferredEmitPaths.push(path);
+				}
+			}
+		}
+	}
+	for (i64 ci = 0; ci < c.checkCache.length; ci += 1) {
+		out.checkedCache[c.checkCache.keyAt(ci)] = c.checkCache.valueAt(ci);
+	}
+	return out;
+}
+
+i64 countApproxBtrcFiles(string pkgDir) {
+	if (!File.exists(pkgDir) || !File.info(pkgDir).isDirectory) {
+		return 0;
+	}
+	i64 n = 0;
+	for e in Directory.list(pkgDir) {
+		if (e.isFile && e.name.endsWith(".btrc")) {
+			n += 1;
+		}
+	}
+	return n;
+}
+
+public class FrontendRun {
+	@closes public const Compiler compiler;
+	public const ShardOutput merged;
+	public const Vector<string> modules;
+	public const Set<string> ownPkgPaths;
+	public const bool includeTests;
+	public const i64 inWorkers;
+
+	public FrontendRun(@closes Compiler compiler, ShardOutput merged, Vector<string> modules, Set<string> ownPkgPaths, bool includeTests, i64 inWorkers) {
+		self.compiler = compiler;
+		self.merged = merged;
+		self.modules = modules;
+		self.ownPkgPaths = ownPkgPaths;
+		self.includeTests = includeTests;
+		self.inWorkers = inWorkers;
+	}
+
+	@closes @noThrow public void close() {
+		self.compiler.close();
+	}
+}
+
+string hostOnlyTargetName(string explicitTarget) {
+	if (!explicitTarget.isEmpty) {
+		return explicitTarget;
+	}
+	string sys = hostSystemName();
+	if (sys == "Darwin") {
+		return "macos";
+	}
+	if (sys == "Linux") {
+		return "linux";
+	}
+	if (sys == "Windows") {
+		return "windows";
+	}
+	return "";
+}
+
+/// Runs frontend checking and pure-module C rendering across `jobs` parallel workers.
+public FrontendRun runParallelFrontend(string specDir, string pkgPath, string targetName, string profile, string storeDir, string processor, i64 jobs, bool wantEmit) {
+	i64 approx = countApproxBtrcFiles(pkgPath);
+	i64 workerCount = (jobs > 1 && approx >= 4) ? Math.min(jobs, approx) : 1;
+	string fastTarget = hostOnlyTargetName(targetName);
+	Mutex<FrontendDispatch> dispatch = Mutex<FrontendDispatch>(FrontendDispatch());
+	CondVar cond = CondVar();
+	Vector<Task<ShardOutput>> tasks = [];
+	if (workerCount > 1) {
+		for (i64 w = 1; w < workerCount; w += 1) {
+			i64 slot = w - 1;
+			tasks.push(spawn(() => {
+				Language wLang = loadLanguage(specDir, fastTarget, true);
+				prepareLanguage(wLang);
+				Target wTgt = loadTarget(wLang, targetName);
+				bool aborted = false;
+				bool incTests = false;
+				bool emitFlag = false;
+				string myShardEnc = "";
+				string ownEnc = "";
+				MutexGuard<FrontendDispatch> guard = dispatch.lock();
+				while (!guard.value.ready && !guard.value.aborted) {
+					cond.wait(guard);
+				}
+				aborted = guard.value.aborted;
+				incTests = guard.value.includeTests;
+				emitFlag = guard.value.wantEmit;
+				if (!aborted && slot < guard.value.encodedShards.length) {
+					myShardEnc = guard.value.encodedShards[slot];
+					ownEnc = guard.value.ownPkgPathsEncoded;
+				}
+				guard.unlock();
+				if (aborted || myShardEnc.isEmpty) {
+					return ShardOutput();
+				}
+				Vector<string> shardPaths = [];
+				for p in myShardEnc.split("\u{0}") {
+					if (!p.isEmpty) {
+						shardPaths.push(p);
+					}
+				}
+				Set<string> ownSet = Set<string>();
+				for p in ownEnc.split("\u{0}") {
+					if (!p.isEmpty) {
+						ownSet.add(p);
+					}
+				}
+				Compiler wc = Compiler(specDir, pkgPath, targetName, profile, storeDir, processor, wLang, wTgt);
+				try {
+					return runShardOnCompiler(wc, shardPaths, ownSet, incTests, emitFlag);
+				} finally {
+					wc.close();
+				}
+			}));
+		}
+	}
+	bool dispatched = false;
+	try {
+		ShardOutput merged = ShardOutput();
+		Vector<string> modules = [];
+		Set<string> ownPkgPaths = Set<string>();
+		bool includeTests = false;
+		i64 inWorkers = 0;
+		Language mLang = loadLanguage(specDir, fastTarget, true);
+		prepareLanguage(mLang);
+		Target mTgt = loadTarget(mLang, targetName);
+		Compiler mainComp = Compiler(specDir, pkgPath, targetName, profile, storeDir, processor, mLang, mTgt);
+		try {
+			modules = mainComp.discoverReachable();
+			Vector<(string, ParsedFile)> ownPairs = [];
+			Vector<ParsedFile> ownParsed = [];
+			for path in modules {
+				if (mainComp.table.owner[path] == mainComp.table.rootPackage) {
+					ownPkgPaths.add(path);
+					ParsedFile pf = mainComp.parsePath(path);
+					ownParsed.push(pf);
+					ownPairs.push((mainComp.table.modules[path] || "", pf));
+				}
+			}
+			// Pre-generate any native bindings on main thread so workers only hit the warm cache.
+			for (i64 bi = 0; bi < mainComp.table.bindingPlans.length; bi += 1) {
+				mainComp.ensureBinding(mainComp.table.bindingPlans.keyAt(bi));
+			}
+			includeTests = packageListsTests(ownParsed);
+			if (includeTests) {
+				mainComp.packageTests = discoverPackageTests(ownPairs);
+			}
+			Vector<Vector<string>> shards = [];
+			for (i64 s = 0; s < workerCount; s += 1) {
+				shards.push([]);
+			}
+			for (i64 mi = 0; mi < modules.length; mi += 1) {
+				shards[mi % workerCount].push(modules[mi]);
+			}
+			if (workerCount > 1) {
+				MutexGuard<FrontendDispatch> g = dispatch.lock();
+				g.value.includeTests = includeTests;
+				g.value.wantEmit = wantEmit;
+				g.value.ownPkgPathsEncoded = string.join(ownPkgPaths.toVector(), "\u{0}");
+				for (i64 w = 1; w < workerCount; w += 1) {
+					g.value.encodedShards.push(string.join(shards[w], "\u{0}"));
+				}
+				g.value.ready = true;
+				g.unlock();
+				cond.wakeAll();
+				dispatched = true;
+			}
+			merged = runShardOnCompiler(mainComp, shards[0], ownPkgPaths, includeTests, wantEmit);
+			i64 joined = 0;
+			try {
+				for t in tasks {
+					ShardOutput sub = t.take();
+					joined += 1;
+					inWorkers += sub.checkedDecls;
+					for d in sub.diagnostics {
+						merged.diagnostics.push(d);
+					}
+					for s in sub.summaries {
+						merged.summaries.push(s);
+					}
+					for inst in sub.instances {
+						string uk = inst.keyString();
+						if (!merged.instParents.has(uk)) {
+							merged.instances.push(inst);
+							DeclUseKey? par = sub.instParents[uk];
+							if (par != null) {
+								merged.instParents[uk] = par;
+							}
+						}
+					}
+					for e in sub.entries {
+						merged.entries.push(e);
+					}
+					for (i64 ai = 0; ai < sub.asks.length; ai += 1) {
+						merged.asks.add(sub.asks.get(ai));
+					}
+					for (i64 ri = 0; ri < sub.renderedRawC.length; ri += 1) {
+						merged.renderedRawC[sub.renderedRawC.keyAt(ri)] = sub.renderedRawC.valueAt(ri);
+					}
+					for dp in sub.deferredEmitPaths {
+						merged.deferredEmitPaths.push(dp);
+					}
+					for (i64 di = 0; di < sub.modDecls.length; di += 1) {
+						merged.modDecls[sub.modDecls.keyAt(di)] = sub.modDecls.valueAt(di);
+					}
+					for (i64 mmi = 0; mmi < sub.metas.length; mmi += 1) {
+						merged.metas[sub.metas.keyAt(mmi)] = sub.metas.valueAt(mmi);
+					}
+					for (i64 cci = 0; cci < sub.checkedCache.length; cci += 1) {
+						string cck = sub.checkedCache.keyAt(cci);
+						if (!mainComp.checkCache.has(cck)) {
+							mainComp.checkCache[cck] = sub.checkedCache.valueAt(cci);
+						}
+					}
+				}
+			} catch (IError takeErr) {
+				for (i64 ti = joined; ti < tasks.length; ti += 1) {
+					try {
+						tasks[ti].join();
+					} catch (IError ignore) {}
+				}
+				throw takeErr;
+			}
+		} catch (IError mcErr) {
+			mainComp.close();
+			throw mcErr;
+		}
+		return FrontendRun(mainComp, merged, modules, ownPkgPaths, includeTests, inWorkers);
+	} catch (IError err) {
+		if (workerCount > 1 && !dispatched) {
+			MutexGuard<FrontendDispatch> g = dispatch.lock();
+			g.value.aborted = true;
+			g.unlock();
+			cond.wakeAll();
+			for t in tasks {
+				try {
+					t.join();
+				} catch (IError ignore) {}
+			}
+		}
+		throw err;
+	}
+}
+
+string encodeStringListJson(Vector<string> items) {
+	Vector<JSONValue> arr = [];
+	for s in items {
+		arr.push(JSONValue.Text(s));
+	}
+	return compactJson(JSONValue.Array(arr));
+}
+
+Vector<string> decodeStringListJson(string text) {
+	Vector<JSONValue>? arr = JSON.asArray(JSON.parse(text));
+	Vector<string> out = [];
+	if (arr != null) {
+		for it in arr {
+			out.push(JSON.asString(it) || "");
+		}
+	}
+	return out;
+}
+
+/// Compiles C units in parallel batches with `ActionStore` `.o` caching. Returns `(ranCount, inWorkers)`.
+public (i64, i64) compileUnitsParallel(Vector<CompileUnit> units, ActionStore store, ProbedToolchain tc, Vector<string> ccCmd, Vector<string> cflags, i64 jobs) {
+	Vector<i64> missIndices = [];
+	for (i64 i = 0; i < units.length; i += 1) {
+		CompileUnit u = units[i];
+		MemoryRange<u8>? hit = !u.cacheKey.isEmpty ? store.find(u.cacheKey) : null;
+		if (hit != null) {
+			atomicWriteBytes(u.objPath, hit);
+		} else {
+			missIndices.push(i);
+		}
+	}
+	if (missIndices.isEmpty) {
+		return (0, 0);
+	}
+	// Group misses into batches: up to `DIRECT_BATCH_SIZE` when direct compiler is available and no extra flags.
+	Vector<Vector<i64>> batches = [];
+	Vector<i64> curBatch = [];
+	bool canBatch = tc.compileCmd != null;
+	for idx in missIndices {
+		CompileUnit u = units[idx];
+		if (!canBatch || !u.extraFlags.isEmpty) {
+			if (!curBatch.isEmpty) {
+				batches.push(curBatch);
+				curBatch = [];
+			}
+			batches.push([idx]);
+		} else {
+			curBatch.push(idx);
+			if (curBatch.length >= DIRECT_BATCH_SIZE) {
+				batches.push(curBatch);
+				curBatch = [];
+			}
+		}
+	}
+	if (!curBatch.isEmpty) {
+		batches.push(curBatch);
+	}
+	if (jobs <= 1 || batches.length <= 1) {
+		for b in batches {
+			Vector<CompileUnit> bus = [];
+			for idx in b {
+				bus.push(units[idx]);
+			}
+			Vector<MemoryRange<u8>> made = compileCBatch(bus, ccCmd, cflags, tc.compileCmd);
+			for (i64 j = 0; j < b.length; j += 1) {
+				CompileUnit u = units[b[j]];
+				atomicWriteBytes(u.objPath, made[j]);
+				if (!u.cacheKey.isEmpty) {
+					store.put(u.cacheKey, made[j]);
+				}
+			}
+		}
+		return (missIndices.length, 0);
+	}
+	i64 workerCount = Math.min(jobs, batches.length);
+	Vector<Vector<Vector<i64>>> workerBatches = [];
+	for (i64 w = 0; w < workerCount; w += 1) {
+		workerBatches.push([]);
+	}
+	for (i64 bi = 0; bi < batches.length; bi += 1) {
+		workerBatches[bi % workerCount].push(batches[bi]);
+	}
+	string ccJson = encodeStringListJson(ccCmd);
+	string cflagsJson = encodeStringListJson(cflags);
+	Vector<string>? dc = tc.compileCmd;
+	string directJson = dc != null ? encodeStringListJson(dc) : "";
+	Vector<Task<CompileWorkerOut>> tasks = [];
+	for (i64 w = 0; w < workerCount; w += 1) {
+		Vector<JSONValue> wbJson = [];
+		for b in workerBatches[w] {
+			Vector<JSONValue> bArr = [];
+			for idx in b {
+				CompileUnit u = units[idx];
+				Vector<JSONValue> efArr = [];
+				for ef in u.extraFlags {
+					efArr.push(JSONValue.Text(ef));
+				}
+				bArr.push(JSONValue.Array([
+					JSONValue.Int(idx),
+					JSONValue.Text(u.cPath),
+					JSONValue.Text(u.objPath),
+					JSONValue.Text(u.modName),
+					JSONValue.Array(efArr),
+				]));
+			}
+			wbJson.push(JSONValue.Array(bArr));
+		}
+		string payload = compactJson(JSONValue.Array(wbJson));
+		tasks.push(spawn(() => {
+			CompileWorkerOut res = CompileWorkerOut();
+			try {
+				Vector<string> wCc = decodeStringListJson(ccJson);
+				Vector<string> wCflags = decodeStringListJson(cflagsJson);
+				Vector<string>? wDirect = !directJson.isEmpty ? decodeStringListJson(directJson) : null;
+				Vector<JSONValue>? bList = JSON.asArray(JSON.parse(payload));
+				if (bList != null) {
+					for bVal in bList {
+						Vector<JSONValue>? itemArr = JSON.asArray(bVal);
+						if (itemArr == null) {
+							continue;
+						}
+						Vector<i64> idxs = [];
+						Vector<CompileUnit> bus = [];
+						for it in itemArr {
+							Vector<JSONValue>? row = JSON.asArray(it);
+							if (row == null || row.length < 5) {
+								continue;
+							}
+							i64 uidx = JSON.asInt(row[0]) || 0;
+							string cp = JSON.asString(row[1]) || "";
+							string op = JSON.asString(row[2]) || "";
+							string mn = JSON.asString(row[3]) || "";
+							Vector<string> ef = [];
+							Vector<JSONValue>? efList = JSON.asArray(row[4]);
+							if (efList != null) {
+								for ev in efList {
+									ef.push(JSON.asString(ev) || "");
+								}
+							}
+							idxs.push(uidx);
+							bus.push(CompileUnit(cp, op, mn, "", ef, ""));
+						}
+						Vector<MemoryRange<u8>> made = compileCBatch(bus, wCc, wCflags, wDirect);
+						for (i64 j = 0; j < idxs.length && j < made.length; j += 1) {
+							res.objects.push(CompiledObjectOut(idxs[j], made[j]));
+						}
+					}
+				}
+			} catch (Error err) {
+				res.errorMessage = err.message();
+			}
+			return res;
+		}));
+	}
+	string? firstErr = null;
+	for t in tasks {
+		CompileWorkerOut wout = t.take();
+		if (!wout.errorMessage.isEmpty && firstErr == null) {
+			firstErr = wout.errorMessage;
+		}
+		for obj in wout.objects {
+			CompileUnit u = units[obj.index];
+			atomicWriteBytes(u.objPath, obj.bytes);
+			if (!u.cacheKey.isEmpty) {
+				store.put(u.cacheKey, obj.bytes);
+			}
+		}
+	}
+	if (firstErr != null) {
+		throw BuildError("E0900", firstErr);
+	}
+	return (missIndices.length, missIndices.length);
+}

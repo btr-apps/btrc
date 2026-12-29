@@ -1,10 +1,12 @@
-"""Differential parity tests verifying the self-hosted `btrcc` compiler (`engine/btrc`)
+"""Differential parity & self-hosting bootstrap tests verifying `btrcc` (`engine/btrc`)
 against `btrcpy` (`engine/python/btrc`):
   - `.btrd` spec/target loading parity (`dump-spec`)
   - Spec-driven lexer and parser parity (`dump-lex`, `dump-parse`) on corpus, stdlib, and compiler sources
-  - Byte-for-byte emitted C parity (`btrcc_bytes == btrcpy_bytes`) on corpus packages and a comprehensive
-    pure-BTRC feature fixture
-  - End-to-end `btrcc build` executable stdout/exit-code parity and `btrcc check` diagnostic behavior.
+  - Byte-for-byte emitted C parity (`btrcc_bytes == btrcpy_bytes`) on corpus packages, a comprehensive
+    pure-BTRC feature fixture, `Library.Crypto`, and `Library.System` (including native bindings)
+  - Whole-program Stage 2 diagnostic parity (`@closes` E0141, cross-module `@forbids` E0136, `@exclusive` E0148)
+  - CLI `run`, incremental `no-op`, and incremental `body edit` verification
+  - Full Stage-1 -> Stage-2 -> Stage-3 self-hosting bootstrap with byte-for-byte C identity.
 """
 
 import json
@@ -24,6 +26,7 @@ from btrc import build, lexer, loader, parser, templates  # noqa: E402
 HOST_TARGET = "macos" if sys.platform == "darwin" else ("windows" if sys.platform == "win32" else "linux")
 SPEC_DIR = ROOT / "spec"
 CORPUS_DIR = ROOT / "tests" / "corpus"
+BUILD_JOBS = min(8, os.cpu_count() or 4)
 
 RICH_FEATURE_TOML = """\
 [package]
@@ -218,7 +221,8 @@ i32 main() {
 
 def _collect_c_files(directory: Path) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
-    for root, _, files in os.walk(directory):
+    for root, dirs, files in os.walk(directory):
+        dirs[:] = [d for d in dirs if d not in ("objects", "bin", "lib", "bindings")]
         for name in files:
             if name.endswith((".c", ".h")):
                 full = Path(root) / name
@@ -242,16 +246,24 @@ class BtrccParityTests(unittest.TestCase):
         cls.tmp_root = Path(cls._tmp.name)
         cls.store_dir = cls.tmp_root / "store"
         cls.store_dir.mkdir()
-        btrcc_copy = cls.tmp_root / "Btrcc"
+        cls.btrcc_src_copy = cls.tmp_root / "Btrcc"
         shutil.copytree(
             ROOT / "engine" / "btrc",
-            btrcc_copy,
+            cls.btrcc_src_copy,
             ignore=shutil.ignore_patterns("build", ".DS_Store"),
         )
-        res = build.build(str(btrcc_copy), str(cls.store_dir), jobs=4, target=HOST_TARGET)
+        res = build.build(
+            str(cls.btrcc_src_copy),
+            str(cls.store_dir),
+            jobs=BUILD_JOBS,
+            target=HOST_TARGET,
+            profile="release",
+        )
         assert res is not None and not res.diagnostics, f"btrcpy failed to build engine/btrc: {res}"
-        assert res.executable and Path(res.executable).exists(), "missing Btrcc executable"
+        assert res.executable and Path(res.executable).exists(), "missing Stage-1 Btrcc executable"
         cls.btrcc_bin = Path(res.executable)
+        cls.stage1_py_c = _collect_c_files(cls.btrcc_src_copy / "build" / f"{HOST_TARGET}-release")
+        assert len(cls.stage1_py_c) > 0, "btrcpy emitted no C files for engine/btrc"
         cls.language = loader.load(SPEC_DIR)
         cls.language.grammar = parser.Grammar(cls.language)
 
@@ -259,13 +271,26 @@ class BtrccParityTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
-    def _run_btrcc(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def _run_bin(self, binary: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(self.btrcc_bin), *args, "--spec", str(SPEC_DIR)],
+            [str(binary), *args, "--spec", str(SPEC_DIR), "--store", str(self.store_dir)],
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def _run_btrcc(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self._run_bin(self.btrcc_bin, *args)
+
+    def _assert_c_maps_identical(self, label: str, expected: dict[str, bytes], actual: dict[str, bytes]) -> None:
+        self.assertEqual(sorted(actual.keys()), sorted(expected.keys()), f"file set mismatch for {label}")
+        self.assertGreater(len(expected), 0, f"no C files emitted for {label}")
+        for rel, exp_bytes in expected.items():
+            self.assertEqual(
+                actual[rel],
+                exp_bytes,
+                f"byte mismatch in {label}/{rel} (expected={len(exp_bytes)}B vs actual={len(actual[rel])}B)",
+            )
 
     def _assert_byte_identical_package(self, pkg_src: Path, run_exec: bool = False) -> None:
         work = Path(tempfile.mkdtemp(dir=self.tmp_root, prefix=f"pkg-{pkg_src.name}-"))
@@ -273,28 +298,25 @@ class BtrccParityTests(unittest.TestCase):
         cc_emit = work / "cc_emit"
         shutil.copytree(pkg_src, py_pkg, ignore=shutil.ignore_patterns("build", ".DS_Store"))
 
-        py_res = build.build(str(py_pkg), str(self.store_dir), jobs=4, target=HOST_TARGET)
+        py_res = build.build(str(py_pkg), str(self.store_dir), jobs=BUILD_JOBS, target=HOST_TARGET)
         self.assertIsNotNone(py_res)
         self.assertEqual(py_res.diagnostics, [], f"btrcpy failed on {pkg_src.name}: {py_res.diagnostics}")
 
-        cc_res = self._run_btrcc("emit", str(pkg_src), "--out", str(cc_emit), "--target", HOST_TARGET)
+        cc_res = self._run_btrcc(
+            "emit", str(py_pkg), "--out", str(cc_emit), "--target", HOST_TARGET, "--jobs", str(BUILD_JOBS)
+        )
         self.assertEqual(cc_res.returncode, 0, f"btrcc emit failed on {pkg_src.name}:\n{cc_res.stderr}")
 
         py_c = _collect_c_files(py_pkg / "build" / HOST_TARGET)
         cc_c = _collect_c_files(cc_emit)
-        self.assertEqual(sorted(cc_c.keys()), sorted(py_c.keys()), f"file set mismatch for {pkg_src.name}")
-        self.assertGreater(len(py_c), 0, f"no C files emitted for {pkg_src.name}")
-        for rel, expected_bytes in py_c.items():
-            self.assertEqual(
-                cc_c[rel],
-                expected_bytes,
-                f"byte mismatch in {pkg_src.name}/{rel} (py={len(expected_bytes)}B vs cc={len(cc_c[rel])}B)",
-            )
+        self._assert_c_maps_identical(pkg_src.name, py_c, cc_c)
 
         if run_exec:
             self.assertTrue(py_res.executable, f"expected executable from btrcpy for {pkg_src.name}")
             cc_build_dir = work / "cc_build"
-            b_res = self._run_btrcc("build", str(pkg_src), "--out", str(cc_build_dir), "--target", HOST_TARGET)
+            b_res = self._run_btrcc(
+                "build", str(py_pkg), "--out", str(cc_build_dir), "--target", HOST_TARGET, "--jobs", str(BUILD_JOBS)
+            )
             self.assertEqual(b_res.returncode, 0, f"btrcc build failed on {pkg_src.name}:\n{b_res.stderr}")
             cc_exe = Path(b_res.stdout.strip())
             self.assertTrue(cc_exe.exists(), f"missing btrcc executable at {cc_exe}")
@@ -370,6 +392,11 @@ class BtrccParityTests(unittest.TestCase):
         (pkg / "Program.btrc").write_text(RICH_FEATURE_SOURCE)
         self._assert_byte_identical_package(pkg, run_exec=True)
 
+    def test_stdlib_crypto_and_system_byte_identical_c(self) -> None:
+        for pkg_rel in ("stdlib/Crypto", "stdlib/System"):
+            with self.subTest(package=pkg_rel):
+                self._assert_byte_identical_package(ROOT / pkg_rel, run_exec=False)
+
     def test_check_subcommand_ok_and_error(self) -> None:
         ok = self._run_btrcc("check", str(CORPUS_DIR / "Hello"), "--target", HOST_TARGET)
         self.assertEqual(ok.returncode, 0, ok.stderr)
@@ -377,10 +404,152 @@ class BtrccParityTests(unittest.TestCase):
         bad_pkg = self.tmp_root / "BadCheck"
         bad_pkg.mkdir()
         (bad_pkg / "btrc.toml").write_text('[package]\nname = "BadCheck"\n')
-        (bad_pkg / "Program.btrc").write_text('i32 main() {\n\ti32 x = true;\n\treturn x;\n}\n')
+        (bad_pkg / "Program.btrc").write_text("i32 main() {\n\ti32 x = true;\n\treturn x;\n}\n")
         bad = self._run_btrcc("check", str(bad_pkg), "--target", HOST_TARGET)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("E0103", bad.stderr)
+
+    def test_stage2_whole_program_diagnostics_parity(self) -> None:
+        cases = [
+            (
+                "ClosesLeak",
+                "E0141",
+                {
+                    "btrc.toml": '[package]\nname = "ClosesLeak"\n',
+                    "Program.btrc": "class Res {\n\tpublic Res() {}\n\t@closes public void close() {}\n}\nvoid main() {\n\tRes r = Res();\n}\n",
+                },
+            ),
+            (
+                "CrossForbids",
+                "E0136",
+                {
+                    "btrc.toml": '[package]\nname = "CrossForbids"\nstdlib = ["Library.Core"]\n',
+                    "Helper.btrc": 'public void fail() {\n\tthrow Error("boom");\n}\n',
+                    "Program.btrc": "import CrossForbids.Helper;\n@noThrow void caller() {\n\tfail();\n}\nvoid main() {\n\tcaller();\n}\n",
+                },
+            ),
+            (
+                "GuardEscape",
+                "E0148",
+                {
+                    "btrc.toml": '[package]\nname = "GuardEscape"\nstdlib = ["Library.Core"]\n',
+                    "Program.btrc": "import Library.Core.Concurrency.Mutex;\nVector<i64> leak(Mutex<Vector<i64>> m) {\n\tMutexGuard<Vector<i64>> g = m.lock();\n\treturn g.value;\n}\nvoid main() {\n\tMutex<Vector<i64>> m = Mutex<Vector<i64>>([1]);\n\tConsole.print(leak(m).length);\n}\n",
+                },
+            ),
+        ]
+        for name, expected_code, files in cases:
+            with self.subTest(case=name, code=expected_code):
+                pkg = self.tmp_root / f"diag-{name}"
+                pkg.mkdir()
+                for fname, content in files.items():
+                    (pkg / fname).write_text(content)
+                py_res = build.build(str(pkg), str(self.store_dir), jobs=2, target=HOST_TARGET, check_only=True)
+                self.assertTrue(
+                    any(expected_code in d for d in py_res.diagnostics),
+                    f"expected btrcpy {expected_code} for {name}, got {py_res.diagnostics}",
+                )
+                cc_res = self._run_btrcc("check", str(pkg), "--target", HOST_TARGET)
+                self.assertNotEqual(cc_res.returncode, 0, f"btrcc unexpectedly accepted {name}")
+                self.assertIn(expected_code, cc_res.stderr, f"expected btrcc {expected_code}, got:\n{cc_res.stderr}")
+
+    def test_cli_run_incremental_noop_and_body_edit(self) -> None:
+        # 1. `btrcc run` on Hello (compare against btrcpy)
+        hello_copy = self.tmp_root / "HelloRun"
+        shutil.copytree(CORPUS_DIR / "Hello", hello_copy, ignore=shutil.ignore_patterns("build", ".DS_Store"))
+        py_hello = build.build(str(hello_copy), str(self.store_dir), jobs=2, target=HOST_TARGET)
+        self.assertIsNotNone(py_hello)
+        self.assertEqual(py_hello.diagnostics, [])
+        py_out = subprocess.run([py_hello.executable], capture_output=True, text=True, check=True)
+        run_res = self._run_btrcc("run", str(hello_copy), "--target", HOST_TARGET, "--jobs", str(BUILD_JOBS))
+        self.assertEqual(run_res.returncode, 0, run_res.stderr)
+        self.assertEqual(run_res.stdout, py_out.stdout)
+
+        # 2. Incremental no-op and body edit on a multi-module package
+        inc_pkg = self.tmp_root / "IncPkg"
+        inc_pkg.mkdir()
+        (inc_pkg / "btrc.toml").write_text('[package]\nname = "IncPkg"\n')
+        for idx in range(6):
+            lines = [f"import IncPkg.M{idx - 1};", ""] if idx else []
+            call = f"f{idx - 1}(x)" if idx else "x + 10"
+            lines += [f"public i32 f{idx}(i32 x) {{", f"\treturn {call};", "}", ""]
+            if idx == 5:
+                lines += ["void main() {", "\tConsole.print(f5(1));", "}", ""]
+            (inc_pkg / f"M{idx}.btrc").write_text("\n".join(lines))
+
+        cold = self._run_btrcc("build", str(inc_pkg), "--target", HOST_TARGET, "--jobs", str(BUILD_JOBS), "--trace")
+        self.assertEqual(cold.returncode, 0, cold.stderr)
+        exe = inc_pkg / "build" / "bin" / HOST_TARGET / "IncPkg"
+        self.assertTrue(exe.exists())
+        out1 = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+        self.assertEqual(out1.stdout.strip(), "11")
+
+        noop = self._run_btrcc("build", str(inc_pkg), "--target", HOST_TARGET, "--jobs", str(BUILD_JOBS), "--trace")
+        self.assertEqual(noop.returncode, 0, noop.stderr)
+        self.assertIn("0 ran", noop.stdout)
+
+        m0 = inc_pkg / "M0.btrc"
+        m0.write_text(m0.read_text().replace("x + 10", "x + 41", 1))
+        edit = self._run_btrcc("build", str(inc_pkg), "--target", HOST_TARGET, "--jobs", str(BUILD_JOBS), "--trace")
+        self.assertEqual(edit.returncode, 0, edit.stderr)
+        self.assertIn("3 jobs, 3 ran", edit.stdout)  # check M0, compile M0, link IncPkg
+        out2 = subprocess.run([str(exe)], capture_output=True, text=True, check=True)
+        self.assertEqual(out2.stdout.strip(), "42")
+
+    def test_self_hosting_stage1_stage2_stage3_bootstrap(self) -> None:
+        """Full Stage-1 -> Stage-2 -> Stage-3 self-hosting bootstrap with zero byte diffs."""
+        stage2_out = self.tmp_root / "stage2_out"
+        stage2_build = self._run_bin(
+            self.btrcc_bin,
+            "build",
+            str(self.btrcc_src_copy),
+            "--out",
+            str(stage2_out),
+            "--target",
+            HOST_TARGET,
+            "--profile",
+            "release",
+            "--jobs",
+            str(BUILD_JOBS),
+        )
+        self.assertEqual(stage2_build.returncode, 0, f"Stage-1 btrcc failed to build Stage-2:\n{stage2_build.stderr}")
+        stage2_bin = Path(stage2_build.stdout.strip())
+        self.assertTrue(stage2_bin.exists(), f"missing Stage-2 binary at {stage2_bin}")
+
+        # Stage-2 emitted C vs btrcpy emitted C (ZERO diffs)
+        stage2_c = _collect_c_files(stage2_out)
+        self._assert_c_maps_identical("Stage-2 vs btrcpy (engine/btrc)", self.stage1_py_c, stage2_c)
+
+        # Stage-2 builds and runs tests/corpus/Hello
+        hello_out = self.tmp_root / "stage2_hello"
+        hello_copy = self.tmp_root / "stage2_hello_src"
+        shutil.copytree(CORPUS_DIR / "Hello", hello_copy, ignore=shutil.ignore_patterns("build", ".DS_Store"))
+        h_build = self._run_bin(
+            stage2_bin, "build", str(hello_copy), "--out", str(hello_out), "--target", HOST_TARGET, "--jobs", "2"
+        )
+        self.assertEqual(h_build.returncode, 0, f"Stage-2 failed to build Hello:\n{h_build.stderr}")
+        h_exe = Path(h_build.stdout.strip())
+        self.assertTrue(h_exe.exists())
+        h_run = subprocess.run([str(h_exe)], capture_output=True, text=True, check=True)
+        self.assertEqual(h_run.stdout, "385\n3000000000\n-2147483648\n")
+
+        # Stage-2 emits Stage-3 engine/btrc -> byte-for-byte identical to Stage-2 (ZERO diffs)
+        stage3_emit = self.tmp_root / "stage3_emit"
+        stage3_res = self._run_bin(
+            stage2_bin,
+            "emit",
+            str(self.btrcc_src_copy),
+            "--out",
+            str(stage3_emit),
+            "--target",
+            HOST_TARGET,
+            "--profile",
+            "release",
+            "--jobs",
+            str(BUILD_JOBS),
+        )
+        self.assertEqual(stage3_res.returncode, 0, f"Stage-2 failed to emit Stage-3:\n{stage3_res.stderr}")
+        stage3_c = _collect_c_files(stage3_emit)
+        self._assert_c_maps_identical("Stage-3 vs Stage-2 (engine/btrc)", stage2_c, stage3_c)
 
 
 if __name__ == "__main__":

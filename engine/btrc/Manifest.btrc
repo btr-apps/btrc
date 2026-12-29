@@ -1,11 +1,17 @@
 //! Package manifest reader, stdlib discovery, platform module filtering, and module scope table.
 //! Mirrors `manifest.py`, `packages.py`, `modules.py`, and `stages.py` package discovery.
 
-import Library.Core.Data.TOML;
-import Library.System.{Directory, File, Path};
+import Library.Core.Data.{JSON, TOML};
+import Library.System.{Directory, Env, File, Path};
+import Btrcc.BindGen;
 import Btrcc.BtrdModel;
+import Btrcc.Conventions;
 import Btrcc.Languages;
+import Btrcc.Libraries;
 import Btrcc.Meta;
+import Btrcc.Packages;
+import Btrcc.Templates;
+import Btrcc.Tools;
 
 public class PackageDep {
 	public const string name;
@@ -33,6 +39,22 @@ public class PlatformModuleRule {
 	}
 }
 
+public class BindingPlan {
+	public const string pkgRoot;
+	public const string outDir;
+	public const string moduleName;
+	public const Map<string, JSONValue> entry;
+	public const Vector<string> sharedModules;
+
+	public BindingPlan(string pkgRoot, string outDir, string moduleName, Map<string, JSONValue> entry, Vector<string> sharedModules) {
+		self.pkgRoot = pkgRoot;
+		self.outDir = outDir;
+		self.moduleName = moduleName;
+		self.entry = entry;
+		self.sharedModules = sharedModules;
+	}
+}
+
 public class PackageInfo {
 	public const string root;
 	public const string name;
@@ -40,16 +62,18 @@ public class PackageInfo {
 	public const bool isNative;
 	public const Vector<PackageDep> uses;
 	public const Vector<PlatformModuleRule> platformRules;
+	public const Map<string, TOMLValue> manifestData;
 	public Vector<(string, string)> modules = []; // (absPath, moduleName)
 	public Map<string, string> otherOs = {}; // moduleName -> os list reason
 
-	public PackageInfo(string root, string name, bool prelude, bool isNative, Vector<PackageDep> uses, Vector<PlatformModuleRule> platformRules) {
+	public PackageInfo(string root, string name, bool prelude, bool isNative, Vector<PackageDep> uses, Vector<PlatformModuleRule> platformRules, Map<string, TOMLValue> manifestData) {
 		self.root = root;
 		self.name = name;
 		self.prelude = prelude;
 		self.isNative = isNative;
 		self.uses = uses;
 		self.platformRules = platformRules;
+		self.manifestData = manifestData;
 	}
 }
 
@@ -77,6 +101,8 @@ public class ModuleTable {
 	public const Map<string, string> languagePrelude = {}; // "Library.Core.Vector.Vector" -> path
 	public const Map<string, Vector<string>> implicit = {}; // packageRoot -> [preludeModPath]
 	public const Map<string, Vector<string>> generated = {}; // path -> [sharedModules]
+	public const Map<string, BindingPlan> bindingPlans = {}; // btrcPath -> BindingPlan
+	public const Map<string, PackageLibraries> libraries = {}; // pkgRoot -> PackageLibraries
 	public const Vector<string> diagnostics = [];
 
 	public ModuleTable(string rootPackage) {
@@ -231,7 +257,7 @@ string activeOsForTarget(Language lang, string targetName) {
 	return "macos";
 }
 
-PackageInfo loadPackageManifest(string rootDir, Map<string, string> stdlib) {
+PackageInfo loadPackageManifest(string rootDir, Map<string, string> stdlib, ToolSession? tools, string storeDir, Vector<LockedPackage> heldLock, Map<string, LockedPackage> usedLock) {
 	string canonRoot = normalizePath(rootDir);
 	string manifestPath = Path.join(canonRoot, "btrc.toml");
 	if (!File.exists(manifestPath)) {
@@ -283,6 +309,16 @@ PackageInfo loadPackageManifest(string rootDir, Map<string, string> stdlib) {
 					if (relPath != null) {
 						string resolved = normalizePath(Path.join(canonRoot, relPath));
 						uses.push(PackageDep(depName, resolved, manifestPath));
+					} else if (tools != null) {
+						TOMLValue? gitVal = spec["git"];
+						TOMLValue? verVal = spec["version"];
+						if (gitVal != null && verVal != null) {
+							string gitUrl = TOML.asString(gitVal) || "";
+							string ver = TOML.asString(verVal) || "";
+							var (place, locked) = fetchGitPackage(tools, storeDir, heldLock, depName, gitUrl, ver);
+							usedLock[depName] = locked;
+							uses.push(PackageDep(depName, place, manifestPath));
+						}
 					}
 				}
 			}
@@ -332,7 +368,7 @@ PackageInfo loadPackageManifest(string rootDir, Map<string, string> stdlib) {
 			}
 		}
 	}
-	return PackageInfo(canonRoot, pkgName, prelude, isNative, uses, platformRules);
+	return PackageInfo(canonRoot, pkgName, prelude, isNative, uses, platformRules, data);
 }
 
 void collectSourceFiles(string rootDir, string curDir, string suffix, Vector<string> out) {
@@ -397,13 +433,140 @@ void populatePackageModules(PackageInfo pkg, string suffix, string activeOs) {
 	}
 }
 
+void populatePackageBindings(Language lang, Target target, ModuleTable table, string buildRoot, Vector<string> ccCmd, string processorArg) {
+	Surface surf = loadSurface(lang);
+	string host = activeOsFromSurface(surf, target.name);
+	// Process in topological dependency order (dependencies before root, then reverse BFS ensures deps first).
+	Map<string, Map<string, Map<string, JSONValue>>> entriesByPkg = {};
+	Vector<string> order = [];
+	Set<string> visited = Set<string>();
+	for root in table.roots {
+		visitBindingOrder(table, root, visited, order);
+	}
+	for root in order {
+		PackageInfo? pkg = table.packages[root];
+		if (pkg == null) {
+			continue;
+		}
+		PackageLibraries libs = resolvePackageLibraries(lang, target, root, pkg.manifestData, ccCmd, processorArg);
+		table.libraries[root] = libs;
+		for d in libs.diagnostics {
+			table.diagnostics.push(d);
+		}
+		var (active, wrong) = bindingEntriesOf(pkg.manifestData, host, surf);
+		for w in wrong {
+			table.diagnostics.push(f"{Path.join(root, "btrc.toml")}:1:1: error E0144: {w}");
+		}
+		if (!wrong.isEmpty) {
+			entriesByPkg[root] = {};
+			continue;
+		}
+		string outDir = scopedBindDir(buildRoot, target.name, root, table.rootPackage);
+		Map<string, Map<string, JSONValue>> pkgEntries = {};
+		for entry in active {
+			string modName = JSON.asString(entry["module"]) || "";
+			Vector<string> decls = jsonStringList(entry["declarations"]);
+			if (!decls.isEmpty && decls[0].endsWith("btrc.toml")) {
+				continue;
+			}
+			string btrcPath = Path.join(outDir, f"{modName}.{lang.name}");
+			if (table.names.has(modName) || pkgEntries.has(modName)) {
+				table.diagnostics.push(f"{Path.join(root, "btrc.toml")}:1:1: error E0144: duplicate binding module '{modName}'");
+				continue;
+			}
+			// Inject library include-dirs & load files
+			Vector<string> incs = jsonStringList(entry["include-dirs"]);
+			for extraInc in libs.includes[modName] || [] {
+				incs.push(extraInc);
+			}
+			Vector<JSONValue> incJson = [];
+			for inc in incs {
+				incJson.push(JSONValue.Text(inc));
+			}
+			entry["include-dirs"] = JSONValue.Array(incJson);
+			Vector<JSONValue> loadJson = [];
+			for lf in libs.loadFiles[modName] || [] {
+				loadJson.push(JSONValue.Text(lf));
+			}
+			entry["load"] = JSONValue.Array(loadJson);
+			// Resolve shared resource definitions (`resources.<Res>.module = "<OtherMod>"`)
+			Vector<string> sharedMods = [];
+			Map<string, JSONValue>? resObj = JSON.asObject(entry["resources"]);
+			if (resObj != null) {
+				Map<string, JSONValue> updatedRes = {};
+				for (i64 ri = 0; ri < resObj.length; ri += 1) {
+					string rname = resObj.keyAt(ri);
+					JSONValue rval = resObj.valueAt(ri);
+					Map<string, JSONValue>? spec = JSON.asObject(rval);
+					string? fromMod = spec != null ? JSON.asString(spec["module"]) : null;
+					if (fromMod == null || fromMod.isEmpty) {
+						updatedRes[rname] = rval;
+						continue;
+					}
+					string targetRoot = root;
+					i64 bestPrefixLen = -1;
+					for dep in pkg.uses {
+						if (f"{fromMod}.".startsWith(f"{dep.name}.") && dep.name.length > bestPrefixLen) {
+							bestPrefixLen = dep.name.length;
+							targetRoot = dep.folder;
+						}
+					}
+					Map<string, Map<string, JSONValue>>? otherMap = targetRoot == root ? pkgEntries : entriesByPkg[targetRoot];
+					Map<string, JSONValue>? otherEntry = otherMap != null ? otherMap[fromMod] : null;
+					Map<string, JSONValue>? otherRes = otherEntry != null ? JSON.asObject(otherEntry["resources"]) : null;
+					Map<string, JSONValue>? said = otherRes != null ? JSON.asObject(otherRes[rname]) : null;
+					if (otherEntry == null || (spec != null && spec.length > 1) || (said != null && said.has("module"))) {
+						string why = otherEntry == null ? f"no binding above and no package in 'uses' has the module '{fromMod}'" : ((said != null && said.has("module")) ? f"it is a resource of '{JSON.asString(said["module"]) || ""}', not of '{fromMod}'" : f"what holds for the resource stands with '{fromMod}', and here only 'module'");
+						table.diagnostics.push(f"{Path.join(root, "btrc.toml")}:1:1: error E0144: '{rname}' of '{modName}': {why}");
+						updatedRes[rname] = rval;
+						continue;
+					}
+					Map<string, JSONValue> merged = {};
+					if (said != null) {
+						for (i64 si = 0; si < said.length; si += 1) {
+							merged[said.keyAt(si)] = said.valueAt(si);
+						}
+					}
+					merged["module"] = JSONValue.Text(fromMod);
+					updatedRes[rname] = JSONValue.Object(merged);
+					if (!sharedMods.contains(fromMod)) {
+						sharedMods.push(fromMod);
+					}
+				}
+				entry["resources"] = JSONValue.Object(updatedRes);
+			}
+			pkgEntries[modName] = entry;
+			pkg.modules.push((btrcPath, modName));
+			table.modules[btrcPath] = modName;
+			table.names[modName] = btrcPath;
+			table.owner[btrcPath] = root;
+			table.generated[btrcPath] = sharedMods;
+			table.bindingPlans[btrcPath] = BindingPlan(root, outDir, modName, entry, sharedMods);
+		}
+		entriesByPkg[root] = pkgEntries;
+	}
+}
+
+void visitBindingOrder(ModuleTable table, string root, Set<string> visited, Vector<string> out) {
+	if (visited.has(root)) {
+		return;
+	}
+	visited.add(root);
+	for dep in table.uses[root] || [] {
+		visitBindingOrder(table, dep, visited, out);
+	}
+	out.push(root);
+}
+
 /// Loads the package dependency graph and builds the complete module table for `rootPackageDir`.
-public ModuleTable loadModuleTable(Language lang, string specDir, string rootPackageDir, string targetName) {
+public ModuleTable loadModuleTable(Language lang, Target target, string specDir, string rootPackageDir, ToolSession? tools = null, string storeDir = "", Vector<string> ccCmd = [], string processorArg = "") {
 	Map<string, string> stdlib = discoverStdlibPackages(specDir);
 	string canonRoot = normalizePath(rootPackageDir);
 	string suffix = f".{lang.name}";
-	string activeOs = activeOsForTarget(lang, targetName);
+	string activeOs = activeOsForTarget(lang, target.name);
 	ModuleTable table = ModuleTable(canonRoot);
+	Vector<LockedPackage> heldLock = readLockFile(canonRoot);
+	Map<string, LockedPackage> usedLock = {};
 	Vector<string> queue = [canonRoot];
 	Set<string> visited = Set<string>();
 	visited.add(canonRoot);
@@ -411,7 +574,7 @@ public ModuleTable loadModuleTable(Language lang, string specDir, string rootPac
 	while (qi < queue.length) {
 		string cur = queue[qi];
 		qi += 1;
-		PackageInfo pkg = loadPackageManifest(cur, stdlib);
+		PackageInfo pkg = loadPackageManifest(cur, stdlib, tools, storeDir, heldLock, usedLock);
 		populatePackageModules(pkg, suffix, activeOs);
 		table.packages[cur] = pkg;
 		Vector<string> depRoots = [];
@@ -423,6 +586,21 @@ public ModuleTable loadModuleTable(Language lang, string specDir, string rootPac
 			}
 		}
 		table.uses[cur] = depRoots;
+	}
+	if (!usedLock.isEmpty && tools != null) {
+		bool lockChanged = usedLock.length != heldLock.length;
+		if (!lockChanged) {
+			for lp in heldLock {
+				LockedPackage? cur = usedLock[lp.name];
+				if (cur == null || cur.commit != lp.commit || cur.sha256 != lp.sha256 || cur.version != lp.version || cur.git != lp.git) {
+					lockChanged = true;
+					break;
+				}
+			}
+		}
+		if (lockChanged) {
+			writeLockFile(canonRoot, usedLock);
+		}
 	}
 	// Dependencies before root package (matching `stages.py` `roots = [*uses][1:] + [package]`).
 	for (i64 i = 1; i < queue.length; i += 1) {
@@ -445,6 +623,8 @@ public ModuleTable loadModuleTable(Language lang, string specDir, string rootPac
 			table.owner[mpath] = root;
 		}
 	}
+	string buildRoot = Path.join(canonRoot, "build");
+	populatePackageBindings(lang, target, table, buildRoot, ccCmd, processorArg);
 	for (i64 i = 0; i < table.names.length; i += 1) {
 		string mname = table.names.keyAt(i);
 		i64 dot = mname.lastIndexOf(".");

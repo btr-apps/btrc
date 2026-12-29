@@ -1,0 +1,503 @@
+//! C and Objective-C header preprocessor and `tools/binder` request bridge (`bind_headers.py`).
+
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.{Regex, UTF8};
+import Library.System.{Env, File, Path, Process};
+import Btrcc.BtrdModel;
+import Btrcc.Conventions;
+import Btrcc.Lexer;
+import Btrcc.Tools;
+
+public const string BIND_MANIFEST = "btrc.toml";
+public const string BIND_VALUES = "btrc values";
+
+public string checkBindLit(string val, string what, string forbid = "") {
+	for (i64 i = 0; i < val.length; i += 1) {
+		u8 ch = val.byteAt(i);
+		if (ch < 32 || ch == '"' || ch == '\\' || ch == '\n' || ch == '\r') {
+			throw BindingError(f"unsafe character in emitted {what}");
+		}
+		for (i64 j = 0; j < forbid.length; j += 1) {
+			if (ch == forbid.byteAt(j)) {
+				throw BindingError(f"unsafe character in emitted {what}");
+			}
+		}
+	}
+	return val;
+}
+
+public Vector<MemoryRange<u8>> askBindTool(ToolSession tools, string name, Vector<MemoryRange<u8>> parts) {
+	try {
+		return tools.ask(name, parts);
+	} catch (ToolRefusal err) {
+		throw BindingError(string.join(err.words, ": "));
+	}
+}
+
+public bool pathIsRelativeTo(string path, string root) {
+	string cp = realPathOrNorm(path);
+	string cr = realPathOrNorm(root);
+	if (cp == cr) {
+		return true;
+	}
+	string prefix = cr.endsWith("/") ? cr : f"{cr}/";
+	return cp.startsWith(prefix);
+}
+
+public Vector<string> sdkFolders(Convention conv, string role) {
+	string sdk = Env.get("SDKROOT") || "";
+	if (sdk.isEmpty) {
+		return [];
+	}
+	string root = realPathOrNorm(sdk);
+	Vector<string> out = [];
+	for each in conv.syntax[role] || [] {
+		string cand = Path.join(root, each);
+		if (File.exists(cand) && File.info(cand).isDirectory) {
+			string real = realPathOrNorm(cand);
+			if (pathIsRelativeTo(real, root)) {
+				out.push(real);
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<string> sdkFlags(Convention conv, Vector<string> cc, bool isSdk = true) {
+	Vector<string> args = cc.sliceFrom(1);
+	args.push("-print-file-name=include");
+	ProcessOutput po = Process.run(cc[0], args);
+	string basic = po.stdout.trim();
+	Vector<string> out = [];
+	if (isSdk) {
+		for f in sdkFolders(conv, "sdk_folders") {
+			out.push("-isystem");
+			out.push(f);
+		}
+		for f in sdkFolders(conv, "sdk_frameworks") {
+			out.push("-iframework");
+			out.push(f);
+		}
+	}
+	out.push("-isystem");
+	out.push(basic);
+	return out;
+}
+
+public string systemOfHeaders(Convention conv, string targetName, string hostName) {
+	if ((Env.get("SDKROOT") || "").isEmpty) {
+		return hostName;
+	}
+	Vector<string> dirs = sdkFolders(conv, "sdk_folders");
+	Vector<Vector<string>> found = [];
+	for rule in conv.rulesOf("sdk_of") {
+		string hdr = rule["header"] || "";
+		bool anyFile = false;
+		for folder in dirs {
+			string p = Path.join(folder, hdr);
+			if (File.exists(p) && File.info(p).isFile) {
+				anyFile = true;
+				break;
+			}
+		}
+		if (anyFile) {
+			found.push((rule["systems"] || "").split(","));
+		}
+	}
+	if (found.isEmpty) {
+		return targetName;
+	}
+	for sysList in found {
+		if (sysList.contains(targetName)) {
+			return targetName;
+		}
+	}
+	return !found[0].isEmpty ? found[0][0] : targetName;
+}
+
+public string headerWords(Convention conv) {
+	Vector<string> header = conv.syntax["words_header"] || [];
+	Set<string> kept = !header.isEmpty ? conv.syntaxUnion([
+		"sal_in", "sal_out", "sal_opt", "sal_in_reads", "sal_out_writes", "sal_bytes", "nullable", "nonnull", "cf_enum",
+	]) : Set<string>();
+	Map<string, string> shown = {};
+	Vector<string> keptSorted = kept.toVector();
+	keptSorted.sort();
+	for nm in keptSorted {
+		shown[nm] = nm;
+	}
+	for rule in conv.rulesOf("spelling") {
+		string word = rule["word"] || "";
+		for each in (rule["words"] || "").split(",") {
+			if (!each.isEmpty) {
+				shown[each] = word;
+			}
+		}
+	}
+	Vector<string> onlyHere = conv.command.contains("-nostdinc") ? (conv.syntax["only_here"] || []) : [];
+	StringBuilder sb = StringBuilder();
+	for line in conv.syntax["before_headers"] || [] {
+		sb.append(line);
+	}
+	for nm in onlyHere {
+		sb.append(f"#undef {nm}\n");
+	}
+	Vector<string> incIf = conv.syntax["include_if_there"] || [];
+	string incTpl = !incIf.isEmpty ? incIf[0] : "";
+	for nm in header {
+		sb.append(incTpl.replace("{name}", nm));
+	}
+	for (i64 i = 0; i < shown.length; i += 1) {
+		string nm = shown.keyAt(i);
+		string wd = shown.valueAt(i);
+		sb.append(f"#undef {nm}\n#define {nm} {wd}\n");
+	}
+	return sb.toString();
+}
+
+/// Reads a `btrc-build bind` TOML declarations file (`bind_headers.py:rows`).
+public Map<string, string> declarationRows(string path) {
+	Regex forbidden = Regex.compile("^[ \t]*#[ \t]*(?:include|include_next|import|embed|line)\\b");
+	Map<string, string> found = {};
+	try {
+		Map<string, TOMLValue> parsed = TOML.parse(File.readText(path));
+		for (i64 i = 0; i < parsed.length; i += 1) {
+			string k = parsed.keyAt(i);
+			string val = TOML.asString(parsed.valueAt(i)) || "";
+			for line in val.split("\n") {
+				if (forbidden.isMatch(line)) {
+					throw BindingError(f"{Path.fileName(path)}: forbidden preprocessor directive in declarations");
+				}
+			}
+			found[k] = val;
+		}
+	} catch (BindingError err) {
+		throw err;
+	} catch (Error err) {
+		throw BindingError(f"{Path.fileName(path)}: {err.message()}");
+	}
+	return found;
+}
+
+public string headerIncludes(Convention conv, Vector<(string, bool, string)> files) {
+	StringBuilder sb = StringBuilder();
+	Vector<string> sysTplArr = conv.syntax["include_system"] || [];
+	Vector<string> ownTplArr = conv.syntax["include_own"] || [];
+	string sysTpl = !sysTplArr.isEmpty ? sysTplArr[0] : "#include <{name}>";
+	string ownTpl = !ownTplArr.isEmpty ? ownTplArr[0] : "#include \"{name}\"";
+	for (i64 idx = 0; idx < files.length; idx += 1) {
+		i64 line = idx + 1;
+		var (name, isSdk, declPath) = files[idx];
+		if (!declPath.isEmpty) {
+			sb.append(f"#line 2 \"{checkBindLit(name, "file")}\"\n");
+			Map<string, string> rws = declarationRows(declPath);
+			for (i64 ri = 0; ri < rws.length; ri += 1) {
+				sb.append(rws.valueAt(ri));
+				sb.append("\n");
+			}
+			sb.append(f"#line {line + 1} \"{BIND_MANIFEST}\"\n");
+		} else {
+			string lit = checkBindLit(name, "header", isSdk ? "<>" : "");
+			string tpl = isSdk ? sysTpl : ownTpl;
+			sb.append(tpl.replace("{name}", lit));
+			sb.append("\n");
+		}
+	}
+	return sb.toString();
+}
+
+/// Result of running the C/Objective-C preprocessor on a binding's synthetic header file (`bind_headers.py:Source`).
+public class HeaderSource {
+	public MemoryRange<u8> text = MemoryRange.allocate<u8>(0);
+	public string error = "";
+	public Vector<(string, bool)> folders = [];
+	public Vector<(string?, string)> included = [];
+	public Vector<string> files = [];
+
+	public HeaderSource(Convention conv, string textArg, Vector<string> names, string language = "c") {
+		StringBuilder endsSb = StringBuilder();
+		for nm in names {
+			endsSb.append(f"\"{BIND_VALUES}:{nm}\" {nm}\n");
+		}
+		string ends = endsSb.toString();
+		StringBuilder wholeSb = StringBuilder();
+		wholeSb.append(headerWords(conv));
+		wholeSb.append(f"#line 1 \"{BIND_MANIFEST}\"\n");
+		wholeSb.append(textArg);
+		wholeSb.append("\n");
+		if (!ends.isEmpty) {
+			wholeSb.append(f"#line 1 \"{BIND_VALUES}\"\n");
+			wholeSb.append(ends);
+		}
+		Vector<string> args = conv.command.sliceFrom(1);
+		args.extend(["-v", "-E", "-dD", "-dI", "-x", language, "-"]);
+		Map<string, string> env = Env.all();
+		env["LC_ALL"] = "C";
+		ProcessOutput ran = Process.run(conv.command[0], args, env = env, cwd = "/", stdinData = wholeSb.toString().toBytes(), inheritEnv = false);
+		string said = ran.stderr;
+		Regex failedRx = Regex.compile("\\b(?:fatal )?error: ");
+		Vector<string> errors = [];
+		for line in said.split("\n") {
+			if (failedRx.isMatch(line)) {
+				errors.push(line);
+			}
+		}
+		self.text = ran.stdoutBytes;
+		if (!ran.isSuccess) {
+			string picked = "";
+			for line in errors {
+				if (ends.isEmpty || !line.startsWith(f"{BIND_VALUES}:")) {
+					picked = line;
+					break;
+				}
+			}
+			if (picked.isEmpty && errors.isEmpty) {
+				picked = said;
+			}
+			self.error = picked;
+			if (!ends.isEmpty && self.error.isEmpty) {
+				self.error = HeaderSource(conv, textArg, [], language).error;
+			}
+		}
+		// Parse `#include <...> search starts here:` directory list from stderr
+		string marker = "search starts here:\n";
+		i64 pos = said.indexOf(marker);
+		if (pos >= 0) {
+			string tail = said.sliceFrom(pos + marker.length);
+			for line in tail.split("\n") {
+				if (line.startsWith(" /")) {
+					string rest = line.sliceFrom(1);
+					string fwSuffix = " (framework directory)";
+					if (rest.endsWith(fwSuffix)) {
+						self.folders.push((rest.slice(0, rest.length - fwSuffix.length), true));
+					} else {
+						self.folders.push((rest, false));
+					}
+				} else if (line.startsWith("End of search list.")) {
+					break;
+				}
+			}
+		}
+	}
+}
+
+i64 rangeBitLength(NumBound lo, NumBound hi) {
+	u64 span = lo.isNeg ? (lo.mag + hi.mag) : (hi.mag - lo.mag);
+	i64 bits = 0;
+	while (span > 0) {
+		span = span >> 1;
+		bits += 1;
+	}
+	return bits;
+}
+
+JSONValue stringMapToJson(Map<string, string> m) {
+	Map<string, JSONValue> out = {};
+	for (i64 i = 0; i < m.length; i += 1) {
+		out[m.keyAt(i)] = JSONValue.Text(m.valueAt(i));
+	}
+	return JSONValue.Object(out);
+}
+
+JSONValue ruleListToJson(Vector<Map<string, string>> list) {
+	Vector<JSONValue> out = [];
+	for item in list {
+		out.push(stringMapToJson(item));
+	}
+	return JSONValue.Array(out);
+}
+
+/// Serializes the JSON request header for `tools/binder` (`bind_headers.py:request`).
+public MemoryRange<u8> binderRequestJson(Convention conv, Surface surf, Map<string, JSONValue> extra) {
+	Map<string, JSONValue> synObj = {};
+	for (i64 i = 0; i < conv.syntax.length; i += 1) {
+		Vector<JSONValue> arr = [];
+		for v in conv.syntax.valueAt(i) {
+			arr.push(JSONValue.Text(v));
+		}
+		synObj[conv.syntax.keyAt(i)] = JSONValue.Array(arr);
+	}
+	Map<string, JSONValue> typesObj = {};
+	for (i64 i = 0; i < conv.typeMaps.length; i += 1) {
+		typesObj[conv.typeMaps.keyAt(i)] = stringMapToJson(conv.typeMaps.valueAt(i));
+	}
+	Map<string, JSONValue> rngObj = {};
+	for (i64 i = 0; i < surf.ranges.length; i += 1) {
+		var (lo, hi) = surf.ranges.valueAt(i);
+		rngObj[surf.ranges.keyAt(i)] = JSONValue.Array([
+			JSONValue.Bool(lo.isNeg && lo.mag > 0),
+			JSONValue.Int(rangeBitLength(lo, hi)),
+		]);
+	}
+	Map<string, JSONValue> root = {};
+	root["name"] = JSONValue.Text(conv.name);
+	root["reader"] = JSONValue.Text(conv.reader);
+	root["syntax"] = JSONValue.Object(synObj);
+	root["types"] = JSONValue.Object(typesObj);
+	root["rules"] = ruleListToJson(conv.rules);
+	root["handles"] = ruleListToJson(conv.handles);
+	root["system"] = stringMapToJson(conv.system);
+	root["modes"] = ruleListToJson(conv.rulesOf("mode"));
+	root["ranges"] = JSONValue.Object(rngObj);
+	root["texts"] = ruleListToJson(conv.rulesOf("const_macro"));
+	root["flag"] = JSONValue.Text(surf.part("module", "rawBool"));
+	for (i64 i = 0; i < extra.length; i += 1) {
+		root[extra.keyAt(i)] = extra.valueAt(i);
+	}
+	return JSON.stringify(JSONValue.Object(root), sortKeys = true).toBytes();
+}
+
+/// Runs C/Objective-C preprocessing + `tools/binder`, retrying Objective-C headers when needed (`bind_headers.py:read_files`).
+public (Map<string, JSONValue>, Vector<MemoryRange<u8>>) readHeaderFiles(ToolSession tools, Convention conv, Surface surf, Vector<(string, bool, string)> files, Set<string> wanted, Set<string> named, Vector<HeaderSource> seen, Map<string, JSONValue> asked) {
+	Set<string> allNames = cloneSet(wanted);
+	for (i64 i = 0; i < named.length; i += 1) {
+		allNames.add(named.get(i));
+	}
+	Vector<string> names = [];
+	for (i64 i = 0; i < allNames.length; i += 1) {
+		string nm = allNames.get(i);
+		if (isIdentifier(nm)) {
+			names.push(nm);
+		}
+	}
+	names.sort();
+	bool standsHere = false;
+	for f in files {
+		var (_, _, p) = f;
+		if (!p.isEmpty) {
+			standsHere = true;
+			break;
+		}
+	}
+	bool isC = standsHere || (conv.syntax["objc_interface"] || []).isEmpty;
+	Vector<string> wantedSorted = wanted.toVector();
+	wantedSorted.sort();
+	Vector<JSONValue> wantedJson = [];
+	for w in wantedSorted {
+		wantedJson.push(JSONValue.Text(w));
+	}
+	Vector<(string, bool, string)> left = files.clone();
+	Vector<(string, bool, string)> others = [];
+	HeaderSource textSrc = HeaderSource(conv, headerIncludes(conv, left), names, "c");
+	seen.push(textSrc);
+	Map<string, JSONValue> saidObj = {};
+	Vector<MemoryRange<u8>> parts = [];
+	while (true) {
+		Vector<HeaderSource> sources = [textSrc];
+		var (so, pts) = invokeBinder(tools, conv, surf, sources, wantedJson, others, isC, standsHere, asked);
+		saidObj = so;
+		parts = pts;
+		Vector<i64> lines = [];
+		Vector<JSONValue>? linesArr = JSON.asArray(saidObj["lines"]);
+		if (linesArr != null) {
+			for lv in linesArr {
+				i64? iv = JSON.asInt(lv);
+				if (iv != null) {
+					lines.push(iv);
+				}
+			}
+		} else if (!isC && !textSrc.error.isEmpty) {
+			for (i64 li = 1; li <= left.length; li += 1) {
+				lines.push(li);
+			}
+		}
+		if (lines.isEmpty) {
+			break;
+		}
+		Vector<(string, bool, string)> nextLeft = [];
+		for (i64 idx = 0; idx < left.length; idx += 1) {
+			if (lines.contains(idx + 1)) {
+				others.push(left[idx]);
+			} else {
+				nextLeft.push(left[idx]);
+			}
+		}
+		left = nextLeft;
+		textSrc = HeaderSource(conv, headerIncludes(conv, left), names, "c");
+		seen.push(textSrc);
+	}
+	if (JSON.asBool(saidObj["more"]) == true) {
+		HeaderSource full = HeaderSource(conv, headerIncludes(conv, files), names, "objective-c");
+		seen.push(full);
+		Vector<HeaderSource> sources = [textSrc, full];
+		var (so, pts) = invokeBinder(tools, conv, surf, sources, wantedJson, others, isC, standsHere, asked);
+		saidObj = so;
+		parts = pts;
+		if (!full.error.isEmpty) {
+			textSrc = full;
+		}
+	}
+	if (!textSrc.error.isEmpty) {
+		bool missing = textSrc.error.contains("file not found") || textSrc.error.contains("No such file or directory");
+		throw BindingError(textSrc.error, isMissingHeader = missing);
+	}
+	return (saidObj, parts);
+}
+
+(Map<string, JSONValue>, Vector<MemoryRange<u8>>) invokeBinder(ToolSession tools, Convention conv, Surface surf, Vector<HeaderSource> sources, Vector<JSONValue> wantedJson, Vector<(string, bool, string)> others, bool isC, bool standsHere, Map<string, JSONValue> asked) {
+	Map<string, JSONValue> extra = {};
+	for (i64 i = 0; i < asked.length; i += 1) {
+		extra[asked.keyAt(i)] = asked.valueAt(i);
+	}
+	Vector<JSONValue> othersJson = [];
+	for o in others {
+		var (nm, isSdk, _) = o;
+		othersJson.push(JSONValue.Array([JSONValue.Text(nm), JSONValue.Bool(isSdk)]));
+	}
+	bool broken = false;
+	for s in sources {
+		if (!s.error.isEmpty) {
+			broken = true;
+			break;
+		}
+	}
+	extra["header"] = JSONValue.Text("");
+	extra["divided"] = JSONValue.Bool(!isC);
+	extra["stands"] = JSONValue.Bool(standsHere);
+	extra["wanted"] = JSONValue.Array(wantedJson);
+	extra["others"] = JSONValue.Array(othersJson);
+	extra["broken"] = JSONValue.Bool(broken);
+	Vector<MemoryRange<u8>> reqParts = [binderRequestJson(conv, surf, extra)];
+	for s in sources {
+		reqParts.push(s.text);
+	}
+	Vector<MemoryRange<u8>> resp = askBindTool(tools, "binder", reqParts);
+	if (resp.isEmpty) {
+		throw BindingError("tools/binder returned an empty answer");
+	}
+	JSONValue parsed = JSON.parse(UTF8.decodeLossy(resp[0]));
+	Map<string, JSONValue> saidObj = JSON.asObject(parsed) || Map<string, JSONValue>();
+	Vector<JSONValue>? incGroups = JSON.asArray(saidObj["included"]);
+	if (incGroups != null) {
+		for (i64 si = 0; si < sources.length && si < incGroups.length; si += 1) {
+			HeaderSource src = sources[si];
+			src.included = [];
+			src.files = [];
+			Set<string> seenFiles = Set<string>();
+			Vector<JSONValue>? pairs = JSON.asArray(incGroups[si]);
+			if (pairs == null) {
+				continue;
+			}
+			for pairVal in pairs {
+				Vector<JSONValue>? pair = JSON.asArray(pairVal);
+				if (pair == null || pair.length < 2) {
+					continue;
+				}
+				string byRaw = JSON.asString(pair[0]) || "";
+				string pathRaw = JSON.asString(pair[1]) || "";
+				string? byReal = !byRaw.isEmpty ? realPathOrNorm(byRaw) : null;
+				string pathReal = !pathRaw.isEmpty ? realPathOrNorm(pathRaw) : "";
+				src.included.push((byReal, Path.normalize(pathRaw)));
+				if (!pathReal.isEmpty && !seenFiles.has(pathReal)) {
+					seenFiles.add(pathReal);
+					src.files.push(pathReal);
+				}
+			}
+		}
+	}
+	Vector<MemoryRange<u8>> rest = [];
+	for (i64 i = 1; i < resp.length; i += 1) {
+		rest.push(resp[i]);
+	}
+	return (saidObj, rest);
+}

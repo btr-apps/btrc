@@ -1,0 +1,325 @@
+//! Content-addressed action/blob store, atomic writes, file stamps, and incremental state cache (`store.py`, `installed.py`).
+
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, Env, File, Path, Process};
+import Btrcc.Tools;
+
+public const i64 STORE_INLINE_LIMIT = 65536;
+
+public struct FileStamp {
+	public const i64 size;
+	public const i64 mtimeSec;
+	public const u32 mtimeNsec;
+	public const u64 volume;
+	public const u64 inode;
+	public const string sha256;
+
+	public FileStamp(i64 size, i64 mtimeSec, u32 mtimeNsec, u64 volume, u64 inode, string sha256 = "") {
+		self.size = size;
+		self.mtimeSec = mtimeSec;
+		self.mtimeNsec = mtimeNsec;
+		self.volume = volume;
+		self.inode = inode;
+		self.sha256 = sha256;
+	}
+
+	public bool sameStat(FileStamp other) {
+		return self.size == other.size && self.mtimeSec == other.mtimeSec && self.mtimeNsec == other.mtimeNsec && self.volume == other.volume && self.inode == other.inode;
+	}
+
+	public JSONValue toJson() {
+		return JSONValue.Array([
+			JSONValue.Int(self.size),
+			JSONValue.Int(self.mtimeSec),
+			JSONValue.Int(i64(self.mtimeNsec)),
+			JSONValue.Text(f"{self.volume}"),
+			JSONValue.Text(f"{self.inode}"),
+			JSONValue.Text(self.sha256),
+		]);
+	}
+
+	public static FileStamp? fromJson(JSONValue? val) {
+		Vector<JSONValue>? arr = JSON.asArray(val);
+		if (arr == null || arr.length < 6) {
+			return null;
+		}
+		i64 sz = JSON.asInt(arr[0]) || 0;
+		i64 ms = JSON.asInt(arr[1]) || 0;
+		u32 mns = u32(JSON.asInt(arr[2]) || 0);
+		u64 vol = (JSON.asString(arr[3]) || "0").parseU64() || 0;
+		u64 ino = (JSON.asString(arr[4]) || "0").parseU64() || 0;
+		string dig = JSON.asString(arr[5]) || "";
+		return FileStamp(sz, ms, mns, vol, ino, dig);
+	}
+}
+
+public FileStamp? statFile(string path) {
+	try {
+		FileInfo info = File.info(path);
+		if (!info.isFile) {
+			return null;
+		}
+		FileId fid = File.id(path);
+		return FileStamp(info.size, info.modifiedSec, info.modifiedNsec, fid.volume, fid.file);
+	} catch (Error err) {
+		return null;
+	}
+}
+
+public FileStamp? stampFileWithHash(string path, FileStamp? previous = null) {
+	FileStamp? cur = statFile(path);
+	if (cur == null) {
+		return null;
+	}
+	if (previous != null && cur.sameStat(previous) && !previous.sha256.isEmpty) {
+		return previous;
+	}
+	MemoryRange<u8> data = File.readBytes(path);
+	string dig = SHA256.hashHex(data);
+	return FileStamp(cur.size, cur.mtimeSec, cur.mtimeNsec, cur.volume, cur.inode, dig);
+}
+
+/// Atomically writes `data` to `path` via a sibling temp file + rename (`store.py:write`).
+public void atomicWriteBytes(string path, const MemoryRange<u8> data, bool executable = false) {
+	string dir = Path.parent(path);
+	Directory.createAll(dir);
+	string name = Path.fileName(path);
+	string tmp = Path.join(dir, f".{name}.{Process.pid()}.tmp");
+	File.writeBytes(tmp, data);
+	if (executable) {
+		File.setPermissions(tmp, 0o755);
+	}
+	File.rename(tmp, path);
+}
+
+public void atomicWriteText(string path, string text, bool executable = false) {
+	atomicWriteBytes(path, text.toBytes(), executable);
+}
+
+bool isHex64(string s) {
+	if (s.length != 64) {
+		return false;
+	}
+	for (i64 i = 0; i < 64; i += 1) {
+		u8 b = s.byteAt(i);
+		bool ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f');
+		if (!ok) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool isWritableDir(string path) {
+	string probe = Path.normalize(path);
+	while (!File.exists(probe)) {
+		string parent = Path.parent(probe);
+		if (parent == probe) {
+			return false;
+		}
+		probe = parent;
+	}
+	try {
+		FileInfo info = File.info(probe);
+		if (!info.isDirectory) {
+			return false;
+		}
+		string testFile = Path.join(probe, f".btrcc_probe_{Process.pid()}");
+		File.writeText(testFile, "");
+		File.remove(testFile);
+		return true;
+	} catch (Error err) {
+		return false;
+	}
+}
+
+/// Default content-addressed store directory (`store.py:default_store`).
+public string defaultStoreDir() {
+	string xdg = Env.get("XDG_CACHE_HOME") || "";
+	if (!xdg.isEmpty) {
+		string cand = Path.joinAll([xdg, "btrc", "store"]);
+		if (isWritableDir(cand)) {
+			return cand;
+		}
+	}
+	string home = Env.get("HOME") || Env.get("USERPROFILE") || "";
+	if (!home.isEmpty && home != "~") {
+		string cand = Path.joinAll([home, ".cache", "btrc", "store"]);
+		if (isWritableDir(cand)) {
+			return cand;
+		}
+	}
+	string tmp = Env.get("TMPDIR") || Directory.tempDir();
+	return Path.join(tmp, "btrc-store");
+}
+
+/// Content-addressed action and blob cache with read-only shared/installed fallback stores (`store.py:Store`).
+public class ActionStore {
+	public const string root;
+	public const Vector<string> readRoots;
+	public i64 lookups = 0;
+	public Set<string> used = Set<string>();
+	public Map<string, MemoryRange<u8>> recent = {};
+
+	public ActionStore(string rootDir, string specDir = "") {
+		string canon = realPathOrNorm(rootDir);
+		Directory.createAll(canon);
+		self.root = canon;
+		Vector<string> roots = [canon];
+		string shared = Env.get("BTRC_SHARED_STORE") || "";
+		if (!shared.isEmpty && File.exists(shared)) {
+			string s = realPathOrNorm(shared);
+			if (!roots.contains(s)) {
+				roots.push(s);
+			}
+		}
+		if (!specDir.isEmpty) {
+			string installed = Path.joinAll([repoRootOf(specDir), "built", "store"]);
+			if (File.exists(installed)) {
+				string ins = realPathOrNorm(installed);
+				if (!roots.contains(ins)) {
+					roots.push(ins);
+				}
+			}
+		}
+		self.readRoots = roots;
+	}
+
+	public MemoryRange<u8>? find(string action) {
+		self.lookups += 1;
+		self.used.add(action);
+		MemoryRange<u8>? mem = self.recent[action];
+		if (mem != null) {
+			return mem;
+		}
+		if (action.length < 2) {
+			return null;
+		}
+		string shard = action.slice(0, 2);
+		for r in self.readRoots {
+			string apath = Path.joinAll([r, "actions", shard, action]);
+			if (!File.exists(apath)) {
+				continue;
+			}
+			try {
+				MemoryRange<u8> entry = File.readBytes(apath);
+				if (entry.length < 65) {
+					continue;
+				}
+				u8 tag = entry[0];
+				string digestStr = UTF8.decodeLossy(entry.subrange(1, 64));
+				if (!isHex64(digestStr)) {
+					continue;
+				}
+				MemoryRange<u8> data = entry.sliceFrom(65);
+				if (tag == '@') {
+					string bpath = Path.joinAll([r, "blobs", digestStr.slice(0, 2), digestStr]);
+					if (!File.exists(bpath)) {
+						continue;
+					}
+					data = File.readBytes(bpath);
+				} else if (tag != '=') {
+					continue;
+				}
+				if (SHA256.hashHex(data) == digestStr) {
+					self.recent[action] = data;
+					return data;
+				}
+			} catch (Error err) {
+				continue;
+			}
+		}
+		return null;
+	}
+
+	public void put(string action, const MemoryRange<u8> data) {
+		self.used.add(action);
+		if (action.length < 2) {
+			return;
+		}
+		string blob = SHA256.hashHex(data);
+		string shard = action.slice(0, 2);
+		string apath = Path.joinAll([self.root, "actions", shard, action]);
+		if (data.length > STORE_INLINE_LIMIT) {
+			string bpath = Path.joinAll([self.root, "blobs", blob.slice(0, 2), blob]);
+			if (!File.exists(bpath)) {
+				atomicWriteBytes(bpath, data);
+			}
+			MemoryRange<u8> wire = f"@{blob}".toBytes();
+			atomicWriteBytes(apath, wire);
+		} else {
+			MemoryRange<u8> header = f"={blob}".toBytes();
+			MemoryRange<u8> wire = MemoryRange.allocate<u8>(65 + data.length);
+			for (i64 i = 0; i < 65; i += 1) {
+				wire[i] = header[i];
+			}
+			for (i64 i = 0; i < data.length; i += 1) {
+				wire[65 + i] = data[i];
+			}
+			atomicWriteBytes(apath, wire);
+		}
+	}
+
+	public string? findText(string action) {
+		MemoryRange<u8>? raw = self.find(action);
+		if (raw == null) {
+			return null;
+		}
+		return UTF8.decodeLossy(raw);
+	}
+
+	public void putText(string action, string text) {
+		self.put(action, text.toBytes());
+	}
+}
+
+/// Manages `Files/` symlinks beside a linked executable (`store.py:bring`).
+public void bringFilesBeside(Map<string, string> files, string besideDir) {
+	string folder = Path.join(besideDir, "Files");
+	if (File.exists(folder)) {
+		try {
+			Vector<DirEntry> walked = Directory.walk(folder);
+			for (i64 i = walked.length - 1; i >= 0; i -= 1) {
+				DirEntry e = walked[i];
+				if (e.isSymlink) {
+					File.remove(e.path);
+				} else if (e.isDirectory) {
+					try {
+						if (Directory.list(e.path).isEmpty) {
+							Directory.remove(e.path);
+						}
+					} catch (Error ignore) {}
+				}
+			}
+			if (Directory.list(folder).isEmpty) {
+				Directory.remove(folder);
+			}
+		} catch (Error ignore) {}
+	}
+	if (files.isEmpty) {
+		return;
+	}
+	Vector<string> keys = files.keys();
+	keys.sort();
+	for name in keys {
+		bool nested = false;
+		for other in keys {
+			if (name != other && name.startsWith(f"{other}/")) {
+				nested = true;
+				break;
+			}
+		}
+		if (nested) {
+			continue;
+		}
+		string source = files[name] || "";
+		string place = Path.join(folder, name);
+		Directory.createAll(Path.parent(place));
+		if (File.isSymlink(place) || File.exists(place)) {
+			File.remove(place);
+		}
+		File.symlink(source, place);
+	}
+}

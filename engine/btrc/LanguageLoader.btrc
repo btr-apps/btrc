@@ -362,8 +362,27 @@ string firstWordOf(Annotation? ann) {
 	return ws.isEmpty ? "" : ws.get(0);
 }
 
+bool keepSpecTargetFile(string rel, string onlyTarget, bool includeGpu) {
+	if (onlyTarget != "macos" && onlyTarget != "linux" && onlyTarget != "windows") {
+		return true;
+	}
+	string norm = rel.replace("\\", "/");
+	if (!norm.startsWith("targets/") || norm == "targets/c.btrd" || norm.startsWith("targets/c/")) {
+		return true;
+	}
+	if (norm == f"targets/{onlyTarget}.btrd" || norm.startsWith(f"targets/{onlyTarget}/")) {
+		return true;
+	}
+	if (includeGpu) {
+		if (norm == "targets/gpu_clike.btrd" || norm == "targets/metal.btrd" || norm == "targets/wgsl.btrd" || norm == "targets/ptx.btrd" || norm == "targets/spirv.btrd" || norm == "targets/dxil.btrd") {
+			return true;
+		}
+	}
+	return false;
+}
+
 /// Loads `specDir` (`.btrd` schema, language, and target files) and builds its grammar and tables.
-public Language loadLanguage(string specDir) {
+public Language loadLanguage(string specDir, string onlyTarget = "", bool includeGpu = true) {
 	SchemaMeta meta = SchemaMeta(specDir, true);
 	Language lang = Language(meta);
 	Set<string> featNames = Set<string>();
@@ -371,6 +390,9 @@ public Language loadLanguage(string specDir) {
 	Vector<(string, string)> files = specBtrdFiles(specDir);
 	for pair in files {
 		var (fullPath, rel) = pair;
+		if (!keepSpecTargetFile(rel, onlyTarget, includeGpu)) {
+			continue;
+		}
 		Vector<BtrdItem> items = readBtrdFile(fullPath, rel);
 		Vector<string> targetNames = [];
 		for item in items {

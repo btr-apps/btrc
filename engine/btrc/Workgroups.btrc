@@ -1,0 +1,181 @@
+//! Workgroup barrier placement, shared memory limits (`E0149`, `E0103`), and CPU workgroup hoisting (`workgroups.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Slots;
+import Btrcc.SymbolTable;
+import Btrcc.TargetMatch;
+import Btrcc.Templates;
+import Btrcc.TypeTable;
+import Btrcc.WriterBase;
+
+public const string WORKGROUP_CODE = "E0149";
+
+/// Returns `(hasWait, hasShared)` for `@workgroup` nodes strictly inside `code`.
+public (bool, bool) workgroupMarks(CoreVal code, i64 excludeId = -1) {
+	bool hasWait = false;
+	bool hasShared = false;
+	for node in everyNodesVal(code) {
+		if (node.id == excludeId) {
+			continue;
+		}
+		Annotation? mark = node.feature.annotation("workgroup");
+		if (mark != null) {
+			if (!mark.words().isEmpty) {
+				hasWait = true;
+			} else {
+				hasShared = true;
+			}
+		}
+	}
+	return (hasWait, hasShared);
+}
+
+public class WorkgroupStmt {
+	public const Core node;
+	public const Vector<Core> loops;
+	public const bool waited;
+
+	public WorkgroupStmt(Core node, Vector<Core> loops, bool waited) {
+		self.node = node;
+		self.loops = loops;
+		self.waited = waited;
+	}
+}
+
+/// Collects every statement reachable by all workgroup threads, enclosing waiting loops, and whether a wait follows.
+public Vector<WorkgroupStmt> workgroupLevel(Vector<CoreVal> statements, Vector<Core> loops = []) {
+	Vector<WorkgroupStmt> out = [];
+	i64 lastWait = -1;
+	for (i64 i = 0; i < statements.length; i += 1) {
+		var (hasWait, _) = workgroupMarks(statements[i]);
+		if (hasWait) {
+			lastWait = i;
+		}
+	}
+	for (i64 i = 0; i < statements.length; i += 1) {
+		Core? node = asCore(statements[i]);
+		if (node == null || node.values == null) {
+			continue;
+		}
+		out.push(WorkgroupStmt(node, loops, i < lastWait));
+		Vector<CoreVal> vals = node.values || [];
+		for (i64 pi = 0; pi < node.feature.parameters.length && pi < vals.length; pi += 1) {
+			Parameter p = node.feature.parameters[pi];
+			var (childWait, _) = workgroupMarks(vals[pi]);
+			bool isWaitLoop = p.has("loop") && childWait;
+			bool isBlock = vals.length == 1 && p.takes == "code" && node.feature.annotation("terminates") != null;
+			if (isWaitLoop || isBlock) {
+				Vector<Core> nextLoops = loops.clone();
+				if (isWaitLoop) {
+					nextLoops.push(node);
+				}
+				Vector<CoreVal> innerStmts = asList(vals[pi]) || [vals[pi]];
+				for sub in workgroupLevel(innerStmts, nextLoops) {
+					out.push(sub);
+				}
+			}
+		}
+	}
+	return out;
+}
+
+/// Statements of a `@workgroup` compute function body, or empty for any other function.
+public Vector<CoreVal> workgroupBody(Core? fnNode) {
+	if (fnNode == null || fnNode.values == null || fnNode.feature.annotation("workgroup") == null) {
+		return [];
+	}
+	Vector<CoreVal> vals = fnNode.values || [];
+	for (i64 pi = 0; pi < fnNode.feature.parameters.length && pi < vals.length; pi += 1) {
+		if (fnNode.feature.parameters[pi].has("body")) {
+			return asList(vals[pi]) || [vals[pi]];
+		}
+	}
+	return [];
+}
+
+/// Validates workgroup barrier convergence, shared memory size limits, parameter immutability, and no early exits (`workgroups.py:check`).
+public void checkWorkgroup(TypeTable types, Core? fnNode, Core declaration) {
+	Vector<CoreVal> body = workgroupBody(fnNode);
+	Map<i64, Vector<Core>> around = {};
+	for ws in workgroupLevel(body) {
+		around[ws.node.id] = ws.loops;
+	}
+	i64 sharedBytes = 0;
+	i64 fnId = fnNode != null ? fnNode.id : -1;
+	for node in everyNodesVal(CoreVal.Node(declaration)) {
+		if (node.id == fnId) {
+			continue;
+		}
+		Annotation? mark = node.feature.annotation("workgroup");
+		if (mark == null) {
+			continue;
+		}
+		Vector<Core>? loops = around[node.id];
+		bool wait = !mark.words().isEmpty;
+		if (loops == null || (!loops.isEmpty && !wait)) {
+			string extra = wait ? " or a loop there" : "";
+			throw CheckError(node.word, WORKGROUP_CODE, f"'{node.feature.label}' is for the body of a compute function{extra}, where every thread of a workgroup comes");
+		}
+		if (!wait) {
+			var (_, elemT) = node.resolve(types.language, "T");
+			var (_, countStr) = node.resolve(types.language, "N");
+			i64 elemSize = 0;
+			if (elemT != null) {
+				var (sz, _) = typeLayout(types, elemT);
+				elemSize = sz;
+			}
+			i64 count = (countStr || "0").parseI64() || 0;
+			sharedBytes += elemSize * count;
+			i64 most = mark.number("most") || 0;
+			if (most > 0 && sharedBytes > most) {
+				throw CheckError(node.word, "E0103", f"a workgroup shares {sharedBytes} bytes here, and {most} is the most that every target has");
+			}
+		}
+		if (fnNode != null) {
+			Vector<Local> reassignedList = reassignedLocalsVal(CoreVal.List(body));
+			for loc in givenLocals(fnNode) {
+				if (reassignedList.contains(loc)) {
+					throw CheckError(node.word, WORKGROUP_CODE, f"a whole workgroup has one '{loc.text}', so its threads can't assign to it: copy it into a variable");
+				}
+			}
+		}
+		for lp in loops {
+			if (escapesCode(CoreVal.List(lp.values || []))) {
+				throw CheckError(lp.word, WORKGROUP_CODE, "threads wait for each other in this loop, so none can leave it or a pass of it early");
+			}
+		}
+		for each in everyNodesVal(CoreVal.List(body)) {
+			Annotation? left = each.feature.annotation("terminates");
+			if (left != null && left.values.isEmpty && left.named.isEmpty) {
+				throw CheckError(each.word, WORKGROUP_CODE, "a whole workgroup runs this function together, so no thread can leave it early");
+			}
+		}
+	}
+}
+
+/// Hoists workgroup-shared and wait-crossing variables into workgroup storage on CPU targets (`workgroups.py:keep`).
+public Vector<string> keepWorkgroupLocals(Writer w, Core fnNode, Function<string(Core, Slot)> slotFn) {
+	Vector<string> lines = [];
+	for ws in workgroupLevel(workgroupBody(fnNode)) {
+		if (ws.waited || ws.node.feature.annotation("workgroup") != null) {
+			for loc in declaredLocals(ws.node) {
+				Emit em = targetEmit(w.target, ws.node, w.types);
+				Template? declTpl = em.named["declared"];
+				Template? atTpl = em.named["at"];
+				if (declTpl != null && atTpl != null) {
+					string line = declTpl.fill((Slot sl) => slotFn(ws.node, sl));
+					string place = atTpl.fill((Slot sl) => slotFn(ws.node, sl));
+					lines.push(line);
+					w.envMap[loc] = place;
+				}
+			}
+		}
+	}
+	return lines;
+}

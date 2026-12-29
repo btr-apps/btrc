@@ -1,0 +1,191 @@
+//! `@tests` expansion, test-class validation, package test discovery, and emitted-declaration filtering (`parts.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Checker;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.Grammar;
+import Btrcc.InterfaceModel;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.ModuleParser;
+import Btrcc.Parser;
+import Btrcc.Reader;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public class TestDeclInfo {
+	public const string module;
+	public const string? typeName;
+	public const string name;
+	public const i64 limitMs;
+	public const i64 line;
+
+	public TestDeclInfo(string module, string? typeName, string name, i64 limitMs, i64 line) {
+		self.module = module;
+		self.typeName = typeName;
+		self.name = name;
+		self.limitMs = limitMs;
+		self.line = line;
+	}
+}
+
+AstNode makePartsNode(Language lang, i64 token, Feature feature, Function<AstNode(Parameter)> given) {
+	Vector<AstNode> children = [];
+	for idx in feature.order {
+		children.push(given(feature.parameters[idx]));
+	}
+	Grammar? g = lang.grammar;
+	i64 pattern = 0;
+	if (g != null) {
+		for (i64 p = 0; p < g.patterns.length; p += 1) {
+			bool found = false;
+			for f in g.patterns[p] {
+				if (f.name == feature.name) {
+					found = true;
+					break;
+				}
+			}
+			if (found) {
+				pattern = p;
+				break;
+			}
+		}
+		if (pattern < g.typeFirst.length && g.typeFirst[pattern] && !children.isEmpty && children[0].tag == AST_LEAF) {
+			Feature? rf = lang.reads;
+			if (rf != null) {
+				string txt = children[0].text;
+				children[0] = makePartsNode(lang, token, rf, (Parameter unused) => AstNode.makeLeaf(token, txt));
+			}
+		}
+	}
+	return AstNode.makeNode(pattern, token, token, children);
+}
+
+/// Expands a `@tests` parameter into the list of package test values (`parts.py:listed`).
+public Vector<CoreVal> listedTests(Checker checker, Core core, Parameter param) {
+	Language lang = checker.language;
+	i64 token = core.word.token;
+	Annotation? tAnn = param.annotation("tests");
+	if (tAnn == null || tAnn.values.length < 3) {
+		return [];
+	}
+	Feature? caseFeat = lang.byName[annValueText(tAnn.values[0])];
+	Feature? fnFeat = lang.byName[annValueText(tAnn.values[1])];
+	Feature? methFeat = lang.byName[annValueText(tAnn.values[2])];
+	if (caseFeat == null || fnFeat == null || methFeat == null) {
+		return [];
+	}
+	Expansion exp = Expansion(core.word.expansion.number, core.feature, core.values || [], core.word, core.types);
+	Vector<CoreVal> found = [];
+	string pkgPrefix = f"{checker.table.own.packageName}.";
+	for t in checker.table.tests {
+		string? tType = t.typeName;
+		Feature bodyFeat = tType != null ? methFeat : fnFeat;
+		AstNode bodyNode = makePartsNode(lang, token, bodyFeat, (Parameter one) => {
+			if (one.has("memberOf")) {
+				return AstNode.makeLeaf(token, t.name);
+			}
+			string targetNm = tType != null ? tType : t.name;
+			return AstNode.makeLeaf(token, f"{t.module}.{targetNm}");
+		});
+		string own = tType != null ? f"{tType}.{t.name}" : t.name;
+		string modShort = t.module.startsWith(pkgPrefix) ? t.module.sliceFrom(pkgPrefix.length) : t.module;
+		string suite = tType != null ? f"{modShort}.{tType}" : modShort;
+		AstNode caseNode = makePartsNode(lang, token, caseFeat, (Parameter one) => {
+			if (one.name == "body") {
+				return bodyNode;
+			}
+			if (one.name == "limit") {
+				return AstNode.makeLeaf(token, f"{t.limitMs}");
+			}
+			if (one.name == "line") {
+				return AstNode.makeLeaf(token, f"{t.line}");
+			}
+			if (one.name == "suite") {
+				return AstNode.makeLeaf(token, f"\"{suite}\"");
+			}
+			if (one.name == "name") {
+				return AstNode.makeLeaf(token, f"\"{t.name}\"");
+			}
+			if (one.name == "module") {
+				return AstNode.makeLeaf(token, f"\"{t.module}\"");
+			}
+			return AstNode.makeLeaf(token, f"\"{own}\"");
+		});
+		found.push(CoreVal.Node(checkNode(checker, caseNode, exp)));
+	}
+	return found;
+}
+
+/// Validates that a `@test` method's enclosing class can be constructed without arguments (`parts.py:confirm`).
+public void confirmTestClass(Checker checker) {
+	string? owner = checker.table.owner;
+	if (owner == null) {
+		return;
+	}
+	ResolvedType? rt = checker.types.get(owner);
+	TypeShape? sh = rt != null ? rt.shape : null;
+	if (sh == null) {
+		return;
+	}
+	bool hasZeroArg = false;
+	for ctor in sh.constructors {
+		if (ctor.parameters.length == ctor.defaults.length) {
+			hasZeroArg = true;
+			break;
+		}
+	}
+	if (!sh.generics.isEmpty || sh.isAbstract || !hasZeroArg) {
+		var (head, _) = splitType(owner);
+		string shortName = lastDotPart(head);
+		Expansion exp = checker.rootExp || Expansion(0);
+		throw CheckError(Word("", 0, exp), "E0103", f"a test gets a new object, and a '{shortName}' can't be made without arguments");
+	}
+}
+
+/// Discovers all `@test` declarations in a package's parsed modules (`parts.py:tests`).
+public Vector<TestDeclInfo> discoverPackageTests(Vector<(string, ParsedFile)> parsedModules) {
+	Vector<TestDeclInfo> found = [];
+	Vector<(string, ParsedFile)> sorted = parsedModules.clone();
+	sorted.sortBy((a, b) => {
+		var (ma, _) = a;
+		var (mb, _) = b;
+		return ma < mb ? -1 : (ma == mb ? 0 : 1);
+	});
+	for pair in sorted {
+		var (modName, pf) = pair;
+		Tokens? tks = pf.tokens;
+		for pd in pf.declarations {
+			Vector<i64>? limits = pd.declares.testLimits;
+			if (limits == null) {
+				continue;
+			}
+			i64 limit = !limits.isEmpty ? limits[0] : 0;
+			i64 tokIdx = pd.first + pd.declares.token;
+			i64 line = 1;
+			if (tks != null && !tks.starts.isEmpty) {
+				i64 clamped = tokIdx < tks.starts.length ? tokIdx : (tks.starts.length - 1);
+				if (clamped < 0) {
+					clamped = 0;
+				}
+				var (ln, _) = tokenLocation(pf.source, tks.starts[clamped]);
+				line = ln;
+			}
+			found.push(TestDeclInfo(modName, pd.owner, pd.declares.name || "", limit, line));
+		}
+	}
+	return found;
+}
+
+/// Returns whether a package lists tests (has any declaration mentioning `Tests`).
+public bool packageListsTests(Vector<ParsedFile> ownParsed) {
+	for pf in ownParsed {
+		for pd in pf.declarations {
+			if (pd.mentions.has("Tests")) {
+				return true;
+			}
+		}
+	}
+	return false;
+}

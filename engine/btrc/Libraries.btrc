@@ -1,0 +1,679 @@
+//! Native library resolution, package C sources, `[app]`/`[package]` files, `--as` library C headers,
+//! and `btrc-build bind` declarations writer (`libraries.py`, `declarations.py`).
+
+import Library.Core.Bytes.ASCII;
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.{Regex, UTF8};
+import Library.Crypto.SHA256;
+import Library.System.{Directory, Env, File, Path, Process};
+import Btrcc.BindGen;
+import Btrcc.BindHeaders;
+import Btrcc.BtrdModel;
+import Btrcc.Conventions;
+import Btrcc.Languages;
+import Btrcc.Store;
+import Btrcc.Templates;
+import Btrcc.Tools;
+
+Vector<string> libraryWays() {
+	return ["load", "system", "framework", "pkg-config", "file", "sources"];
+}
+
+public class CSourceSpec {
+	public const string pkgRoot;
+	public const string relPath;
+	public const Vector<string> flags;
+
+	public CSourceSpec(string pkgRoot, string relPath, Vector<string> flags) {
+		self.pkgRoot = pkgRoot;
+		self.relPath = relPath;
+		self.flags = flags;
+	}
+}
+
+public class LibraryLinkSpec {
+	public const Vector<string> modules;
+	public Vector<string> flags = [];
+	public Vector<string> files = [];
+	public Vector<string> beside = [];
+	public Vector<CSourceSpec> sources = [];
+
+	public LibraryLinkSpec(Vector<string> modules) {
+		self.modules = modules;
+	}
+}
+
+public class PackageLibraries {
+	public Map<string, Vector<string>> loadFiles = {}; // module -> [lib filenames]
+	public Map<string, Vector<string>> includes = {}; // module -> [include dirs]
+	public Vector<LibraryLinkSpec> links = [];
+	public Vector<string> diagnostics = [];
+	public Vector<string> deps = [];
+
+	public PackageLibraries() {}
+}
+
+public Vector<string> splitShellWords(string text) {
+	Vector<string> out = [];
+	StringBuilder cur = StringBuilder();
+	bool inSingle = false;
+	bool inDouble = false;
+	bool hasToken = false;
+	i64 i = 0;
+	while (i < text.length) {
+		u8 c = text.byteAt(i);
+		if (inSingle) {
+			if (c == '\'') {
+				inSingle = false;
+			} else {
+				cur.appendByte(c);
+			}
+			i += 1;
+		} else if (inDouble) {
+			if (c == '"') {
+				inDouble = false;
+				i += 1;
+			} else if (c == '\\' && i + 1 < text.length) {
+				cur.appendByte(text.byteAt(i + 1));
+				i += 2;
+			} else {
+				cur.appendByte(c);
+				i += 1;
+			}
+		} else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+			if (hasToken) {
+				out.push(cur.toString());
+				cur = StringBuilder();
+				hasToken = false;
+			}
+			i += 1;
+		} else if (c == '\'') {
+			inSingle = true;
+			hasToken = true;
+			i += 1;
+		} else if (c == '"') {
+			inDouble = true;
+			hasToken = true;
+			i += 1;
+		} else if (c == '\\' && i + 1 < text.length) {
+			cur.appendByte(text.byteAt(i + 1));
+			hasToken = true;
+			i += 2;
+		} else {
+			cur.appendByte(c);
+			hasToken = true;
+			i += 1;
+		}
+	}
+	if (hasToken) {
+		out.push(cur.toString());
+	}
+	return out;
+}
+
+string resolveProcessorToken(Target target, Vector<string> ccCmd, string processorArg, string val) {
+	if (!val.contains("{processor}")) {
+		return val;
+	}
+	string proc = processorArg;
+	if (proc.isEmpty && !ccCmd.isEmpty) {
+		Vector<string> args = ccCmd.sliceFrom(1);
+		args.push("-dumpmachine");
+		ProcessOutput po = Process.run(ccCmd[0], args);
+		string triple = po.stdout.trim();
+		i64 dash = triple.indexOf("-");
+		proc = dash > 0 ? triple.slice(0, dash) : triple;
+	}
+	return val.replace("{processor}", !proc.isEmpty ? proc : "{processor}");
+}
+
+bool bytesHasMagicHex(const MemoryRange<u8> data, string hexPrefix) {
+	i64 need = hexPrefix.length / 2;
+	if (data.length < need || need == 0) {
+		return false;
+	}
+	for (i64 i = 0; i < need; i += 1) {
+		i32 hi = ASCII.hexNibble(hexPrefix.byteAt(i * 2));
+		i32 lo = ASCII.hexNibble(hexPrefix.byteAt(i * 2 + 1));
+		if (hi < 0 || lo < 0 || data[i] != u8((hi << 4) | lo)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool bytesContainsAscii(const MemoryRange<u8> data, string needle) {
+	if (needle.isEmpty || data.length < needle.length) {
+		return false;
+	}
+	i64 limit = data.length - needle.length;
+	for (i64 i = 0; i <= limit; i += 1) {
+		bool ok = true;
+		for (i64 j = 0; j < needle.length; j += 1) {
+			if (data[i + j] != needle.byteAt(j)) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/// Resolves `[[native.libraries]]` entries for one package (`libraries.py:libraries`).
+public PackageLibraries resolvePackageLibraries(Language lang, Target target, string root, Map<string, TOMLValue> data, Vector<string> ccCmd, string processorArg = "") {
+	PackageLibraries out = PackageLibraries();
+	Surface surf = loadSurface(lang);
+	string system = activeOsFromSurface(surf, target.name);
+	TOMLValue? natVal = data["native"];
+	Map<string, TOMLValue>? natTbl = natVal != null ? TOML.asTable(natVal) : null;
+	if (natTbl == null) {
+		return out;
+	}
+	Map<string, bool> bound = {};
+	TOMLValue? bindVal = natTbl["bindings"];
+	Vector<TOMLValue>? bindArr = bindVal != null ? TOML.asArray(bindVal) : null;
+	if (bindArr != null) {
+		for item in bindArr {
+			Map<string, JSONValue>? obj = JSON.asObject(tomlToJson(item));
+			if (obj != null) {
+				string mod = JSON.asString(obj["module"]) || "";
+				Vector<string> osList = jsonStringList(obj["os"]);
+				bound[mod] = osList.isEmpty || osList.contains(system);
+			}
+		}
+	}
+	TOMLValue? libVal = natTbl["libraries"];
+	Vector<TOMLValue>? libArr = libVal != null ? TOML.asArray(libVal) : null;
+	if (libArr == null) {
+		return out;
+	}
+	string manifestPath = Path.join(root, "btrc.toml");
+	for entryVal in libArr {
+		Map<string, JSONValue>? entry = JSON.asObject(tomlToJson(entryVal));
+		if (entry == null) {
+			continue;
+		}
+		Vector<string> osList = jsonStringList(entry["os"]);
+		if (!osList.isEmpty && !osList.contains(system)) {
+			continue;
+		}
+		Map<string, JSONValue> whole = entryOnSystem(entry, system);
+		Map<string, JSONValue>? onObj = JSON.asObject(entry["on"]);
+		Map<string, JSONValue>? more = onObj != null ? JSON.asObject(onObj[system]) : null;
+		Vector<string> ways = [];
+		Vector<string> allWays = libraryWays();
+		if (more != null) {
+			for w in allWays {
+				if (more.has(w)) {
+					ways.push(w);
+				}
+			}
+		}
+		if (ways.isEmpty) {
+			for w in allWays {
+				if (entry.has(w)) {
+					ways.push(w);
+				}
+			}
+		}
+		Vector<string> modules = jsonStringList(whole["modules"]);
+		string way = !ways.isEmpty ? ways[0] : "";
+		Vector<string> wrong = [];
+		for m in modules {
+			if (!bound.has(m)) {
+				wrong.push(f"no [[native.bindings]] of this package makes '{m}'");
+			} else if (out.loadFiles.has(m)) {
+				wrong.push(f"two libraries have the functions of '{m}'");
+			}
+		}
+		bool anyBound = false;
+		for m in modules {
+			if (bound[m] == true) {
+				anyBound = true;
+				break;
+			}
+		}
+		if (ways.length != 1 && (!ways.isEmpty || modules.isEmpty || anyBound)) {
+			string have = !ways.isEmpty ? string.join(ways, " and ") : "none";
+			wrong.push(f"a library has one of {string.join(allWays, ", ")}, and this one has {have} for {system}");
+		}
+		Vector<string> loadList = way == "load" ? jsonStringList(whole["load"]) : [];
+		for m in modules {
+			out.loadFiles[m] = loadList;
+		}
+		if (!ways.isEmpty && way != "load" && wrong.isEmpty) {
+			LibraryLinkSpec link = LibraryLinkSpec(modules);
+			Vector<string> values = way == "sources" ? jsonStringList(whole["sources"]) : [JSON.asString(whole[way]) || ""];
+			for rawVal in values {
+				string val = resolveProcessorToken(target, ccCmd, processorArg, rawVal);
+				resolveLibraryWay(target, root, way, val, whole, link, out, wrong);
+			}
+			out.links.push(link);
+			Vector<string> incs = [];
+			for fl in link.flags {
+				if (fl.startsWith("-I")) {
+					incs.push(fl.sliceFrom(2));
+				}
+			}
+			for m in modules {
+				out.includes[m] = incs;
+			}
+		}
+		for w in wrong {
+			out.diagnostics.push(f"{manifestPath}:1:1: error E0144: {w}");
+		}
+	}
+	return out;
+}
+
+void resolveLibraryWay(Target target, string root, string way, string val, Map<string, JSONValue> entry, LibraryLinkSpec link, PackageLibraries out, Vector<string> wrong) {
+	if (way == "pkg-config") {
+		if (Process.findExecutable("pkg-config") == null) {
+			wrong.push(f"'{val}' needs pkg-config, which isn't on the PATH");
+			return;
+		}
+		ProcessOutput flagsPo = Process.run("pkg-config", ["--cflags", "--libs", val]);
+		if (!flagsPo.isSuccess) {
+			Vector<string> lines = flagsPo.stderr.trim().split("\n");
+			string tail = !lines.isEmpty ? lines[lines.length - 1] : "";
+			wrong.push(f"pkg-config doesn't have '{val}': {tail}");
+			return;
+		}
+		for fl in splitShellWords(flagsPo.stdout) {
+			link.flags.push(fl);
+		}
+		ProcessOutput dirPo = Process.run("pkg-config", ["--variable=pcfiledir", val]);
+		string pcPath = Path.join(dirPo.stdout.trim(), f"{val}.pc");
+		if (File.exists(pcPath)) {
+			out.deps.push(pcPath);
+		}
+		return;
+	}
+	if (way == "system" || way == "framework") {
+		Vector<string> tflags = target.flagsOf(way);
+		if (tflags.isEmpty) {
+			wrong.push(f"{target.name} has no {way}");
+			return;
+		}
+		for fl in tflags {
+			link.flags.push(fl.replace("{name}", val));
+		}
+		return;
+	}
+	string fullPath = Path.join(root, val);
+	if (!File.exists(fullPath)) {
+		wrong.push(f"there's no file '{val}'");
+		return;
+	}
+	out.deps.push(fullPath);
+	if (way == "file") {
+		MemoryRange<u8> data = File.readBytes(fullPath);
+		bool archive = data.length >= 8 && UTF8.decodeLossy(data.subrange(0, 8)) == "!<arch>\n";
+		Vector<string> libFlags = target.flagsOf("library");
+		if (!archive && libFlags.length > 1) {
+			bool matched = false;
+			for (i64 i = 1; i < libFlags.length; i += 1) {
+				if (bytesHasMagicHex(data, libFlags[i])) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				wrong.push(f"'{val}' isn't a library for {target.name}");
+				return;
+			}
+		}
+		if (!archive && !libFlags.isEmpty && !libFlags[0].isEmpty) {
+			string expected = libFlags[0].replace("{name}", Path.fileName(fullPath));
+			if (!bytesContainsAscii(data, f"{expected}\u{0}")) {
+				wrong.push(f"'{val}' doesn't have the name {expected} in it, so a program wouldn't find it");
+				return;
+			}
+		}
+		if (archive) {
+			link.flags.push(fullPath);
+		} else {
+			for fl in target.flagsOf("beside") {
+				link.flags.push(fl.replace("{path}", fullPath));
+			}
+			link.beside.push(fullPath);
+		}
+		link.files.push(fullPath);
+	} else if (way == "sources") {
+		Regex defRx = Regex.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+		Vector<string> cflags = [];
+		for d in jsonStringList(entry["include-dirs"]) {
+			cflags.push(f"-I{Path.join(root, d)}");
+		}
+		Map<string, JSONValue>? defs = JSON.asObject(entry["defines"]);
+		if (defs != null) {
+			for (i64 i = 0; i < defs.length; i += 1) {
+				string k = defs.keyAt(i);
+				if (!defRx.isMatch(k)) {
+					wrong.push(f"invalid define name '{k}'");
+					return;
+				}
+				cflags.push(f"-D{k}={JSON.asString(defs.valueAt(i)) || ""}");
+			}
+		}
+		link.sources.push(CSourceSpec(root, val, cflags));
+	}
+}
+
+/// Compiles one package-local C source file (`libraries.py:compile_source`).
+public string compilePackageCSource(Target target, string profile, ActionStore store, Vector<string> ccCmd, string outDir, CSourceSpec spec) {
+	string fullPath = Path.join(spec.pkgRoot, spec.relPath);
+	Vector<string> flags = target.flagsOf("source", profile);
+	flags.extend(spec.flags);
+	flags.push(f"-ffile-prefix-map={spec.pkgRoot}=.");
+	string dig = SHA256.hashHex(File.readBytes(fullPath));
+	Vector<JSONValue> keyParts = [
+		JSONValue.Text("c source"),
+		JSONValue.Text(target.name),
+		JSONValue.Text(profile),
+		JSONValue.Text(spec.relPath),
+		JSONValue.Text(dig),
+	];
+	for f in flags {
+		keyParts.push(JSONValue.Text(f.replace(spec.pkgRoot, ".")));
+	}
+	string akey = actionKey(JSONValue.Array(keyParts));
+	string objPath = Path.join(outDir, f"csource_{akey.slice(0, 16)}.o");
+	MemoryRange<u8>? cached = store.find(akey);
+	if (cached != null) {
+		atomicWriteBytes(objPath, cached);
+		return objPath;
+	}
+	Directory.createAll(outDir);
+	Vector<string> args = ccCmd.sliceFrom(1);
+	args.extend(flags);
+	args.extend(["-c", fullPath, "-o", objPath]);
+	ProcessOutput po = Process.run(ccCmd[0], args);
+	if (!po.isSuccess) {
+		throw BuildError("E0900", f"the C compiler rejected {spec.relPath}:\n{po.stderr}");
+	}
+	store.put(akey, File.readBytes(objPath));
+	return objPath;
+}
+
+string asciiLower(string s) {
+	StringBuilder sb = StringBuilder(s.length);
+	for (i64 i = 0; i < s.length; i += 1) {
+		u8 b = s.byteAt(i);
+		sb.appendByte((b >= 'A' && b <= 'Z') ? u8(b + 32) : b);
+	}
+	return sb.toString();
+}
+
+/// Exact disk-case path resolution (`libraries.py:exact_disk_path`).
+public (string?, string?) exactDiskPath(string root, string rel) {
+	string cur = root;
+	Vector<string> actual = [];
+	for part in rel.split("/") {
+		if (part.isEmpty || part == "." || part == "..") {
+			return (null, null);
+		}
+		if (!File.exists(cur) || !File.info(cur).isDirectory) {
+			return (null, null);
+		}
+		Vector<DirEntry> entries = Directory.list(cur);
+		string? exact = null;
+		string? ci = null;
+		string partLow = asciiLower(part);
+		for e in entries {
+			if (e.name == part) {
+				exact = e.name;
+				break;
+			}
+			if (ci == null && asciiLower(e.name) == partLow) {
+				ci = e.name;
+			}
+		}
+		string? chosen = exact != null ? exact : ci;
+		if (chosen == null) {
+			return (null, null);
+		}
+		actual.push(chosen);
+		cur = Path.join(cur, chosen);
+	}
+	string found = string.join(actual, "/");
+	if (found == rel) {
+		return (cur, found);
+	}
+	return (null, found);
+}
+
+public class BroughtFiles {
+	public Map<string, string> links = {};
+	public Vector<string> available = [];
+	public Vector<string> diagnostics = [];
+
+	public BroughtFiles() {}
+}
+
+/// Validates and collects `[app] files` and reachable `[package] files` (`libraries.py:brought`).
+public BroughtFiles collectBroughtFiles(string rootPackage, Vector<string> pkgRoots, Map<string, string> pkgNames, Map<string, Map<string, TOMLValue>> manifests) {
+	BroughtFiles out = BroughtFiles();
+	Vector<(string, string, string, string)> entries = []; // (root, section, prefix, raw)
+	for root in pkgRoots {
+		Map<string, TOMLValue>? m = manifests[root];
+		if (m == null) {
+			continue;
+		}
+		Map<string, JSONValue>? pkgObj = m["package"] != null ? JSON.asObject(tomlToJson(m["package"] || TOMLValue.Bool(false))) : null;
+		string pname = pkgNames[root] || "";
+		if (pkgObj != null) {
+			for raw in jsonStringList(pkgObj["files"]) {
+				entries.push((root, "package", f"{pname}/", raw));
+			}
+		}
+	}
+	Vector<string> appRoots = [];
+	Map<string, TOMLValue>? rootMan = manifests[rootPackage];
+	if (rootMan != null && rootMan.has("app")) {
+		appRoots.push(rootPackage);
+	} else {
+		Vector<string> cands = [];
+		for root in pkgRoots {
+			Map<string, TOMLValue>? m = manifests[root];
+			if (m != null && m.has("app")) {
+				Map<string, JSONValue>? appObj = JSON.asObject(tomlToJson(m["app"] || TOMLValue.Bool(false)));
+				if (appObj != null && !jsonStringList(appObj["files"]).isEmpty) {
+					cands.push(root);
+				}
+			}
+		}
+		if (cands.length == 1) {
+			appRoots.push(cands[0]);
+		}
+	}
+	for root in appRoots {
+		Map<string, TOMLValue>? m = manifests[root];
+		if (m != null && m.has("app")) {
+			Map<string, JSONValue>? appObj = JSON.asObject(tomlToJson(m["app"] || TOMLValue.Bool(false)));
+			if (appObj != null) {
+				for raw in jsonStringList(appObj["files"]) {
+					entries.push((root, "app", "", raw));
+				}
+			}
+		}
+	}
+	Set<string> availSet = Set<string>();
+	for item in entries {
+		var (root, section, prefix, raw) = item;
+		string clean = raw.endsWith("/") ? raw.slice(0, raw.length - 1) : raw;
+		var (diskPath, actual) = exactDiskPath(root, clean);
+		string tomlPath = Path.join(root, "btrc.toml");
+		if (diskPath == null) {
+			string why = actual != null ? f"`files` under [{section}] in btrc.toml has '{raw}', which on disk is '{actual}'" : f"`files` under [{section}] in btrc.toml has '{raw}', and there is no such file";
+			out.diagnostics.push(f"{tomlPath}:1:1: error E0144: {why}");
+			continue;
+		}
+		if (raw.endsWith("/") && !File.info(diskPath).isDirectory) {
+			out.diagnostics.push(f"{tomlPath}:1:1: error E0144: `files` under [{section}] in btrc.toml has '{raw}', which isn't a folder");
+			continue;
+		}
+		string place = f"{prefix}{clean}";
+		out.links[place] = diskPath;
+		if (File.info(diskPath).isDirectory) {
+			for e in Directory.walk(diskPath) {
+				if (e.isFile) {
+					string sub = Path.relativeTo(e.path, diskPath).replace("\\", "/");
+					availSet.add(f"{place}/{sub}");
+				}
+			}
+		} else {
+			availSet.add(place);
+		}
+	}
+	out.available = availSet.toVector();
+	out.available.sort();
+	return out;
+}
+
+/// Converts a package name to a valid C identifier prefix (`libraries.py:c_name`).
+public string cPackageName(string pkgName) {
+	StringBuilder sb = StringBuilder(pkgName.length);
+	for (i64 i = 0; i < pkgName.length; i += 1) {
+		u8 b = pkgName.byteAt(i);
+		bool ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_';
+		sb.appendByte(ok ? b : '_');
+	}
+	return sb.toString();
+}
+
+/// Executes `btrc-build bind <pkg>` using `tools/declarations` (`declarations.py:bind`).
+public Vector<string> runBindDeclarations(ToolSession tools, Language lang, Target target, string storeDir, string pkgRoot, Vector<string> ccCmd, Vector<string> compileFlags) {
+	string manifestPath = Path.join(pkgRoot, "btrc.toml");
+	Map<string, TOMLValue> data = TOML.parse(File.readText(manifestPath));
+	PackageLibraries libs = resolvePackageLibraries(lang, target, pkgRoot, data, ccCmd);
+	if (!libs.diagnostics.isEmpty) {
+		throw BuildError("E0144", string.join(libs.diagnostics, "\n"));
+	}
+	Surface surf = loadSurface(lang);
+	string system = activeOsFromSurface(surf, target.name);
+	var (active, wrong) = bindingEntriesOf(data, system, surf);
+	if (!wrong.isEmpty) {
+		throw BuildError("E0144", wrong[0]);
+	}
+	Vector<Map<string, JSONValue>> here = [];
+	TOMLValue? natVal = data["native"];
+	Map<string, TOMLValue>? natTbl = natVal != null ? TOML.asTable(natVal) : null;
+	TOMLValue? bindVal = natTbl != null ? natTbl["bindings"] : null;
+	Vector<TOMLValue>? bindArr = bindVal != null ? TOML.asArray(bindVal) : null;
+	if (bindArr != null) {
+		for item in bindArr {
+			Map<string, JSONValue>? obj = JSON.asObject(tomlToJson(item));
+			if (obj != null) {
+				Vector<string> osList = jsonStringList(obj["os"]);
+				if (osList.isEmpty || osList.contains(system)) {
+					here.push(obj);
+				}
+			}
+		}
+	}
+	Vector<JSONValue> asked = [];
+	for (i64 idx = 0; idx < active.length && idx < here.length; idx += 1) {
+		Map<string, JSONValue> entry = here[idx];
+		Map<string, JSONValue> whole = active[idx];
+		if (!whole.has("declarations")) {
+			continue;
+		}
+		if (!whole.has("header") && !whole.has("sdk-header") && !whole.has("idl")) {
+			continue;
+		}
+		string modName = JSON.asString(entry["module"]) || "";
+		Map<string, JSONValue> stripped = {};
+		for (i64 ki = 0; ki < whole.length; ki += 1) {
+			if (whole.keyAt(ki) != "declarations") {
+				stripped[whole.keyAt(ki)] = whole.valueAt(ki);
+			}
+		}
+		BindInputs inputs = resolveBindInputs(pkgRoot, stripped, lang, system);
+		if (!inputs.wrong.isEmpty) {
+			throw BuildError("E0144", inputs.wrong[0]);
+		}
+		Convention conv = conventionForBind(lang, stripped, inputs.convs, system, compileFlags, storeDir);
+		if (conv.reader != "c") {
+			Vector<string> decls = jsonStringList(entry["declarations"]);
+			string declPkg = !decls.isEmpty ? Path.parent(Path.join(pkgRoot, decls[0])) : pkgRoot;
+			Vector<JSONValue> ccArr = [];
+			for c in ccCmd {
+				ccArr.push(JSONValue.Text(c));
+			}
+			Vector<JSONValue> fileArr = [];
+			for f in inputs.files {
+				var (_, _, real) = f;
+				fileArr.push(JSONValue.Text(real));
+			}
+			Map<string, JSONValue> item = {};
+			item["package"] = JSONValue.Text(declPkg);
+			item["cc"] = JSONValue.Array(ccArr);
+			item["wanted"] = foreignReaderRequest(conv, jsonStringList(stripped["symbols"]), modName);
+			item["files"] = JSONValue.Array(fileArr);
+			item["lines"] = JSONValue.Text(stripped.has("idl") ? "" : headerIncludes(conv, inputs.files));
+			asked.push(JSONValue.Object(item));
+			continue;
+		}
+		Convention compiler = conv.compiledFor(lang.targets, system, compileFlags);
+		Vector<string> fullCmd = ccCmd.clone();
+		fullCmd.extend(compileFlags);
+		Convention runConv = compiler.copyWith(newCommand = fullCmd);
+		Set<string> wanted = Set<string>();
+		for s in jsonStringList(stripped["symbols"]) {
+			wanted.add(s);
+		}
+		Vector<HeaderSource> seen = [];
+		Map<string, JSONValue> askExtra = {};
+		askExtra["stated"] = JSONValue.Bool(true);
+		askExtra["bound"] = JSONValue.Array([JSONValue.Object(entry), JSONValue.Object(stripped)]);
+		var (_, pts) = readHeaderFiles(tools, runConv, surf, inputs.files, wanted, Set<string>(), seen, askExtra);
+		Map<string, JSONValue> factsObj = !pts.isEmpty ? (JSON.asObject(JSON.parse(UTF8.decodeLossy(pts[0]))) || Map<string, JSONValue>()) : Map<string, JSONValue>();
+		Map<string, JSONValue> hashes = {};
+		for s in seen {
+			for fp in s.files {
+				hashes[fp.replace("\\", "/")] = JSONValue.Text(SHA256.hashHex(File.readBytes(fp)));
+			}
+		}
+		Vector<JSONValue> libFiles = [];
+		for lf in libs.loadFiles[modName] || [] {
+			libFiles.push(JSONValue.Text(lf));
+		}
+		Vector<JSONValue> handlesArr = [];
+		for h in conv.handles {
+			Map<string, JSONValue> ho = {};
+			for (i64 hi = 0; hi < h.length; hi += 1) {
+				ho[h.keyAt(hi)] = JSONValue.Text(h.valueAt(hi));
+			}
+			handlesArr.push(JSONValue.Object(ho));
+		}
+		Vector<JSONValue> tagsArr = [];
+		for t in conv.syntaxUnion(["struct_kw", "union_kw", "enum_kw"]).toVector() {
+			tagsArr.push(JSONValue.Text(t));
+		}
+		Vector<JSONValue> enumsArr = [];
+		for t in conv.syntaxUnion(["enum_kw"]).toVector() {
+			enumsArr.push(JSONValue.Text(t));
+		}
+		factsObj["entry"] = JSONValue.Object(entry);
+		factsObj["whole"] = JSONValue.Object(stripped);
+		factsObj["system"] = JSONValue.Text(system);
+		factsObj["root"] = JSONValue.Text(pkgRoot);
+		factsObj["hashes"] = JSONValue.Object(hashes);
+		factsObj["libraries"] = JSONValue.Array(libFiles);
+		factsObj["handles"] = JSONValue.Array(handlesArr);
+		factsObj["tags"] = JSONValue.Array(tagsArr);
+		factsObj["enums"] = JSONValue.Array(enumsArr);
+		factsObj["constant"] = JSONValue.Text(surf.part("module", "cConstant"));
+		asked.push(JSONValue.Object(factsObj));
+	}
+	Vector<MemoryRange<u8>> resp = tools.ask("declarations", [JSON.stringify(JSONValue.Array(asked), sortKeys = true).toBytes()]);
+	Vector<string> lines = [];
+	for r in resp {
+		lines.push(UTF8.decodeLossy(r));
+	}
+	return lines;
+}

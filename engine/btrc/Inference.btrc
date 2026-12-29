@@ -475,7 +475,8 @@ public (i64, i64, i64, i64, i64) rankCore(Checker checker, Core core) {
 			}
 		}
 	}
-	return (core.feature.last ? 1 : 0, (converts > 0 || core.widened) ? 1 : 0, core.feature.derived ? 1 : 0, core.feature.generics.length, openGens);
+	i64 convRank = converts > 0 ? converts : (core.widened ? 1 : 0);
+	return (core.feature.last ? 1 : 0, convRank, core.feature.derived ? 1 : 0, core.feature.generics.length, openGens);
 }
 
 public i64 compareRanks((i64, i64, i64, i64, i64) a, (i64, i64, i64, i64, i64) b) {

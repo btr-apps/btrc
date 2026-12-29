@@ -1,0 +1,645 @@
+//! Declarative binding conventions (`spec/conventions/*.btrd`) and `@surface` templates (`conventions.py`).
+
+import Library.Core.Data.JSON;
+import Library.Core.Text.Regex;
+import Btrcc.BtrdModel;
+import Btrcc.Languages;
+import Btrcc.Meta;
+import Btrcc.Reader;
+
+public class BindingError extends Error {
+	public const string code;
+	public Vector<string> at = [];
+	public const bool isMissingHeader;
+
+	public BindingError(string message, string code = "E0144", bool isMissingHeader = false) {
+		super(message);
+		self.code = code;
+		self.isMissingHeader = isMissingHeader;
+	}
+}
+
+public class SurfaceTemplate {
+	public const string mainText;
+	public const Map<string, string> parts;
+
+	public SurfaceTemplate(string mainText, Map<string, string> parts) {
+		self.mainText = mainText;
+		self.parts = parts;
+	}
+}
+
+/// `@surface` templates, numeric ranges, layouts, and reserved language names passed to `tools/binder`.
+public class Surface {
+	public const Language language;
+	public const Map<string, SurfaceTemplate> templates = {};
+	public const Map<string, (NumBound, NumBound)> ranges = {};
+	public const Set<string> floats = Set<string>();
+	public const Set<string> scalars = Set<string>();
+	public const Map<string, (string, i64)> layouts = {};
+	public Set<string>? namesCache = null;
+	public JSONValue? saidCache = null;
+
+	public Surface(Language lang) {
+		self.language = lang;
+		for (i64 i = 0; i < lang.surfaces.length; i += 1) {
+			string sname = lang.surfaces.keyAt(i);
+			Declaration decl = lang.surfaces.valueAt(i);
+			for said in decl.all("surface") {
+				Map<string, string> named = {};
+				for (i64 ni = 0; ni < said.named.length; ni += 1) {
+					named[said.named.keyAt(ni)] = annValueText(said.named.valueAt(ni));
+				}
+				self.templates[sname] = SurfaceTemplate(said.text(), named);
+			}
+		}
+		for (i64 i = 0; i < lang.types.length; i += 1) {
+			string tname = lang.types.keyAt(i);
+			TypeInfo t = lang.types.valueAt(i);
+			NumBound? lo = t.lowest;
+			NumBound? hi = t.highest;
+			i64? mant = t.mantissa;
+			if (lo != null && hi != null && mant == null) {
+				self.ranges[tname] = (lo, hi);
+				self.scalars.add(tname);
+			}
+			if (mant != null) {
+				self.floats.add(tname);
+				if (mant >= 24) {
+					self.scalars.add(tname);
+				}
+			}
+			if (t.hasLayout) {
+				string szText = t.layoutSize.isEmpty ? f"{t.layoutSizeNum}" : t.layoutSize;
+				self.layouts[tname] = (szText, t.layoutAlign);
+			}
+		}
+	}
+
+	public string mainTextOf(string role) {
+		SurfaceTemplate? tpl = self.templates[role];
+		return tpl != null ? tpl.mainText : "";
+	}
+
+	public string part(string role, string name) {
+		SurfaceTemplate? tpl = self.templates[role];
+		if (tpl == null) {
+			return "";
+		}
+		return tpl.parts[name] || "";
+	}
+
+	public bool hasPart(string role, string name) {
+		SurfaceTemplate? tpl = self.templates[role];
+		return tpl != null && tpl.parts.has(name);
+	}
+
+	public Set<string> names() {
+		Set<string>? cached = self.namesCache;
+		if (cached != null) {
+			return cached;
+		}
+		Set<string> out = cloneSet(self.language.keywords);
+		for k in self.language.types.keys() {
+			out.add(k);
+		}
+		for k in self.language.aliases.keys() {
+			out.add(k);
+		}
+		for k in self.language.prelude.keys() {
+			out.add(k);
+		}
+		for k in self.language.generic.keys() {
+			out.add(k);
+		}
+		self.namesCache = out;
+		return out;
+	}
+
+	/// Serializes `Surface` identically to `conventions.py:Surface.said`.
+	public JSONValue saidJson() {
+		JSONValue? cached = self.saidCache;
+		if (cached != null) {
+			return cached;
+		}
+		Map<string, JSONValue> surfObj = {};
+		for (i64 i = 0; i < self.templates.length; i += 1) {
+			string role = self.templates.keyAt(i);
+			SurfaceTemplate tpl = self.templates.valueAt(i);
+			Map<string, JSONValue> pObj = {};
+			for (i64 pi = 0; pi < tpl.parts.length; pi += 1) {
+				pObj[tpl.parts.keyAt(pi)] = JSONValue.Text(tpl.parts.valueAt(pi));
+			}
+			surfObj[role] = JSONValue.Array([JSONValue.Text(tpl.mainText), JSONValue.Object(pObj)]);
+		}
+		Map<string, JSONValue> rngObj = {};
+		Map<string, JSONValue> highObj = {};
+		for (i64 i = 0; i < self.ranges.length; i += 1) {
+			string nm = self.ranges.keyAt(i);
+			var (lo, hi) = self.ranges.valueAt(i);
+			string loStr = lo.decimalString();
+			string hiStr = hi.decimalString();
+			rngObj[nm] = JSONValue.Array([JSONValue.Text(loStr), JSONValue.Text(hiStr)]);
+			highObj[nm] = JSONValue.Text(hiStr);
+		}
+		Map<string, JSONValue> layObj = {};
+		for (i64 i = 0; i < self.layouts.length; i += 1) {
+			string nm = self.layouts.keyAt(i);
+			var (sz, al) = self.layouts.valueAt(i);
+			layObj[nm] = JSONValue.Array([JSONValue.Text(sz), JSONValue.Text(f"{al}")]);
+		}
+		Vector<string> floatVec = self.floats.toVector();
+		floatVec.sort();
+		Vector<JSONValue> floatArr = [];
+		for f in floatVec {
+			floatArr.push(JSONValue.Text(f));
+		}
+		Vector<string> scalVec = self.scalars.toVector();
+		scalVec.sort();
+		Vector<JSONValue> scalArr = [];
+		for s in scalVec {
+			scalArr.push(JSONValue.Text(s));
+		}
+		Vector<string> nameVec = self.names().toVector();
+		nameVec.sort();
+		Vector<JSONValue> nameArr = [];
+		for n in nameVec {
+			nameArr.push(JSONValue.Text(n));
+		}
+		Map<string, JSONValue> root = {};
+		root["surfaces"] = JSONValue.Object(surfObj);
+		root["ranges"] = JSONValue.Object(rngObj);
+		root["layouts"] = JSONValue.Object(layObj);
+		root["highest"] = JSONValue.Object(highObj);
+		root["floats"] = JSONValue.Array(floatArr);
+		root["scalars"] = JSONValue.Array(scalArr);
+		root["names"] = JSONValue.Array(nameArr);
+		JSONValue made = JSONValue.Object(root);
+		self.saidCache = made;
+		return made;
+	}
+}
+
+public Surface loadSurface(Language lang) {
+	return Surface(lang);
+}
+
+string macroNameOf(string macro) {
+	i64 n = macro.length;
+	i64 i = 0;
+	while (i < n) {
+		u8 c = macro.byteAt(i);
+		bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9');
+		if (!ok) {
+			break;
+		}
+		i += 1;
+	}
+	return macro.slice(0, i);
+}
+
+bool validMacroText(string text) {
+	Regex rx = Regex.compile("^[A-Za-z_][A-Za-z0-9_]*(?:\\([A-Za-z0-9_, .]*\\))?(?:=.*)?$");
+	return rx.isMatch(text);
+}
+
+Vector<string> predefinedMacrosOf(Annotation row) {
+	for v in row.values {
+		switch (v) {
+			case AnnValue.Text(s):
+				if (!validMacroText(s)) {
+					throw BindingError(f"{row.where}: @predefined takes macros as `-D` does, not '{s}'");
+				}
+			default:
+				throw BindingError(f"{row.where}: @predefined takes macros as `-D` does, not '{annValueText(v)}'");
+		}
+	}
+	return row.texts();
+}
+
+/// Resolved foreign SDK convention family (after `@extends` inheritance merge).
+public class Convention {
+	public const string name;
+	public const string reader;
+	public const string parent;
+	public Map<string, Vector<string>> syntax;
+	public Map<string, Map<string, string>> typeMaps;
+	public Vector<Map<string, string>> handles;
+	public Vector<Map<string, string>> rules;
+	public Vector<string> command = ["cc", "-std=c11", "-w"];
+	public string store = "";
+	public Map<string, string> system = {};
+
+	public Convention(string name, string reader, string parent, Map<string, Vector<string>> syntax, Map<string, Map<string, string>> typeMaps, Vector<Map<string, string>> handles, Vector<Map<string, string>> rules) {
+		self.name = name;
+		self.reader = reader;
+		self.parent = parent;
+		self.syntax = syntax;
+		self.typeMaps = typeMaps;
+		self.handles = handles;
+		self.rules = rules;
+	}
+
+	public Convention copyWith(Vector<string>? newCommand = null, string? newStore = null, Map<string, string>? newSystem = null, Map<string, Vector<string>>? newSyntax = null) {
+		Map<string, Vector<string>> syn = newSyntax != null ? newSyntax : self.syntax;
+		Convention out = Convention(self.name, self.reader, self.parent, syn, self.typeMaps, self.handles, self.rules);
+		out.command = newCommand != null ? newCommand : self.command.clone();
+		out.store = newStore != null ? newStore : self.store;
+		out.system = newSystem != null ? newSystem : self.system;
+		return out;
+	}
+
+	public Vector<Map<string, string>> rulesOf(string kind) {
+		Vector<Map<string, string>> out = [];
+		for r in self.rules {
+			if ((r["kind"] || "") == kind) {
+				out.push(r);
+			}
+		}
+		return out;
+	}
+
+	public Set<string> syntaxUnion(Vector<string> roles) {
+		Set<string> out = Set<string>();
+		for role in roles {
+			Vector<string>? vals = self.syntax[role];
+			if (vals != null) {
+				for v in vals {
+					out.add(v);
+				}
+			}
+		}
+		return out;
+	}
+
+	/// Resolves predefined macros and cross-compilation `-U`/`-D`/`-f*signed-char` flags (`conventions.py:compiled_for`).
+	public Convention compiledFor(Map<string, TargetFile> targets, string systemName, Vector<string> flags, string processorArg = "") {
+		Vector<(string, string, Vector<string>)> tables = [];
+		for (i64 i = 0; i < targets.length; i += 1) {
+			string tname = targets.keyAt(i);
+			Declaration? td = targets.valueAt(i).target;
+			if (td == null) {
+				continue;
+			}
+			for row in td.all("predefined") {
+				string proc = row.namedText("processor") || "";
+				tables.push((tname, proc, predefinedMacrosOf(row)));
+			}
+		}
+		string processor = processorArg;
+		if (processor.isEmpty) {
+			for row in tables {
+				var (tname, own, _) = row;
+				if (tname == systemName && !own.isEmpty) {
+					processor = own;
+					break;
+				}
+			}
+		}
+		Vector<string> given = [];
+		for row in tables {
+			var (tname, own, macros) = row;
+			if (tname == systemName && (own.isEmpty || own == processor)) {
+				for m in macros {
+					given.push(m);
+				}
+			}
+		}
+		for fl in flags {
+			if (fl.startsWith("-D")) {
+				given.push(fl.sliceFrom(2));
+			}
+		}
+		Set<string> names = Set<string>();
+		for m in given {
+			names.add(macroNameOf(m));
+		}
+		Set<string> otherSet = Set<string>();
+		for row in tables {
+			var (_, _, macros) = row;
+			for m in macros {
+				string mn = macroNameOf(m);
+				if (!names.has(mn)) {
+					otherSet.add(mn);
+				}
+			}
+		}
+		Vector<string> other = otherSet.toVector();
+		other.sort();
+		string sign = names.has("__CHAR_UNSIGNED__") ? "-funsigned-char" : "-fsigned-char";
+		Vector<string> folders = [];
+		for each in self.syntax["sdk_folders"] || [] {
+			folders.push(each.replace("{processor}", processor));
+		}
+		Map<string, Vector<string>> nextSyn = {};
+		for (i64 i = 0; i < self.syntax.length; i += 1) {
+			nextSyn[self.syntax.keyAt(i)] = self.syntax.valueAt(i);
+		}
+		nextSyn["predefined"] = given;
+		nextSyn["sdk_folders"] = folders;
+		Vector<string> cmd = ["cc", "-std=c11", "-w", "-nostdinc", sign];
+		for o in other {
+			cmd.push(f"-U{o}");
+		}
+		for g in given {
+			cmd.push(f"-D{g}");
+		}
+		return self.copyWith(newCommand = cmd, newSyntax = nextSyn);
+	}
+
+	/// Finds the oldest system version row matching `target` and `given` flags/macros.
+	public Convention onSystem(string targetName, Vector<string> given) {
+		for row in self.rulesOf("system") {
+			string sysList = row["systems"] || "";
+			string leastPrefix = row["least"] || "";
+			if (!sysList.split(",").contains(targetName)) {
+				continue;
+			}
+			for each in given {
+				if (each.startsWith(leastPrefix)) {
+					Map<string, string> copy = {};
+					for (i64 i = 0; i < row.length; i += 1) {
+						copy[row.keyAt(i)] = row.valueAt(i);
+					}
+					copy["least"] = each.sliceFrom(leastPrefix.length);
+					return self.copyWith(newSystem = copy);
+				}
+			}
+		}
+		return self;
+	}
+}
+
+class RawConvention {
+	public const string readerKind;
+	public const Map<string, Vector<string>> syntax;
+	public const Map<string, Map<string, string>> typeMaps;
+	public const Vector<Map<string, string>> handles;
+	public const Vector<Map<string, string>> rules;
+
+	public RawConvention(string readerKind, Map<string, Vector<string>> syntax, Map<string, Map<string, string>> typeMaps, Vector<Map<string, string>> handles, Vector<Map<string, string>> rules) {
+		self.readerKind = readerKind;
+		self.syntax = syntax;
+		self.typeMaps = typeMaps;
+		self.handles = handles;
+		self.rules = rules;
+	}
+}
+
+string fileOriginOf(string where) {
+	i64 col = where.lastIndexOf(":");
+	return col >= 0 ? where.slice(0, col) : where;
+}
+
+void checkMapFields(Surface surf, string kind, Declaration item, Map<string, string> entry) {
+	string key = f"{kind}Fields";
+	SurfaceTemplate? tpl = surf.templates[key];
+	if (tpl == null) {
+		Vector<string> ruleKinds = surf.mainTextOf("ruleKinds").split(" ");
+		if (!ruleKinds.contains(kind)) {
+			throw LanguageError(f"{item.where}: rule '{item.name}' needs a `kind` that exists, not '{kind}'");
+		}
+		return;
+	}
+	string extra = kind != item.keyword ? f"has invalid `{kind}`: it " : "";
+	string what = f"{item.where}: {item.keyword} '{item.name}' {extra}";
+	Vector<string> missing = [];
+	for needed in tpl.mainText.split(" ") {
+		if (!needed.isEmpty && (entry[needed] || "").isEmpty) {
+			missing.push(f"`{needed}`");
+		}
+	}
+	if (!missing.isEmpty) {
+		throw LanguageError(f"{what}requires {string.join(missing, " and ")}");
+	}
+	for (i64 i = 0; i < tpl.parts.length; i += 1) {
+		string k = tpl.parts.keyAt(i);
+		string pat = tpl.parts.valueAt(i);
+		string? val = entry[k];
+		if (val != null) {
+			Regex rx = Regex.compile(f"^(?:{pat})$");
+			if (!rx.isMatch(val)) {
+				throw LanguageError(f"{what}can't have the `{k}` '{val}'");
+			}
+		}
+	}
+}
+
+RawConvention extractRawConvention(Surface surf, Declaration head, Vector<Declaration> items, Set<string> localKeys) {
+	Annotation? rAnn = head.optionalOnly("reader");
+	string readerKind = "";
+	if (rAnn != null) {
+		Set<string> ws = rAnn.words();
+		if (!ws.isEmpty) {
+			readerKind = ws.get(0);
+		}
+	}
+	Regex cAbiRx = Regex.compile("^[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\\*)*$");
+	Map<string, Vector<string>> syntax = {};
+	Map<string, Map<string, string>> typeMaps = {};
+	Vector<Map<string, string>> handles = [];
+	Vector<Map<string, string>> rules = [];
+	for item in items {
+		string kw = item.keyword;
+		if (kw == "syntax") {
+			Vector<string>? cur = syntax[item.name];
+			if (cur == null) {
+				cur = [];
+				syntax[item.name] = cur;
+			}
+			for each in item.all("syntax") {
+				for text in each.texts() {
+					if ((item.name == "objc_id" || item.name == "objc_sel") && !cAbiRx.isMatch(text)) {
+						throw LanguageError(f"{item.where}: invalid C ABI token '{text}' for syntax '{item.name}'");
+					}
+					if (!cur.contains(text)) {
+						cur.push(text);
+					}
+				}
+			}
+		} else {
+			Annotation mapAnn = item.only("map");
+			Map<string, string> entry = {};
+			for (i64 ni = 0; ni < mapAnn.named.length; ni += 1) {
+				entry[mapAnn.named.keyAt(ni)] = annValueText(mapAnn.named.valueAt(ni));
+			}
+			entry["_id"] = item.name;
+			entry["_where"] = item.where;
+			string kind = kw == "rule" ? (entry["kind"] || "") : kw;
+			string declKey = f"{item.where}\u{0}{item.keyword}\u{0}{item.name}";
+			if (kind == "runtime_prelude" && localKeys.has(declKey)) {
+				throw LanguageError(f"{item.where}: local convention cannot declare `{kind}`");
+			}
+			checkMapFields(surf, kind, item, entry);
+			if (kw == "typeMap") {
+				typeMaps[entry["foreign"] || ""] = entry;
+				continue;
+			}
+			string pat = entry["pattern"] || "";
+			if (!pat.isEmpty) {
+				try {
+					Regex ignored = Regex.compile(pat);
+				} catch (Error err) {
+					throw LanguageError(f"{item.where}: {kw} '{item.name}' has invalid regex: {err.message()}");
+				}
+			}
+			if (kw == "handle") {
+				handles.push(entry);
+			} else {
+				rules.push(entry);
+			}
+		}
+	}
+	return RawConvention(readerKind, syntax, typeMaps, handles, rules);
+}
+
+/// Resolves all conventions and their `@extends` inheritance chains with cycle rejection.
+public Map<string, Convention> resolveConventions(Surface surf, Vector<Declaration> declarations, Set<string> localKeys) {
+	Map<string, Vector<Declaration>> byFile = {};
+	for decl in declarations {
+		string declKey = f"{decl.where}\u{0}{decl.keyword}\u{0}{decl.name}";
+		string tag = localKeys.has(declKey) ? "1" : "0";
+		string fkey = f"{tag}\u{0}{fileOriginOf(decl.where)}";
+		Vector<Declaration>? bucket = byFile[fkey];
+		if (bucket == null) {
+			byFile[fkey] = [decl];
+		} else {
+			bucket.push(decl);
+		}
+	}
+	Map<string, (Declaration, Vector<Declaration>)> grouped = {};
+	Map<string, Declaration> headMap = {};
+	for (i64 i = 0; i < byFile.length; i += 1) {
+		Vector<Declaration> items = byFile.valueAt(i);
+		Vector<Declaration> heads = [];
+		Vector<Declaration> rest = [];
+		for d in items {
+			if (d.keyword == "convention") {
+				heads.push(d);
+			} else {
+				rest.push(d);
+			}
+		}
+		if (heads.length != 1) {
+			string wh = !items.isEmpty ? items[0].where : byFile.keyAt(i);
+			throw LanguageError(f"{wh}: each convention file must declare one `convention`");
+		}
+		Declaration head = heads[0];
+		if (grouped.has(head.name)) {
+			throw LanguageError(f"{head.where}: convention '{head.name}' is already declared");
+		}
+		grouped[head.name] = (head, rest);
+		headMap[head.name] = head;
+	}
+	Map<string, RawConvention> raw = {};
+	for (i64 i = 0; i < grouped.length; i += 1) {
+		string cname = grouped.keyAt(i);
+		var (head, rest) = grouped.valueAt(i);
+		raw[cname] = extractRawConvention(surf, head, rest, localKeys);
+	}
+	Vector<(string, string)> chain = extendedChain("convention", headMap);
+	Map<string, string> parentOf = {};
+	Vector<string> order = [];
+	for pair in chain {
+		var (child, parent) = pair;
+		parentOf[child] = parent;
+	}
+	for (i64 i = 0; i < raw.length; i += 1) {
+		string cname = raw.keyAt(i);
+		if (!parentOf.has(cname)) {
+			order.push(cname);
+		}
+	}
+	for pair in chain {
+		var (child, _) = pair;
+		order.push(child);
+	}
+	Map<string, Convention> resolved = {};
+	for name in order {
+		RawConvention? rOpt = raw[name];
+		if (rOpt == null) {
+			continue;
+		}
+		RawConvention r = rOpt;
+		string parent = parentOf[name] || "";
+		if (!parent.isEmpty) {
+			Convention? baseOpt = resolved[parent];
+			if (baseOpt == null) {
+				continue;
+			}
+			Convention base = baseOpt;
+			if (!r.readerKind.isEmpty && !base.reader.isEmpty && r.readerKind != base.reader) {
+				Declaration? hd = headMap[name];
+				string wh = hd != null ? hd.where : name;
+				throw LanguageError(f"{wh}: convention '{name}' reader '{r.readerKind}' conflicts with parent '{parent}' reader '{base.reader}'");
+			}
+			string rk = !r.readerKind.isEmpty ? r.readerKind : base.reader;
+			Map<string, Map<string, string>> tmaps = {};
+			for (i64 ti = 0; ti < base.typeMaps.length; ti += 1) {
+				tmaps[base.typeMaps.keyAt(ti)] = base.typeMaps.valueAt(ti);
+			}
+			for (i64 ti = 0; ti < r.typeMaps.length; ti += 1) {
+				tmaps[r.typeMaps.keyAt(ti)] = r.typeMaps.valueAt(ti);
+			}
+			Map<string, Vector<string>> syn = {};
+			Set<string> allRoles = Set<string>();
+			for (i64 si = 0; si < base.syntax.length; si += 1) {
+				allRoles.add(base.syntax.keyAt(si));
+			}
+			for (i64 si = 0; si < r.syntax.length; si += 1) {
+				allRoles.add(r.syntax.keyAt(si));
+			}
+			for (i64 ri = 0; ri < allRoles.length; ri += 1) {
+				string role = allRoles.get(ri);
+				Vector<string> merged = [];
+				for v in base.syntax[role] || [] {
+					if (!merged.contains(v)) {
+						merged.push(v);
+					}
+				}
+				for v in r.syntax[role] || [] {
+					if (!merged.contains(v)) {
+						merged.push(v);
+					}
+				}
+				syn[role] = merged;
+			}
+			Vector<Map<string, string>> hs = r.handles.clone();
+			hs.extend(base.handles);
+			Vector<Map<string, string>> rs = r.rules.clone();
+			rs.extend(base.rules);
+			resolved[name] = Convention(name, rk, parent, syn, tmaps, hs, rs);
+		} else {
+			if (r.readerKind.isEmpty) {
+				Declaration? hd = headMap[name];
+				string wh = hd != null ? hd.where : name;
+				throw LanguageError(f"{wh}: convention '{name}' must declare @reader");
+			}
+			resolved[name] = Convention(name, r.readerKind, "", r.syntax, r.typeMaps, r.handles, r.rules);
+		}
+	}
+	return resolved;
+}
+
+/// Loads built-in conventions from `lang` plus optional package-local `(label, path)` `.btrd` convention files.
+public Map<string, Convention> loadConventions(Language lang, Vector<(string, string)> extraFiles = []) {
+	Vector<Declaration> decls = lang.conventionsRaw.clone();
+	Set<string> localKeys = Set<string>();
+	for spec in extraFiles {
+		var (label, fullPath) = spec;
+		for item in readBtrdFile(fullPath, label) {
+			switch (item) {
+				case BtrdItem.Decl(d):
+					string kw = d.keyword;
+					if (kw != "convention" && kw != "syntax" && kw != "typeMap" && kw != "handle" && kw != "rule") {
+						throw LanguageError(f"{d.where}: unexpected `{kw}` in convention file");
+					}
+					localKeys.add(f"{d.where}\u{0}{d.keyword}\u{0}{d.name}");
+					decls.push(d);
+				case BtrdItem.Feat(f):
+					throw LanguageError(f"{f.where}: convention files declare no features");
+			}
+		}
+	}
+	return resolveConventions(loadSurface(lang), decls, localKeys);
+}

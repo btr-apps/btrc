@@ -33,6 +33,9 @@ public class Target {
 	public Template? fileTemplate = null;
 	public const string extension;
 	public const string lineTemplate;
+	public const string probe;
+	public const string probeExt;
+	public const string probeCompiler;
 	public Template? headerTemplate = null;
 	public const Vector<string> sections = [];
 	public const Set<string> profileTemplates = Set<string>();
@@ -81,6 +84,11 @@ public class Target {
 		Annotation layoutAnn = decl.only("file");
 		self.extension = layoutAnn.namedText("extension") || "";
 		self.lineTemplate = layoutAnn.namedText("line") || "";
+		Vector<Annotation> probes = decl.all("probe");
+		Annotation? pr = !probes.isEmpty ? probes[probes.length - 1] : null;
+		self.probe = pr != null ? pr.text() : "";
+		self.probeExt = pr != null ? (pr.namedText("extension") || "") : "";
+		self.probeCompiler = pr != null ? (pr.namedText("compiler") || "") : "";
 		Map<string, Vector<Declaration>>? natTpls = file.templates["native"];
 		self.natives = natTpls != null ? natTpls : {};
 		self.escaped = buildByteEscapes(decl);

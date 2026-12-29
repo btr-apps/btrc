@@ -1,0 +1,245 @@
+//! Git dependency fetcher, `btrc.lock` verifier/writer, and `add`/`update` commands via `tools/packages` (`packages.py`).
+
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.UTF8;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, File, Path, Process};
+import Btrcc.BindGen;
+import Btrcc.Store;
+import Btrcc.Tools;
+
+public const string LOCK_FILE = "btrc.lock";
+
+public class LockedPackage {
+	public const string name;
+	public const string git;
+	public const string version;
+	public const string commit;
+	public const string sha256;
+
+	public LockedPackage(string name, string git, string version, string commit, string sha256) {
+		self.name = name;
+		self.git = git;
+		self.version = version;
+		self.commit = commit;
+		self.sha256 = sha256;
+	}
+}
+
+public string packageTreeHash(Map<string, string> fileDigests) {
+	Vector<string> keys = fileDigests.keys();
+	keys.sort();
+	Vector<JSONValue> pairs = [];
+	for k in keys {
+		pairs.push(JSONValue.Array([JSONValue.Text(k), JSONValue.Text(fileDigests[k] || "")]));
+	}
+	return actionKey(JSONValue.Array([JSONValue.Text("package"), JSONValue.Array(pairs)]));
+}
+
+public string hashDirectoryContents(string place) {
+	if (!File.exists(place) || !File.info(place).isDirectory) {
+		return "";
+	}
+	Map<string, string> digests = {};
+	for e in Directory.walk(place) {
+		if (e.isSymlink) {
+			return "";
+		}
+		if (e.isFile) {
+			string rel = Path.relativeTo(e.path, place).replace("\\", "/");
+			digests[rel] = SHA256.hashHex(File.readBytes(e.path));
+		}
+	}
+	return packageTreeHash(digests);
+}
+
+public Vector<LockedPackage> readLockFile(string rootPackage) {
+	string path = Path.join(rootPackage, LOCK_FILE);
+	if (!File.exists(path)) {
+		return [];
+	}
+	Vector<LockedPackage> out = [];
+	try {
+		Map<string, TOMLValue> data = TOML.parse(File.readText(path));
+		TOMLValue? pkgsVal = data["packages"];
+		Vector<TOMLValue>? arr = pkgsVal != null ? TOML.asArray(pkgsVal) : null;
+		if (arr == null) {
+			return out;
+		}
+		for item in arr {
+			Map<string, TOMLValue>? tbl = TOML.asTable(item);
+			if (tbl == null) {
+				continue;
+			}
+			TOMLValue? vName = tbl["name"];
+			TOMLValue? vGit = tbl["git"];
+			TOMLValue? vVer = tbl["version"];
+			TOMLValue? vCom = tbl["commit"];
+			TOMLValue? vSha = tbl["sha256"];
+			string name = vName != null ? (TOML.asString(vName) || "") : "";
+			string git = vGit != null ? (TOML.asString(vGit) || "") : "";
+			string version = vVer != null ? (TOML.asString(vVer) || "") : "";
+			string commit = vCom != null ? (TOML.asString(vCom) || "") : "";
+			string sha = vSha != null ? (TOML.asString(vSha) || "") : "";
+			out.push(LockedPackage(name, git, version, commit, sha));
+		}
+	} catch (Error err) {
+		throw BuildError("E0145", f"{LOCK_FILE}: {err.message()}");
+	}
+	return out;
+}
+
+public void writeLockFile(string rootPackage, Map<string, LockedPackage> used) {
+	Vector<string> names = used.keys();
+	names.sort();
+	Vector<string> rows = ["# btrc-build writes this file. Keep it with the sources: a build takes what it says."];
+	for nm in names {
+		LockedPackage? lp = used[nm];
+		if (lp == null) {
+			continue;
+		}
+		rows.push("");
+		rows.push("[[packages]]");
+		rows.push(f"name = {JSON.stringify(JSONValue.Text(lp.name))}");
+		rows.push(f"git = {JSON.stringify(JSONValue.Text(lp.git))}");
+		rows.push(f"version = {JSON.stringify(JSONValue.Text(lp.version))}");
+		rows.push(f"commit = {JSON.stringify(JSONValue.Text(lp.commit))}");
+		rows.push(f"sha256 = {JSON.stringify(JSONValue.Text(lp.sha256))}");
+	}
+	atomicWriteText(Path.join(rootPackage, LOCK_FILE), f"{string.join(rows, "\n")}\n");
+}
+
+Vector<MemoryRange<u8>> askPackagesTool(ToolSession tools, Vector<string> words) {
+	string gitBin = Process.findExecutable("git") || "";
+	Vector<MemoryRange<u8>> parts = [words[0].toBytes(), gitBin.toBytes()];
+	for (i64 i = 1; i < words.length; i += 1) {
+		parts.push(words[i].toBytes());
+	}
+	try {
+		return tools.ask("packages", parts);
+	} catch (ToolRefusal err) {
+		throw BuildError("E0004", err.message());
+	}
+}
+
+/// Fetches or loads a git-pinned dependency from the store and verifies its `btrc.lock` hash (`packages.py:fetched`).
+public (string, LockedPackage) fetchGitPackage(ToolSession tools, string storeDir, Vector<LockedPackage> held, string name, string url, string version) {
+	string pkgStore = Path.join(realPathOrNorm(storeDir), "packages");
+	LockedPackage? locked = null;
+	for each in held {
+		if (each.name == name && each.git == url && each.version == version) {
+			locked = each;
+			break;
+		}
+	}
+	LockedPackage entry = LockedPackage(name, url, version, "", "");
+	if (locked != null) {
+		string place = Path.join(pkgStore, locked.sha256);
+		if (File.exists(place) && File.info(place).isDirectory) {
+			entry = locked;
+		}
+	}
+	if (entry.sha256.isEmpty) {
+		Vector<MemoryRange<u8>> resp = askPackagesTool(tools, ["fetch", name, url, version]);
+		if (resp.isEmpty) {
+			throw BuildError("E0004", f"tools/packages returned no commit for {name}");
+		}
+		string commit = UTF8.decodeLossy(resp[0]);
+		Map<string, MemoryRange<u8>> files = {};
+		Map<string, string> digests = {};
+		i64 i = 1;
+		while (i + 1 < resp.length) {
+			string rel = UTF8.decodeLossy(resp[i]);
+			MemoryRange<u8> data = resp[i + 1];
+			files[rel] = data;
+			digests[rel] = SHA256.hashHex(data);
+			i += 2;
+		}
+		string sha = packageTreeHash(digests);
+		if (locked != null) {
+			if (locked.commit != commit) {
+				throw BuildError("E0004", f"{name} isn't what it was: the commit of {version} of {url} is {commit}, and {LOCK_FILE} says {locked.commit}");
+			}
+			if (locked.sha256 != sha) {
+				throw BuildError("E0004", f"{name} isn't what it was: the sha256 of {version} of {url} is {sha}, and {LOCK_FILE} says {locked.sha256}");
+			}
+		}
+		entry = LockedPackage(name, url, version, commit, sha);
+		keepDirectory(Path.join(pkgStore, sha), files);
+	}
+	string finalPlace = Path.join(pkgStore, entry.sha256);
+	if (hashDirectoryContents(finalPlace) != entry.sha256) {
+		throw BuildError("E0004", f"{finalPlace} doesn't have the files of {name} that {LOCK_FILE} says. Delete it, and the next build fetches them again");
+	}
+	return (finalPlace, entry);
+}
+
+/// Runs `btrc-build add` or `btrc-build update` via `tools/packages` (`packages.py:change`).
+public Vector<string> changePackageDependencies(ToolSession tools, string storeDir, string rootPackage, string command, Vector<string> words) {
+	string manifestPath = Path.join(rootPackage, "btrc.toml");
+	if (!File.exists(manifestPath)) {
+		throw BuildError("E0004", f"{rootPackage} has no btrc.toml");
+	}
+	Vector<string> req = [command, rootPackage, File.readText(manifestPath)];
+	req.extend(words);
+	Vector<MemoryRange<u8>> resp = askPackagesTool(tools, req);
+	if (resp.length < 2) {
+		throw BuildError("E0004", f"tools/packages gave an incomplete response to {command}");
+	}
+	string newText = UTF8.decodeLossy(resp[0]);
+	string note = UTF8.decodeLossy(resp[1]);
+	Vector<string> changedNames = [];
+	for (i64 i = 2; i < resp.length; i += 1) {
+		changedNames.push(UTF8.decodeLossy(resp[i]));
+	}
+	// Verify the updated manifest parses cleanly and resolve any git deps before writing btrc.toml.
+	Map<string, TOMLValue> parsed = TOML.parse(newText);
+	Vector<LockedPackage> prevLock = readLockFile(rootPackage);
+	Vector<LockedPackage> held = [];
+	for lp in prevLock {
+		if (!changedNames.contains(lp.name)) {
+			held.push(lp);
+		}
+	}
+	Map<string, LockedPackage> used = {};
+	TOMLValue? depsVal = parsed["dependencies"];
+	Map<string, TOMLValue>? depsTbl = depsVal != null ? TOML.asTable(depsVal) : null;
+	if (depsTbl != null) {
+		for (i64 i = 0; i < depsTbl.length; i += 1) {
+			string depName = depsTbl.keyAt(i);
+			Map<string, TOMLValue>? spec = TOML.asTable(depsTbl.valueAt(i));
+			if (spec != null) {
+				TOMLValue? vGit = spec["git"];
+				TOMLValue? vVer = spec["version"];
+				if (vGit != null && vVer != null) {
+					string gitUrl = TOML.asString(vGit) || "";
+					string ver = TOML.asString(vVer) || "";
+					var (_, lp) = fetchGitPackage(tools, storeDir, held, depName, gitUrl, ver);
+					used[depName] = lp;
+				}
+			}
+		}
+	}
+	atomicWriteText(manifestPath, newText);
+	if (!used.isEmpty || !prevLock.isEmpty) {
+		writeLockFile(rootPackage, used);
+	}
+	Vector<string> out = [];
+	for (i64 i = 0; i < used.length; i += 1) {
+		LockedPackage lp = used.valueAt(i);
+		bool wasSame = false;
+		for prev in prevLock {
+			if (prev.name == lp.name && prev.git == lp.git && prev.version == lp.version && prev.commit == lp.commit && prev.sha256 == lp.sha256) {
+				wasSame = true;
+				break;
+			}
+		}
+		if (!wasSame) {
+			out.push(f"{lp.name} {lp.version}, commit {lp.commit}");
+		}
+	}
+	if (out.isEmpty && !note.isEmpty) {
+		out.push(note);
+	}
+	return out;
+}

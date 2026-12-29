@@ -1,0 +1,687 @@
+//! Whole-program thread-sharing field analysis, write detection, constant needs, and app-file checks (`sharing.py`, `constant_rules.py:needs`, `jobs.py:app_file_uses`).
+
+import Btrcc.BtrdModel;
+import Btrcc.Changes;
+import Btrcc.CheckerState;
+import Btrcc.Conventions;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Exclusive;
+import Btrcc.FlowHelpers;
+import Btrcc.Intervals;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Lexer;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public const string SHARING_READ = "";
+public const string SHARING_CHANGED = "=";
+public const string SHARING_OUT = ">";
+public const string SHARING_LAST = "~";
+public const string SHARING_FILLED = "~=";
+public const string SHARING_HELD = ">~";
+public const string SHARING_SHOWN = ">=";
+public const string SHARING_ITEM = ">.";
+
+public const string KEY_SENT = "\u{1}\u{1}0\u{1}S";
+public const string KEY_GIVEN = "\u{1}\u{1}1\u{1}G";
+public const string KEY_READS = "\u{1}\u{1}2\u{1}R";
+public const string KEY_ITEMS = "\u{1}\u{1}3\u{1}I";
+
+public const string EFF_WRITE = "=";
+public const string EFF_STATIC = "~";
+public const string EFF_KEPT = "^";
+public const string EFF_CALLED = "!";
+
+public string spellForbids(Language lang, Set<string> forbids) {
+	Set<string> left = cloneSet(forbids);
+	Vector<(Vector<string>, string)> all = [];
+	for pair in lang.forbidLabels {
+		all.push(pair);
+	}
+	for pair in lang.rules {
+		all.push(pair);
+	}
+	all.sortBy((a, b) => {
+		var (ta, _) = a;
+		var (tb, _) = b;
+		return tb.length - ta.length;
+	});
+	Vector<string> labels = [];
+	for pair in all {
+		var (tags, label) = pair;
+		if (tags.isEmpty) {
+			continue;
+		}
+		bool sub = true;
+		for t in tags {
+			if (!left.has(t)) {
+				sub = false;
+				break;
+			}
+		}
+		if (sub) {
+			labels.push(label);
+			for t in tags {
+				left.remove(t);
+			}
+		}
+	}
+	Vector<string> rem = left.toVector();
+	rem.sort();
+	StringBuilder sb = StringBuilder();
+	for l in labels {
+		sb.append(f"{l} ");
+	}
+	for tag in rem {
+		sb.append(f"@{lastDotPart(tag)} ");
+	}
+	return sb.toString();
+}
+
+public bool hasBoxEffects(Language lang, Set<string> forbids) {
+	for (i64 i = 0; i < lang.boxEffects.length; i += 1) {
+		if (!forbids.has(lang.boxEffects.get(i))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool vecHasBoxEffects(Language lang, Vector<string> forbids) {
+	for (i64 i = 0; i < lang.boxEffects.length; i += 1) {
+		if (!forbids.contains(lang.boxEffects.get(i))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool vouchesFn(Language lang, FnSig? fn) {
+	if (fn == null) {
+		return false;
+	}
+	for pname in fn.promises {
+		Feature? pf = lang.byName[pname];
+		if (pf != null && pf.forbids.length == lang.boxEffects.length) {
+			bool eq = true;
+			for fb in pf.forbids {
+				if (!lang.boxEffects.has(fb)) {
+					eq = false;
+					break;
+				}
+			}
+			if (eq) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+public bool oneAtATimeFn(Language lang, FnSig? fn) {
+	if (fn == null) {
+		return false;
+	}
+	return vecHasBoxEffects(lang, fn.forbids) && !vouchesFn(lang, fn);
+}
+
+public bool waitsFn(Language lang, FnSig? fn) {
+	if (fn == null) {
+		return false;
+	}
+	bool hasWait = false;
+	for eff in fn.effects {
+		if (lang.waits.has(eff)) {
+			hasWait = true;
+			break;
+		}
+	}
+	if (!hasWait) {
+		return false;
+	}
+	for (i64 i = 0; i < lang.tasks.length; i += 1) {
+		string t = lang.tasks.get(i);
+		Vector<string> parts = t.split(".");
+		if (parts.length > 2) {
+			Vector<string> pref = [];
+			for (i64 j = 0; j < parts.length - 2; j += 1) {
+				pref.push(parts[j]);
+			}
+			if (fn.module.startsWith(string.join(pref, ".") + ".")) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+public Local? aloneLocal(Checker checker, Core declaration) {
+	Core? body = withinNode(declaration, (Parameter p) => p.has("body"));
+	if (checker.table.own.isConstructor || (body != null && body.feature.declares.isEmpty)) {
+		return checker.objectLocal;
+	}
+	return null;
+}
+
+public Vector<i64> changedIndices(Core node) {
+	Vector<i64> out = [];
+	for assign in node.feature.assigns {
+		var (place, _) = assign;
+		out.push(place);
+	}
+	if (node.feature.kind == VALUE_KIND && isMutating(node)) {
+		i64? r = receiverIndex(node);
+		if (r != null) {
+			out.push(r);
+		}
+	}
+	return out;
+}
+
+public bool writesNode(TypeTable types, Core node, Local? newObj) {
+	FnSig? fn = calledFn(node);
+	Feature feat = node.feature;
+	if (feat.kind == VALUE_KIND) {
+		for eff in feat.effects {
+			if (types.language.restrictions.has(eff)) {
+				return true;
+			}
+		}
+	}
+	Vector<i64> places = changedIndices(node);
+	if (!places.isEmpty) {
+		for idx in places {
+			var found = objectOf(types, node, idx, false);
+			if (found != null) {
+				var (_, oc) = found;
+				Local? lv = variableOf(oc);
+				if (newObj == null || lv == null || lv.uid != newObj.uid) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	ResolvedType? nt = node.typeName != null ? types.get(node.typeName) : null;
+	if (feat.kind != VALUE_KIND || nt == null || !nt.isVoid) {
+		return false;
+	}
+	if (fn != null && !fn.hasNativeNames) {
+		return false;
+	}
+	if (fn != null && vecHasBoxEffects(types.language, fn.forbids)) {
+		return false;
+	}
+	for v in node.values || [] {
+		for each in asList(v) || [v] {
+			Core? ec = asCore(each);
+			if (ec != null && ec.typeName != null) {
+				ResolvedType? et = types.get(ec.typeName);
+				if (et != null && et.isNative) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+public Vector<string> keptTypes(TypeTable types, string name) {
+	Vector<string> todo = objectTypes(types, name);
+	i64 idx = 0;
+	while (idx < todo.length) {
+		string each = todo[idx];
+		idx += 1;
+		ResolvedType? rt = types.get(each);
+		if (rt != null && rt.isUser) {
+			for pair in ownedFields(types, each) {
+				var (owns, _) = pair;
+				for one in objectTypes(types, owns) {
+					if (!todo.contains(one)) {
+						todo.push(one);
+					}
+				}
+			}
+		}
+	}
+	return todo;
+}
+
+public bool sharesType(Checker checker, string? name, Vector<string> seen = [], bool inside = true) {
+	if (name == null || name.isEmpty || seen.contains(name) || checker.language.texts.has(name)) {
+		return false;
+	}
+	if (seen.isEmpty) {
+		bool? cached = inside ? checker.sharesCache[name] : checker.sharesShallowCache[name];
+		if (cached != null) {
+			return cached;
+		}
+	}
+	bool ans = sharesTypeImpl(checker, name, seen, inside);
+	if (seen.isEmpty) {
+		if (inside) {
+			checker.sharesCache[name] = ans;
+		} else {
+			checker.sharesShallowCache[name] = ans;
+		}
+	}
+	return ans;
+}
+
+bool sharesTypeImpl(Checker checker, string name, Vector<string> seen, bool inside) {
+	ResolvedType? rt = checker.types.get(name);
+	if (rt == null || !rt.referenceCounted) {
+		return false;
+	}
+	if (rt.isTypeParam) {
+		return true;
+	}
+	Vector<string> nextSeen = seen.clone();
+	nextSeen.push(name);
+	Vector<string> given = handsOver(typeFunctions(rt)) ? [] : rt.allArgTypes();
+	Word declWord = checker.declaredWord || Word("", 0, Expansion(0));
+	for each in objectTypes(checker.types, name) {
+		if (checker.language.texts.has(each)) {
+			continue;
+		}
+		ResolvedType? et = checker.types.get(each);
+		if (et == null) {
+			continue;
+		}
+		if (!et.isUser) {
+			if (!hasBoxEffects(checker.language, et.forbids)) {
+				return true;
+			}
+			for a in et.allArgTypes() {
+				given.push(a);
+			}
+			continue;
+		}
+		Vector<ResolvedType> allTypes = [et];
+		for inh in checker.types.inherited(each) {
+			allTypes.push(inh);
+		}
+		for t in allTypes {
+			TypeShape? tsh = t.shape;
+			string tpkg = tsh != null ? tsh.packageName : "";
+			for (i64 fi = 0; fi < t.fields.length; fi += 1) {
+				string fname = t.fields.keyAt(fi);
+				ShapeField sf = t.fields.valueAt(fi);
+				if (checker.table.hidden(declWord, fname, sf.access, tpkg, t.name) != null) {
+					continue;
+				}
+				if (tsh == null || !tsh.consts.has(fname) || sharesType(checker, sf.typeName, nextSeen, inside)) {
+					return true;
+				}
+			}
+			for (i64 fi = 0; fi < t.functions.length; fi += 1) {
+				for fn in t.functions.valueAt(fi) {
+					bool related = fn.isObject && !fn.isConstructor;
+					if (!related) {
+						for p in fn.parameters {
+							if (checker.types.has(p) && objectTypes(checker.types, p).contains(t.name)) {
+								related = true;
+								break;
+							}
+						}
+					}
+					if (!related) {
+						continue;
+					}
+					if (checker.table.hidden(declWord, fn.name, fn.access, tpkg, t.name) != null) {
+						continue;
+					}
+					if (fn.isAbstract && !et.isAbstract) {
+						continue;
+					}
+					if (vouchesFn(checker.language, fn)) {
+						for pt in passedByExclusive(t, fn) {
+							given.push(pt);
+						}
+					} else {
+						return true;
+					}
+				}
+			}
+		}
+	}
+	if (!inside) {
+		return false;
+	}
+	for g in given {
+		if (sharesType(checker, g, nextSeen, true)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public string riskOfClosure(Checker checker, Core item, Vector<string> given) {
+	Vector<string> taken = takenTypes(item);
+	for each in given {
+		if (!writableType(checker.types, each)) {
+			taken.push(each);
+		}
+	}
+	for each in taken {
+		if (sharesType(checker, each)) {
+			return f": the closure has a '{checker.language.spell(each)}', which another thread can change";
+		}
+	}
+	bool hasRc = false;
+	for each in taken {
+		ResolvedType? rt = checker.types.get(each);
+		if (rt != null && rt.referenceCounted) {
+			hasRc = true;
+			break;
+		}
+	}
+	if (hasRc) {
+		for nd in everyNodesVal(CoreVal.Node(item)) {
+			if (nd.feature.hasHandles) {
+				return ": another thread can get the same error";
+			}
+		}
+	}
+	return "";
+}
+
+public bool givesClosure(Checker checker, Core node) {
+	if (node.feature.annotation("extern") == null) {
+		return false;
+	}
+	Vector<string> names = [];
+	Local? obj = checker.objectLocal;
+	for v in node.values || [] {
+		FnSig? fn = asFn(v);
+		if (fn != null) {
+			for p in fn.parameters {
+				names.push(p);
+			}
+		} else {
+			Core? vc = asCore(v);
+			if (vc != null && vc.typeName != null) {
+				Local? lv = variableOf(vc);
+				if (obj == null || lv == null || lv.uid != obj.uid) {
+					names.push(vc.typeName || "");
+				}
+			}
+		}
+	}
+	for nm in names {
+		if (nm.isEmpty || !checker.types.has(nm)) {
+			continue;
+		}
+		for each in keptTypes(checker.types, nm) {
+			ResolvedType? et = checker.types.get(each);
+			if (et != null && et.categories.has(checker.language.closureCategory) && !hasBoxEffects(checker.language, et.forbids)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+public Core? receiverNode(Core? node) {
+	if (node == null || node.values == null) {
+		return null;
+	}
+	Vector<CoreVal> vals = node.values || [];
+	for (i64 pi = 0; pi < node.feature.parameters.length && pi < vals.length; pi += 1) {
+		if (node.feature.parameters[pi].takes == "value") {
+			Core? vc = asCore(vals[pi]);
+			if (vc != null) {
+				return vc;
+			}
+		}
+	}
+	return null;
+}
+
+public bool uncoversCast(Core node, Function<bool(string?)> shares) {
+	if (!node.feature.ownsResult) {
+		return false;
+	}
+	bool hasType = false;
+	for p in node.feature.parameters {
+		if (p.takes == TYPE_KIND) {
+			hasType = true;
+			break;
+		}
+	}
+	if (!hasType || !shares(node.typeName)) {
+		return false;
+	}
+	Core? of = receiverNode(node);
+	return of == null || !shares(of.typeName);
+}
+
+public Vector<CoreVal> filledRanges(TypeTable types, Core node) {
+	FnSig? fn = calledFn(node);
+	Vector<CoreVal> out = [];
+	if (fn != null) {
+		bool hasRestrict = false;
+		for eff in fn.effects {
+			if (types.language.restrictions.has(eff)) {
+				hasRestrict = true;
+				break;
+			}
+		}
+		if (hasRestrict) {
+			for v in node.values || [] {
+				if (asCore(v) != null || asLocal(v) != null) {
+					out.push(v);
+					break;
+				}
+			}
+		}
+	}
+	Vector<string> wanted = [];
+	if (node.feature.callable == "apply") {
+		Core? app = appliedClosure(node);
+		ResolvedType? at = app != null && app.typeName != null ? types.get(app.typeName) : null;
+		if (at != null) {
+			Vector<string> args = at.allArgTypes();
+			for (i64 i = 1; i < args.length; i += 1) {
+				wanted.push(args[i]);
+			}
+		}
+	} else if (fn != null && node.feature.callable != "reference" && node.feature.callable != "bound" && !fn.memberwise) {
+		wanted = fn.parameters;
+	}
+	Vector<Core> gets = getsArgs(node);
+	for (i64 i = 0; i < wanted.length && i < gets.length; i += 1) {
+		if (writableType(types, wanted[i])) {
+			out.push(CoreVal.Node(gets[i]));
+		}
+	}
+	return out;
+}
+
+public bool isRangeType(TypeTable types, string? tname) {
+	return tname != null && !tname.isEmpty && writableType(types, storedType(types, tname));
+}
+
+public bool passesOnRange(TypeTable types, Core node, CoreVal value, Function<bool(string?)> shares) {
+	Core? vc = asCore(value);
+	Local? vl = asLocal(value);
+	string? vtype = vc != null ? vc.typeName : (vl != null ? vl.typeName : null);
+	if (vtype == null || !writableType(types, vtype)) {
+		return false;
+	}
+	FnSig? fn = calledFn(node);
+	if (fn != null) {
+		Vector<Core> gets = getsArgs(node);
+		for (i64 i = 0; i < fn.parameters.length && i < gets.length; i += 1) {
+			if (vc != null && vc.id == gets[i].id && storedType(types, fn.parameters[i]) != fn.parameters[i]) {
+				return false;
+			}
+		}
+	}
+	CoreVal? first = null;
+	for v in node.values || [] {
+		if (asCore(v) != null || asLocal(v) != null) {
+			first = v;
+			break;
+		}
+	}
+	bool isFirst = false;
+	if (first != null) {
+		Core? fc = asCore(first);
+		Local? fl = asLocal(first);
+		isFirst = (vc != null && fc != null && vc.id == fc.id) || (vl != null && fl != null && vl.uid == fl.uid);
+	}
+	if (fn != null && !isFirst) {
+		return true;
+	}
+	CoreVal? declM = markedVal(node, "declares");
+	Local? toLoc = declM != null ? asLocal(declM) : null;
+	if (toLoc == null && !node.feature.assigns.isEmpty) {
+		Vector<CoreVal> vals = node.values || [];
+		var (at, _) = node.feature.assigns[0];
+		if (at < vals.length) {
+			toLoc = variableOf(asCore(vals[at]));
+		}
+	}
+	string? toType = toLoc != null ? toLoc.typeName : node.typeName;
+	if (isRangeType(types, toType)) {
+		return false;
+	}
+	return !node.feature.assigns.isEmpty || (node.typeName != null && shares(node.typeName));
+}
+
+public Set<Local> variablesInCode(Vector<CoreVal> code) {
+	Set<Local> out = Set<Local>();
+	for v in code {
+		Local? l = asLocal(v);
+		if (l != null) {
+			out.add(l.source || l);
+		}
+	}
+	for nd in everyNodesVal(CoreVal.List(code)) {
+		for v in nd.values || [] {
+			Local? l = asLocal(v);
+			if (l != null) {
+				out.add(l.source || l);
+			}
+		}
+	}
+	return out;
+}
+
+public (string, string)? fieldOfObj(TypeTable types, Core node) {
+	var (name, _, owner) = fieldOf(types, node);
+	if (owner.isEmpty) {
+		return null;
+	}
+	Core? recv = receiverNode(node);
+	ResolvedType? rt = recv != null && recv.typeName != null ? types.get(recv.typeName) : null;
+	if (rt != null && rt.heap) {
+		return (owner, name);
+	}
+	return null;
+}
+
+/// Constants declared in `declaration` and the other constants they read (`constant_rules.py:needs`).
+public Vector<(string, i64, Vector<(string, string)>)> constantNeeds(Checker checker, Core declaration) {
+	Language lang = checker.language;
+	Vector<(string, i64, Vector<(string, string)>)> out = [];
+	for node in everyNodesVal(CoreVal.Node(declaration)) {
+		if (!node.feature.declares.contains("Variable") || !lang.structural.has(node.feature.kind)) {
+			continue;
+		}
+		CoreVal? dm = markedVal(node, "declares");
+		Local? dl = dm != null ? asLocal(dm) : null;
+		Word? dw = dm != null ? asWord(dm) : null;
+		string dname = dl != null ? dl.text : (dw != null ? dw.text : "");
+		if (dname.isEmpty) {
+			continue;
+		}
+		Set<string> seen = Set<string>();
+		Vector<(string, string)> reads = [];
+		for one in everyNodesVal(CoreVal.Node(node)) {
+			if (one.id == node.id) {
+				continue;
+			}
+			for v in one.values || [] {
+				Local? loc = asLocal(v);
+				if (loc != null && loc.module != null) {
+					string rk = f"{loc.module}\u{1}{loc.text}";
+					if (!seen.has(rk)) {
+						seen.add(rk);
+						reads.push((loc.module || "", loc.text));
+					}
+				}
+			}
+			StaticFieldInfo? sf = staticFieldOf(checker.types, one);
+			if (sf != null && sf.constant) {
+				string nm = f"{sf.owner.word}.{sf.name}";
+				string rk = f"{sf.owner.module}\u{1}{nm}";
+				if (!seen.has(rk)) {
+					seen.add(rk);
+					reads.push((sf.owner.module, nm));
+				}
+			}
+		}
+		if (!reads.isEmpty) {
+			reads.sortBy((a, b) => {
+				var (ma, na) = a;
+				var (mb, nb) = b;
+				return ma != mb ? (ma < mb ? -1 : 1) : (na < nb ? -1 : (na == nb ? 0 : 1));
+			});
+			string ownerPref = node.feature.kind == lang.top ? "" : f"{checker.table.own.name}.";
+			out.push((ownerPref + dname, originToken(node.word), reads));
+		}
+	}
+	return out;
+}
+
+/// Literal paths passed to app-file calls declared in `surface host` (`jobs.py:app_file_uses`).
+public Vector<(string, string, i64)> appFileUses(Checker checker, Core declaration) {
+	Surface? surf = loadSurface(checker.language);
+	Vector<(string, string, i64)> found = [];
+	if (surf == null) {
+		return found;
+	}
+	string raw = surf.part("host", "appFiles");
+	if (raw.isEmpty) {
+		return found;
+	}
+	Set<string> names = Set<string>();
+	for p in raw.split(",") {
+		string t = p.trim();
+		if (!t.isEmpty) {
+			names.add(t);
+		}
+	}
+	for node in everyNodesVal(CoreVal.Node(declaration)) {
+		CallParts? call = callParts(node);
+		if (call == null) {
+			continue;
+		}
+		FnSig fn = call.fn;
+		Vector<CoreVal> args = call.args;
+		if (!names.has(f"{fn.module}.{fn.name}") || args.isEmpty) {
+			continue;
+		}
+		Core? a0 = asCore(args[0]);
+		if (a0 == null) {
+			continue;
+		}
+		Core arg = unwrapExpr(a0);
+		Vector<CoreVal> avals = arg.values || [];
+		if (!avals.isEmpty && !arg.feature.parameters.isEmpty && arg.feature.parameters[0].takes == "String") {
+			Word? sw = asWord(avals[0]);
+			if (sw != null) {
+				found.push((fn.name, unescapeText(sw.text), arg.word.token));
+			}
+		}
+	}
+	return found;
+}

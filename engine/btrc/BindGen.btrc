@@ -1,0 +1,719 @@
+//! Binding manifest loader, `tools/binder` & `tools/declaration-readers` orchestration, and `btrc-build bind` (`bind_gen.py`, `declarations.py`).
+
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.{Regex, UTF8};
+import Library.Crypto.SHA256;
+import Library.System.{Directory, Env, File, Path};
+import Btrcc.BindHeaders;
+import Btrcc.BtrdModel;
+import Btrcc.Conventions;
+import Btrcc.Languages;
+import Btrcc.Meta;
+import Btrcc.Templates;
+import Btrcc.Tools;
+
+Vector<string> bindExtraKeys() {
+	return [
+		"resources", "errors", "error-text", "infallible", "handle-arrays",
+		"callbacks", "delegates", "com-sinks", "fields", "tables", "thread",
+	];
+}
+
+public JSONValue tomlToJson(TOMLValue val) {
+	switch (val) {
+		case TOMLValue.Bool(b):
+			return JSONValue.Bool(b);
+		case TOMLValue.Int(i):
+			return JSONValue.Int(i);
+		case TOMLValue.Float(n):
+			return JSONValue.Number(n);
+		case TOMLValue.Text(s):
+			return JSONValue.Text(s);
+		case TOMLValue.Date(_):
+			return JSONValue.Text("");
+		case TOMLValue.Array(items):
+			Vector<JSONValue> out = [];
+			for it in items {
+				out.push(tomlToJson(it));
+			}
+			return JSONValue.Array(out);
+		case TOMLValue.Table(fields):
+			Map<string, JSONValue> out = {};
+			for (i64 i = 0; i < fields.length; i += 1) {
+				out[fields.keyAt(i)] = tomlToJson(fields.valueAt(i));
+			}
+			return JSONValue.Object(out);
+	}
+}
+
+public string activeOsFromSurface(Surface surf, string targetName = "") {
+	Vector<string> known = [];
+	for s in surf.part("host", "targets").split(",") {
+		string t = s.trim();
+		if (!t.isEmpty) {
+			known.push(t);
+		}
+	}
+	if (known.contains(targetName)) {
+		return targetName;
+	}
+	string sys = hostSystemName();
+	string pyPlat = sys == "Darwin" ? "darwin" : (sys == "Windows_NT" ? "win32" : "linux");
+	return surf.hasPart("host", pyPlat) ? surf.part("host", pyPlat) : pyPlat;
+}
+
+string ownConventionFor(Map<string, JSONValue> entry, string systemName, Surface surf) {
+	Map<string, string> own = {};
+	for each in surf.part("host", "conventions").split(",") {
+		string trimmed = each.trim();
+		i64 col = trimmed.indexOf(":");
+		if (col > 0) {
+			own[trimmed.slice(0, col).trim()] = trimmed.sliceFrom(col + 1).trim();
+		}
+	}
+	if (entry.has("jar") || entry.has("sdk-jar")) {
+		return own["java"] || "";
+	}
+	return own[systemName] || "";
+}
+
+JSONValue mergeJson(JSONValue base, JSONValue more) {
+	Map<string, JSONValue>? bo = JSON.asObject(base);
+	Map<string, JSONValue>? mo = JSON.asObject(more);
+	if (bo != null && mo != null) {
+		Map<string, JSONValue> out = {};
+		for (i64 i = 0; i < bo.length; i += 1) {
+			out[bo.keyAt(i)] = bo.valueAt(i);
+		}
+		for (i64 i = 0; i < mo.length; i += 1) {
+			out[mo.keyAt(i)] = mo.valueAt(i);
+		}
+		return JSONValue.Object(out);
+	}
+	Vector<JSONValue>? ba = JSON.asArray(base);
+	Vector<JSONValue>? ma = JSON.asArray(more);
+	if (ba != null && ma != null) {
+		Vector<JSONValue> out = ba.clone();
+		out.extend(ma);
+		return JSONValue.Array(out);
+	}
+	return more;
+}
+
+/// Applies `on.<system>` overrides and propagates entry-level `thread` to closures (`bind_gen.py:entry_on`).
+public Map<string, JSONValue> entryOnSystem(Map<string, JSONValue> entry, string systemName) {
+	Map<string, JSONValue> out = {};
+	for (i64 i = 0; i < entry.length; i += 1) {
+		string k = entry.keyAt(i);
+		if (k != "on") {
+			out[k] = entry.valueAt(i);
+		}
+	}
+	Map<string, JSONValue>? onObj = JSON.asObject(entry["on"]);
+	Map<string, JSONValue>? moreObj = onObj != null ? JSON.asObject(onObj[systemName]) : null;
+	if (moreObj != null) {
+		for (i64 i = 0; i < moreObj.length; i += 1) {
+			string k = moreObj.keyAt(i);
+			JSONValue mv = moreObj.valueAt(i);
+			JSONValue? existing = out[k];
+			out[k] = existing != null ? mergeJson(existing, mv) : mv;
+		}
+	}
+	JSONValue? threadVal = out["thread"];
+	if (threadVal != null) {
+		for ck in ["callbacks", "delegates", "com-sinks"] {
+			Vector<JSONValue>? arr = JSON.asArray(out[ck]);
+			if (arr == null) {
+				continue;
+			}
+			Vector<JSONValue> updated = [];
+			for item in arr {
+				Map<string, JSONValue>? io = JSON.asObject(item);
+				if (io != null && JSON.asBool(io["realtime"]) != true) {
+					Map<string, JSONValue> merged = {};
+					merged["thread"] = threadVal;
+					for (i64 j = 0; j < io.length; j += 1) {
+						merged[io.keyAt(j)] = io.valueAt(j);
+					}
+					updated.push(JSONValue.Object(merged));
+				} else {
+					updated.push(item);
+				}
+			}
+			out[ck] = JSONValue.Array(updated);
+		}
+	}
+	return out;
+}
+
+Set<string> entryPartNames(JSONValue? part) {
+	Set<string> out = Set<string>();
+	if (part == null) {
+		return out;
+	}
+	Vector<JSONValue>? arr = JSON.asArray(part);
+	if (arr != null) {
+		for it in arr {
+			Map<string, JSONValue>? obj = JSON.asObject(it);
+			if (obj != null) {
+				out.add(JSON.asString(obj["name"]) || "");
+			} else {
+				string? s = JSON.asString(it);
+				if (s != null) {
+					out.add(s);
+				}
+			}
+		}
+		return out;
+	}
+	Map<string, JSONValue>? obj = JSON.asObject(part);
+	if (obj != null) {
+		for (i64 i = 0; i < obj.length; i += 1) {
+			out.add(obj.keyAt(i));
+		}
+	}
+	return out;
+}
+
+public Vector<string> jsonStringList(JSONValue? val) {
+	Vector<string> out = [];
+	Vector<JSONValue>? arr = JSON.asArray(val);
+	if (arr != null) {
+		for it in arr {
+			string? s = JSON.asString(it);
+			if (s != null) {
+				out.push(s);
+			}
+		}
+	}
+	return out;
+}
+
+/// Active `[[native.bindings]]` entries for `host`, plus any duplicate-override errors (`bind_gen.py:entries_of`).
+public (Vector<Map<string, JSONValue>>, Vector<string>) bindingEntriesOf(Map<string, TOMLValue> data, string host, Surface surf) {
+	TOMLValue? natVal = data["native"];
+	Map<string, TOMLValue>? natTbl = natVal != null ? TOML.asTable(natVal) : null;
+	TOMLValue? bindVal = natTbl != null ? natTbl["bindings"] : null;
+	Vector<TOMLValue>? bindArr = bindVal != null ? TOML.asArray(bindVal) : null;
+	if (bindArr == null) {
+		return ([], []);
+	}
+	Vector<Map<string, JSONValue>> active = [];
+	Vector<string> wrong = [];
+	for item in bindArr {
+		Map<string, JSONValue>? entry = JSON.asObject(tomlToJson(item));
+		if (entry == null) {
+			continue;
+		}
+		string modName = JSON.asString(entry["module"]) || "";
+		Map<string, JSONValue>? onObj = JSON.asObject(entry["on"]);
+		if (onObj != null) {
+			for (i64 si = 0; si < onObj.length; si += 1) {
+				string sys = onObj.keyAt(si);
+				Map<string, JSONValue>? more = JSON.asObject(onObj.valueAt(si));
+				if (more == null) {
+					continue;
+				}
+				for (i64 ki = 0; ki < more.length; ki += 1) {
+					string k = more.keyAt(ki);
+					JSONValue part = more.valueAt(ki);
+					if (JSON.asString(part) != null) {
+						continue;
+					}
+					Set<string> baseNames = entryPartNames(entry[k]);
+					Set<string> moreNames = entryPartNames(part);
+					Vector<string> overlap = [];
+					for (i64 mi = 0; mi < moreNames.length; mi += 1) {
+						string nm = moreNames.get(mi);
+						if (baseNames.has(nm)) {
+							overlap.push(nm);
+						}
+					}
+					overlap.sort();
+					for nm in overlap {
+						wrong.push(f"'{modName}' has '{nm}' in '{k}' and again in 'on.{sys}'");
+					}
+				}
+			}
+		}
+		Vector<string> osList = jsonStringList(entry["os"]);
+		if (osList.isEmpty || osList.contains(host)) {
+			Map<string, JSONValue> onSys = entryOnSystem(entry, host);
+			if (!onSys.has("conventions")) {
+				onSys["conventions"] = JSONValue.Text(ownConventionFor(entry, host, surf));
+			}
+			active.push(onSys);
+		}
+	}
+	return (active, wrong);
+}
+
+public class BindInputs {
+	public Vector<(string, bool, string)> files = [];
+	public Vector<(string, string)> convs = [];
+	public Vector<string> absent = [];
+	public Vector<string> wrong = [];
+	public string other = "";
+
+	public BindInputs() {}
+}
+
+public BindInputs resolveBindInputs(string root, Map<string, JSONValue> entry, Language lang, string targetName) {
+	BindInputs res = BindInputs();
+	string modName = JSON.asString(entry["module"]) || "";
+	string sdk = Env.get("SDKROOT") || "";
+	string? convFile = JSON.asString(entry["conventions-file"]);
+	if (convFile != null && !convFile.isEmpty) {
+		string real = realPathOrNorm(Path.join(root, convFile));
+		if (File.exists(real) && File.info(real).isFile) {
+			res.convs.push((convFile, real));
+		} else {
+			res.absent.push(real);
+			res.wrong.push(f"{modName}: cannot locate conventions file '{convFile}'");
+		}
+	}
+	Convention? conv = null;
+	try {
+		Map<string, Convention> all = loadConventions(lang, res.convs);
+		string cname = JSON.asString(entry["conventions"]) || "";
+		conv = all[cname];
+		if (conv == null && res.wrong.isEmpty) {
+			res.wrong.push(f"{modName}: unknown convention '{cname}'");
+		}
+	} catch (LanguageError err) {
+		res.wrong.push(f"{modName}: {err.message()}");
+	}
+	if (conv == null) {
+		return res;
+	}
+	string rdr = conv.reader;
+	bool isCLike = rdr == "c" || rdr == "cxx";
+	bool isJava = rdr == "java";
+	Vector<string> allowed = isCLike ? ["sdk-header", "header"] : (isJava ? ["jar", "sdk-jar"] : ["idl"]);
+	for key in ["sdk-header", "header", "jar", "sdk-jar", "idl"] {
+		if (!jsonStringList(entry[key]).isEmpty && !allowed.contains(key)) {
+			res.wrong.push(f"{modName}: '{key}' is not valid for '{rdr}' conventions");
+		}
+	}
+	if (!res.wrong.isEmpty) {
+		return res;
+	}
+	if (isCLike) {
+		for nm in jsonStringList(entry["sdk-header"]) {
+			res.files.push((nm, true, ""));
+		}
+		for nm in jsonStringList(entry["header"]) {
+			res.files.push((nm, false, ""));
+		}
+		for nm in jsonStringList(entry["declarations"]) {
+			string real = realPathOrNorm(Path.join(root, nm));
+			if (File.exists(real) && File.info(real).isFile) {
+				res.files.push((nm, false, real));
+			} else {
+				res.absent.push(real);
+				res.wrong.push(f"{modName}: there's no {nm}, and `btrc-build bind` writes it");
+			}
+		}
+		string host = activeOsFromSurface(loadSurface(lang));
+		string sysHdr = systemOfHeaders(conv, targetName, host);
+		if (sysHdr != targetName) {
+			res.other = sysHdr;
+		}
+	} else {
+		for key in ["jar", "idl"] {
+			for nm in jsonStringList(entry[key]) {
+				string real = realPathOrNorm(Path.join(root, nm));
+				if (File.exists(real) && File.info(real).isFile) {
+					res.files.push((nm, false, real));
+				} else {
+					res.absent.push(real);
+					res.wrong.push(f"{modName}: cannot locate {key} file '{nm}'");
+				}
+			}
+		}
+		for nm in jsonStringList(entry["sdk-jar"]) {
+			if (sdk.isEmpty) {
+				res.wrong.push(f"{modName}: cannot locate sdk-jar '{nm}' (SDKROOT unset)");
+				continue;
+			}
+			string real = realPathOrNorm(Path.join(sdk, nm));
+			if (Path.isAbsolute(nm) || !pathIsRelativeTo(real, sdk)) {
+				res.wrong.push(f"{modName}: sdk-jar '{nm}' escapes SDKROOT");
+				continue;
+			}
+			if (File.exists(real) && File.info(real).isFile) {
+				res.files.push((nm, true, real));
+				for verFile in conv.syntax["java_versions"] || [] {
+					string vp = realPathOrNorm(Path.join(Path.parent(real), verFile));
+					if (File.exists(vp) && File.info(vp).isFile) {
+						res.files.push((verFile, true, vp));
+					} else {
+						res.absent.push(vp);
+						res.wrong.push(f"{modName}: there's no {verFile} beside '{nm}', and it says what an older system hasn't");
+					}
+				}
+			} else {
+				res.absent.push(real);
+				res.wrong.push(f"{modName}: cannot locate sdk-jar '{nm}'");
+			}
+		}
+	}
+	return res;
+}
+
+public class GeneratedBinding {
+	public const string moduleName;
+	public const string btrcPath;
+	public const string source;
+	public const Vector<string> linkFlags;
+	public const Vector<string> incFlags;
+	public const Map<string, Map<string, string>> classes;
+	public const Vector<string> depFiles;
+	public const Vector<string> diagnostics;
+
+	public GeneratedBinding(string moduleName, string btrcPath, string source, Vector<string> linkFlags, Vector<string> incFlags, Map<string, Map<string, string>> classes, Vector<string> depFiles, Vector<string> diagnostics) {
+		self.moduleName = moduleName;
+		self.btrcPath = btrcPath;
+		self.source = source;
+		self.linkFlags = linkFlags;
+		self.incFlags = incFlags;
+		self.classes = classes;
+		self.depFiles = depFiles;
+		self.diagnostics = diagnostics;
+	}
+}
+
+public string scopedBindDir(string buildRoot, string targetName, string pkgRoot, string rootPackage) {
+	string base = Path.joinAll([buildRoot, "bindings", targetName]);
+	if (pkgRoot == rootPackage) {
+		return base;
+	}
+	string tag = SHA256.hashStringHex(pkgRoot).slice(0, 12);
+	return Path.join(base, f"dep-{tag}");
+}
+
+Set<string> extractWordTokens(string text) {
+	Set<string> out = Set<string>();
+	i64 n = text.length;
+	i64 i = 0;
+	while (i < n) {
+		u8 c = text.byteAt(i);
+		bool isWord = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+		if (isWord) {
+			i64 j = i + 1;
+			while (j < n) {
+				u8 c2 = text.byteAt(j);
+				if (!((c2 >= 'A' && c2 <= 'Z') || (c2 >= 'a' && c2 <= 'z') || (c2 >= '0' && c2 <= '9') || c2 == '_')) {
+					break;
+				}
+				j += 1;
+			}
+			out.add(text.slice(i, j));
+			i = j;
+		} else {
+			i += 1;
+		}
+	}
+	return out;
+}
+
+Convention conventionForBind(Language lang, Map<string, JSONValue> entry, Vector<(string, string)> convs, string targetName, Vector<string> flags, string storeDir) {
+	Map<string, Convention> all = loadConventions(lang, convs);
+	string cname = JSON.asString(entry["conventions"]) || "";
+	Convention? convOpt = all[cname];
+	if (convOpt == null) {
+		throw BindingError(f"unknown convention '{cname}'");
+	}
+	Vector<string> given = flags.clone();
+	TargetFile? tf = lang.targets[targetName];
+	Declaration? tdecl = tf != null ? tf.target : null;
+	if (tdecl != null) {
+		for row in tdecl.all("predefined") {
+			for t in row.texts() {
+				given.push(t);
+			}
+		}
+	}
+	return convOpt.copyWith(newStore = storeDir).onSystem(targetName, given);
+}
+
+JSONValue foreignReaderRequest(Convention conv, Vector<string> names, string moduleName = "") {
+	Map<string, JSONValue> synObj = {};
+	for (i64 i = 0; i < conv.syntax.length; i += 1) {
+		Vector<JSONValue> arr = [];
+		for v in conv.syntax.valueAt(i) {
+			arr.push(JSONValue.Text(v));
+		}
+		synObj[conv.syntax.keyAt(i)] = JSONValue.Array(arr);
+	}
+	Vector<JSONValue> typesArr = [];
+	for k in conv.typeMaps.keys() {
+		typesArr.push(JSONValue.Text(k));
+	}
+	Vector<JSONValue> namesArr = [];
+	for nm in names {
+		namesArr.push(JSONValue.Text(nm));
+	}
+	Vector<JSONValue> threadsArr = [];
+	for r in conv.rulesOf("thread") {
+		Map<string, JSONValue> ro = {};
+		for (i64 j = 0; j < r.length; j += 1) {
+			ro[r.keyAt(j)] = JSONValue.Text(r.valueAt(j));
+		}
+		threadsArr.push(JSONValue.Object(ro));
+	}
+	Map<string, JSONValue> root = {};
+	root["reader"] = JSONValue.Text(conv.reader);
+	root["syntax"] = JSONValue.Object(synObj);
+	root["types"] = JSONValue.Array(typesArr);
+	root["names"] = JSONValue.Array(namesArr);
+	root["threads"] = JSONValue.Array(threadsArr);
+	root["module"] = JSONValue.Text(moduleName);
+	return JSONValue.Object(root);
+}
+
+Map<string, Map<string, string>> parseClassesMap(JSONValue? classesVal) {
+	Map<string, Map<string, string>> out = {};
+	Map<string, JSONValue>? obj = JSON.asObject(classesVal);
+	if (obj == null) {
+		return out;
+	}
+	for (i64 i = 0; i < obj.length; i += 1) {
+		Map<string, JSONValue>? inner = JSON.asObject(obj.valueAt(i));
+		Map<string, string> m = {};
+		if (inner != null) {
+			for (i64 j = 0; j < inner.length; j += 1) {
+				m[inner.keyAt(j)] = JSON.asString(inner.valueAt(j)) || "";
+			}
+		}
+		out[obj.keyAt(i)] = m;
+	}
+	return out;
+}
+
+/// Runs one `[[native.bindings]]` entry through `tools/binder` (and `tools/declaration-readers` if non-C).
+public GeneratedBinding generateBindingEntry(ToolSession tools, Language lang, Target target, string storeDir, string pkgRoot, string outDir, Map<string, JSONValue> entry, Vector<string> ccCmd, Vector<string> compileFlags, string processor = "") {
+	string modName = JSON.asString(entry["module"]) || "";
+	string btrcPath = Path.join(outDir, f"{modName}.{lang.name}");
+	Surface surf = loadSurface(lang);
+	string host = activeOsFromSurface(surf, target.name);
+	Map<string, JSONValue> eff = {};
+	for (i64 i = 0; i < entry.length; i += 1) {
+		eff[entry.keyAt(i)] = entry.valueAt(i);
+	}
+	if (eff.has("declarations")) {
+		eff["header"] = JSONValue.Array([]);
+		eff["sdk-header"] = JSONValue.Array([]);
+	}
+	BindInputs inputs = resolveBindInputs(pkgRoot, eff, lang, host);
+	if (!inputs.wrong.isEmpty) {
+		return GeneratedBinding(modName, btrcPath, "", [], [], {}, [], inputs.wrong);
+	}
+	// Fast path when building a compiler tool itself (`BTRC_TOOL` set): use pre-generated `*.binding` beside declarations.
+	if (!(Env.get("BTRC_TOOL") || "").isEmpty) {
+		for f in inputs.files {
+			var (_, _, declPath) = f;
+			if (!declPath.isEmpty) {
+				string pre = Path.withExtension(declPath, ".binding");
+				if (File.exists(pre) && File.info(pre).isFile) {
+					string src = File.readText(pre);
+					Directory.createAll(outDir);
+					File.writeText(btrcPath, src);
+					return GeneratedBinding(modName, btrcPath, src, [], [], {}, [pre], []);
+				}
+			}
+		}
+	}
+	try {
+		Convention conv = conventionForBind(lang, eff, inputs.convs, host, compileFlags, storeDir);
+		Map<string, JSONValue> extras = {};
+		for ek in bindExtraKeys() {
+			JSONValue? ev = eff[ek];
+			if (ev != null) {
+				extras[ek] = ev;
+			}
+		}
+		Vector<JSONValue> hdrPairs = [];
+		for f in inputs.files {
+			var (nm, isSdk, _) = f;
+			hdrPairs.push(JSONValue.Array([JSONValue.Text(nm), JSONValue.Bool(isSdk)]));
+		}
+		Map<string, JSONValue> binding = {};
+		binding["module"] = JSONValue.Text(modName);
+		binding["symbols"] = eff["symbols"] || JSONValue.Array([]);
+		binding["overrides"] = eff["overrides"] || JSONValue.Object({});
+		binding["entry"] = JSONValue.Object(extras);
+		binding["load"] = eff["load"] || JSONValue.Array([]);
+		binding["headers"] = JSONValue.Array(hdrPairs);
+		binding["language"] = surf.saidJson();
+		Vector<string> quoteDirs = !jsonStringList(eff["header"]).isEmpty ? [pkgRoot] : [];
+		Vector<string> searchDirs = [];
+		for d in jsonStringList(eff["include-dirs"]) {
+			searchDirs.push(Path.join(pkgRoot, d));
+		}
+		Map<string, JSONValue> saidObj = {};
+		string generatedText = "";
+		Vector<string> depFiles = [];
+		if (conv.reader == "c") {
+			Vector<string> cLib = conv.syntax["c_library"] || [];
+			Vector<JSONValue> declaredArr = [];
+			for f in inputs.files {
+				var (_, _, real) = f;
+				if (!real.isEmpty) {
+					Map<string, string> rws = declarationRows(real);
+					for (i64 ri = 0; ri < rws.length; ri += 1) {
+						if (!cLib.contains(rws.keyAt(ri))) {
+							declaredArr.push(JSONValue.Text(rws.valueAt(ri)));
+						}
+					}
+				}
+			}
+			binding["declared"] = JSONValue.Array(declaredArr);
+			Set<string> wanted = Set<string>();
+			for sym in jsonStringList(eff["symbols"]) {
+				wanted.add(sym);
+			}
+			Vector<JSONValue>? dels = JSON.asArray(extras["delegates"]);
+			if (dels != null) {
+				for dv in dels {
+					Map<string, JSONValue>? dobj = JSON.asObject(dv);
+					string? dnm = dobj != null ? JSON.asString(dobj["name"]) : null;
+					if (dnm != null) {
+						wanted.add(dnm);
+					}
+				}
+			}
+			Set<string> named = extractWordTokens(JSON.stringify(JSONValue.Array([
+				JSONValue.Object(extras),
+				eff["overrides"] || JSONValue.Object({}),
+			])));
+			Convention compiler = conv.compiledFor(lang.targets, host, compileFlags, processor);
+			Vector<string> folders = [];
+			for d in quoteDirs {
+				folders.push("-iquote");
+				folders.push(d);
+			}
+			for d in searchDirs {
+				folders.push("-isystem");
+				folders.push(d);
+			}
+			Vector<string> effFlags = compileFlags.clone();
+			if (target.foreign) {
+				effFlags = compiler.command.sliceFrom(1);
+				folders.extend(sdkFlags(compiler, ccCmd, inputs.other.isEmpty));
+			}
+			Vector<string> fullCmd = ccCmd.clone();
+			fullCmd.extend(effFlags);
+			fullCmd.extend(folders);
+			Convention runConv = compiler.copyWith(newCommand = fullCmd);
+			Vector<HeaderSource> seen = [];
+			Map<string, JSONValue> asked = {};
+			asked["binding"] = JSONValue.Object(binding);
+			var (so, pts) = readHeaderFiles(tools, runConv, surf, inputs.files, wanted, named, seen, asked);
+			saidObj = so;
+			for s in seen {
+				for fp in s.files {
+					if (!depFiles.contains(fp)) {
+						depFiles.push(fp);
+					}
+				}
+			}
+			string? refused = JSON.asString(saidObj["refused"]);
+			if (refused != null && !refused.isEmpty) {
+				return GeneratedBinding(modName, btrcPath, "", [], [], {}, depFiles, [f"{modName}: {refused}"]);
+			}
+			if (!pts.isEmpty) {
+				generatedText = UTF8.decodeLossy(pts[0]);
+			}
+		} else {
+			Vector<string> symList = jsonStringList(eff["symbols"]);
+			Vector<JSONValue>? dels = JSON.asArray(extras["delegates"]);
+			if (dels != null) {
+				for dv in dels {
+					Map<string, JSONValue>? dobj = JSON.asObject(dv);
+					if (dobj == null) {
+						continue;
+					}
+					Vector<string> owners = jsonStringList(dobj["protocols"]);
+					string? sup = JSON.asString(dobj["super"]);
+					if (sup != null && !sup.isEmpty) {
+						owners.push(sup);
+					}
+					Vector<JSONValue>? methods = JSON.asArray(dobj["methods"]);
+					if (methods != null) {
+						for mv in methods {
+							Map<string, JSONValue>? mo = JSON.asObject(mv);
+							string? sel = mo != null ? JSON.asString(mo["selector"]) : null;
+							if (sel != null) {
+								for ow in owners {
+									symList.push(f"-{ow}.{sel}");
+								}
+							}
+						}
+					}
+				}
+			}
+			Vector<MemoryRange<u8>> readerReq = [JSON.stringify(foreignReaderRequest(conv, symList), sortKeys = true).toBytes()];
+			for f in inputs.files {
+				var (_, _, real) = f;
+				if (!real.isEmpty) {
+					depFiles.push(real);
+					readerReq.push(real.toBytes());
+					readerReq.push(File.readBytes(real));
+				}
+			}
+			Vector<MemoryRange<u8>> foreignParts = askBindTool(tools, "declaration-readers", readerReq);
+			Map<string, JSONValue> asked = {};
+			asked["binding"] = JSONValue.Object(binding);
+			Vector<MemoryRange<u8>> binderReq = [binderRequestJson(conv, surf, asked)];
+			binderReq.extend(foreignParts);
+			Vector<MemoryRange<u8>> resp = askBindTool(tools, "binder", binderReq);
+			if (resp.length >= 2) {
+				saidObj = JSON.asObject(JSON.parse(UTF8.decodeLossy(resp[0]))) || Map<string, JSONValue>();
+				generatedText = UTF8.decodeLossy(resp[1]);
+			}
+		}
+		Directory.createAll(outDir);
+		File.writeText(btrcPath, generatedText);
+		Vector<string> incFlags = [];
+		if (!quoteDirs.isEmpty || !jsonStringList(eff["sdk-header"]).isEmpty) {
+			if (!quoteDirs.isEmpty) {
+				incFlags.push("-iquote");
+				incFlags.push(pkgRoot);
+			}
+			for d in searchDirs {
+				incFlags.push("-isystem");
+				incFlags.push(d);
+			}
+		}
+		Vector<string> lflags = jsonStringList(saidObj["link_flags"]);
+		Map<string, Map<string, string>> classes = parseClassesMap(saidObj["classes"]);
+		return GeneratedBinding(modName, btrcPath, generatedText, lflags, incFlags, classes, depFiles, []);
+	} catch (BindingError err) {
+		return GeneratedBinding(modName, btrcPath, "", [], [], {}, [], [f"{modName}: {err.message()}"]);
+	} catch (LanguageError err) {
+		return GeneratedBinding(modName, btrcPath, "", [], [], {}, [], [err.message()]);
+	}
+}
+
+/// Deduplicates linker flags while preserving paired flag-value tuples like `-framework Foundation`.
+public Vector<string> dedupeLinkFlags(Vector<Vector<string>> flagLists) {
+	Vector<string> out = [];
+	Set<string> seen = Set<string>();
+	for flags in flagLists {
+		i64 at = 0;
+		while (at < flags.length) {
+			bool paired = at + 1 < flags.length && !flags[at + 1].startsWith("-");
+			string key = paired ? f"{flags[at]}\u{0}{flags[at + 1]}" : flags[at];
+			if (!seen.has(key)) {
+				seen.add(key);
+				out.push(flags[at]);
+				if (paired) {
+					out.push(flags[at + 1]);
+				}
+			}
+			at += paired ? 2 : 1;
+		}
+	}
+	return out;
+}

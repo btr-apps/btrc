@@ -2,7 +2,8 @@
 //! instance discovery, whole-program effect/keeps/forward/line resolution, C emission, and toolchain build.
 //! Mirrors `stages.py`, `jobs.py`, `program.py`, and `cli.py`.
 
-import Library.System.File;
+import Library.System.{Env, File};
+import Btrcc.BindGen;
 import Btrcc.Bounds;
 import Btrcc.BtrdModel;
 import Btrcc.Captures;
@@ -11,9 +12,12 @@ import Btrcc.CheckerState;
 import Btrcc.CodeGenerator;
 import Btrcc.CoreAst;
 import Btrcc.DerivedTypes;
-import Btrcc.Effects;
+import Btrcc.EffectModel;
+import Btrcc.EffectsFinish;
 import Btrcc.FieldsMark;
+import Btrcc.Parts;
 import Btrcc.Signatures;
+import Btrcc.Store;
 import Btrcc.Grammar;
 import Btrcc.Inference;
 import Btrcc.Inherits;
@@ -30,6 +34,8 @@ import Btrcc.Ownership;
 import Btrcc.Reader;
 import Btrcc.SymbolTable;
 import Btrcc.Templates;
+import Btrcc.Toolchain;
+import Btrcc.Tools;
 import Btrcc.TypeTable;
 import Btrcc.WriterBase;
 
@@ -51,14 +57,22 @@ public class CompileOutput {
 }
 
 public class Compiler {
+	public const string specDir;
+	public const string rootPackageDir;
 	public const Language language;
 	public const Target target;
 	public const ModuleTable table;
 	public const string profile;
+	public const string processor;
 	public const bool emitLines;
 	public const string profileTpl;
+	public const ActionStore store;
+	public const ToolSession tools;
+	public const Vector<string> ccCmd;
+	public Vector<TestDeclInfo> packageTests = [];
 
 	// Memoization caches
+	public Map<string, GeneratedBinding> generatedBindings = {};
 	public Map<string, ParsedFile> parsedCache = {};
 	public Map<string, ModuleScope> scopeCache = {};
 	public Map<string, Set<string>> harmlessCache = {};
@@ -71,24 +85,72 @@ public class Compiler {
 	public Set<string>? replacedPropsCache = null;
 	public Vector<string> reachablePaths = [];
 
-	public Compiler(string specDir, string rootPackageDir, string targetName = "", string profile = "") {
-		Language lang = loadLanguage(specDir);
-		prepareLanguage(lang);
-		Target tgt = loadTarget(lang, targetName);
-		ModuleTable tbl = loadModuleTable(lang, specDir, rootPackageDir, tgt.name);
+	public Compiler(string specDir, string rootPackageDir, string targetName = "", string profile = "", string storeDir = "", string processor = "", Language? preloadedLang = null, Target? preloadedTarget = null) {
+		Language lang = preloadedLang != null ? preloadedLang : loadLanguage(specDir);
+		if (preloadedLang == null) {
+			prepareLanguage(lang);
+		}
+		Target tgt = preloadedTarget != null ? preloadedTarget : loadTarget(lang, targetName);
+		string resolvedStore = !storeDir.isEmpty ? storeDir : defaultStoreDir();
+		ActionStore st = ActionStore(resolvedStore, specDir);
+		Vector<string> cc = resolveCcCommand();
+		string prof = profile == "patch" ? "live" : profile;
+		bool emitL = tgt.lineProfiles.has(prof.isEmpty ? "default" : prof);
+		string profTpl = tgt.profileTemplates.has(prof) ? f"profile_{prof}" : "";
+		ModuleTable tbl = ModuleTable(rootPackageDir);
+		ToolSession ts = ToolSession(specDir, st.root);
+		try {
+			tbl = loadModuleTable(lang, tgt, specDir, rootPackageDir, ts, st.root, cc, processor);
+		} catch (IError err) {
+			ts.close();
+			throw err;
+		}
+		self.specDir = specDir;
+		self.rootPackageDir = rootPackageDir;
 		self.language = lang;
 		self.target = tgt;
 		self.table = tbl;
 		self.profile = profile;
-		string prof = profile == "patch" ? "live" : profile;
-		self.emitLines = tgt.lineProfiles.has(prof.isEmpty ? "default" : prof);
-		self.profileTpl = tgt.profileTemplates.has(prof) ? f"profile_{prof}" : "";
+		self.processor = processor;
+		self.store = st;
+		self.tools = ts;
+		self.ccCmd = cc;
+		self.emitLines = emitL;
+		self.profileTpl = profTpl;
+	}
+
+	@closes @noThrow public void close() {
+		self.tools.close();
+	}
+
+	public GeneratedBinding? ensureBinding(string path) {
+		BindingPlan? plan = self.table.bindingPlans[path];
+		if (plan == null) {
+			return null;
+		}
+		GeneratedBinding? cached = self.generatedBindings[path];
+		if (cached != null) {
+			return cached;
+		}
+		Vector<string> cflags = self.target.flagsOf("compile", self.profile);
+		GeneratedBinding made = generateBindingEntry(self.tools, self.language, self.target, self.store.root, plan.pkgRoot, plan.outDir, plan.entry, self.ccCmd, cflags, self.processor);
+		self.generatedBindings[path] = made;
+		return made;
 	}
 
 	public ParsedFile parsePath(string path) {
 		ParsedFile? cached = self.parsedCache[path];
 		if (cached != null) {
 			return cached;
+		}
+		GeneratedBinding? gb = self.ensureBinding(path);
+		if (gb != null) {
+			ParsedFile pf = !gb.diagnostics.isEmpty ? ParsedFile(path, "", null) : parseModuleFile(self.language, path, gb.source);
+			for d in gb.diagnostics {
+				pf.diagnostics.push((1, 1, "E0144", d));
+			}
+			self.parsedCache[path] = pf;
+			return pf;
 		}
 		string src = File.readText(path);
 		ParsedFile pf = parseModuleFile(self.language, path, src);
@@ -594,30 +656,7 @@ public class Compiler {
 	}
 
 	public Set<string> privateMembersOf(string path, string word) {
-		Set<string> out = Set<string>();
-		RawTypeSig? rts = self.signaturesOf(path).types[word];
-		if (rts == null) {
-			return out;
-		}
-		for f in rts.fields {
-			if (f.access == "private" && f.name.indexOf(".") < 0) {
-				out.add(f.name);
-			}
-		}
-		for sf in rts.staticFields {
-			if (sf.access == "private") {
-				out.add(sf.name);
-			}
-		}
-		for (i64 fi = 0; fi < rts.functions.length; fi += 1) {
-			for fn in rts.functions.valueAt(fi) {
-				if (fn.access == "private") {
-					out.add(rts.functions.keyAt(fi));
-					break;
-				}
-			}
-		}
-		return out;
+		return privateMembersOfSig(self.signaturesOf(path).types[word]);
 	}
 
 	public CheckResult checkDecl(string path, string label, i64 n, Vector<string> concreteTypes = []) {
@@ -836,7 +875,8 @@ public class Compiler {
 		FnSig own = buildOwnFnSig(mod, self.table.packageName(path), label, n, concreteTypes, iface);
 		own.isInline = effInline;
 		string? qualOwner = pd.owner != null ? fullTypeName(visible, pd.owner) : null;
-		SymbolTable sym = SymbolTable(self.language, mod, own, qualOwner, functions, shapes, typeNames, variables, self.table.isNative(path), self.table.generated[path] || [], knownAnns);
+		SymbolTable sym = SymbolTable(self.language, mod, own, qualOwner, functions, shapes, typeNames, variables, self.table.isNative(path), self.table.generated[path] || [], knownAnns, self.table.bindingPlans.has(path));
+		sym.tests = self.packageTests;
 		Checker checker = Checker(self.language, sym, self.target);
 		for (i64 mi = 0; mi < mutated.length; mi += 1) {
 			checker.mutatedTokens.add(mutated.get(mi));
@@ -884,7 +924,9 @@ public class Compiler {
 			}
 			checkOwnership(checker, checked);
 			checkBounds(checker, checked);
-			res.effectSum = summarizeEffects(checker, checked);
+			DeclEffectSummary es = summarizeEffects(checker, checked);
+			es.path = path;
+			res.effectSum = es;
 			if (!own.generics.isEmpty && own.concreteTypes.isEmpty) {
 				res.isEmpty = true;
 				if (mutated.isEmpty) {
@@ -910,38 +952,9 @@ public class Compiler {
 			}
 			res.emitOut = emitted;
 		} catch (CheckError err) {
-			// Check closure assignment retry on error
-			if (!checker.reliedTokens.isEmpty) {
-				Set<string> inClos = Set<string>();
-				checker.collectClosureAssigned(tree, inClos);
-				Set<i64> newlyMut = Set<i64>();
-				for (i64 mi = 0; mi < mutated.length; mi += 1) {
-					newlyMut.add(mutated.get(mi));
-				}
-				bool added = false;
-				for (i64 ci = 0; ci < inClos.length; ci += 1) {
-					string item = inClos.get(ci);
-					i64 z = item.indexOf("\u{0}");
-					if (z < 0) {
-						continue;
-					}
-					string nm = item.slice(0, z);
-					i64 start = i64(parseNumberLiteral(item.sliceFrom(z + 1)).mag);
-					i64 bestTok = -1;
-					for (i64 ri = 0; ri < checker.reliedTokens.length; ri += 1) {
-						i64 rtok = checker.reliedTokens.keyAt(ri);
-						if (checker.reliedTokens.valueAt(ri) == nm && rtok < start && rtok > bestTok) {
-							bestTok = rtok;
-						}
-					}
-					if (bestTok >= 0 && !mutated.has(bestTok)) {
-						newlyMut.add(bestTok);
-						added = true;
-					}
-				}
-				if (added) {
-					return self.checkDeclImpl(path, label, n, concreteTypes, newlyMut);
-				}
+			Set<i64>? retryMut = closureErrorRetryTokens(checker, tree, mutated);
+			if (retryMut != null) {
+				return self.checkDeclImpl(path, label, n, concreteTypes, retryMut);
 			}
 			Vector<string> loc = locatedError(err);
 			i64 errTok = !loc.isEmpty ? i64(parseNumberLiteral(loc[0]).mag) : err.word.token;
@@ -953,32 +966,6 @@ public class Compiler {
 			self.checkCache[ck] = res;
 		}
 		return res;
-	}
-
-	public i64 lineOfDeclToken(string path, string label, i64 n, i64 tok) {
-		ParsedFile pf = self.parsePath(path);
-		i64 first = 0;
-		Vector<i64>? tbl = null;
-		for d in pf.declarations {
-			if (d.label == label && d.n == n) {
-				first = d.first;
-				tbl = d.tokens;
-				break;
-			}
-		}
-		i64 idx = first + ((tbl != null && tok < tbl.length) ? tbl[tok] : tok);
-		Tokens? tks = pf.tokens;
-		if (tks == null || tks.starts.isEmpty) {
-			return 1;
-		}
-		if (idx >= tks.starts.length) {
-			idx = tks.starts.length - 1;
-		}
-		if (idx < 0) {
-			return 1;
-		}
-		var (line, _) = tokenLocation(pf.source, tks.starts[idx]);
-		return line;
 	}
 
 }

@@ -1,0 +1,774 @@
+//! Whole-program call-graph assembly (`BuiltGraph`), closure-run propagation, `keeps` (`\1...\1`),
+//! `forward` (`\0...\0`), constant-cycle & ctor-virtual checks (`E0116`), and app-file checks (`E0144`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.EffectModel;
+import Btrcc.Elements;
+import Btrcc.Languages;
+import Btrcc.Sharing;
+import Btrcc.SharingFields;
+import Btrcc.Templates;
+
+public class WholeProgramDiag {
+	public const string path;
+	public const string label;
+	public const i64 n;
+	public const i64 token;
+	public const string code;
+	public const string text;
+
+	public WholeProgramDiag(string path, string label, i64 n, i64 token, string code, string text) {
+		self.path = path;
+		self.label = label;
+		self.n = n;
+		self.token = token;
+		self.code = code;
+		self.text = text;
+	}
+}
+
+public class GraphEdge {
+	public const string fromKey;
+	public const string toKey;
+	public const bool caught;
+	public const bool made;
+	public const bool closed;
+	public const i64 kindFlags;
+	public const Vector<(i64, string)> signs;
+
+	public GraphEdge(string fromKey, string toKey, bool caught, bool made, bool closed, i64 kindFlags, Vector<(i64, string)> signs) {
+		self.fromKey = fromKey;
+		self.toKey = toKey;
+		self.caught = caught;
+		self.made = made;
+		self.closed = closed;
+		self.kindFlags = kindFlags;
+		self.signs = signs;
+	}
+}
+
+public class BuiltGraph {
+	public Map<string, EffectNodeSummary> nodes = {};
+	public Vector<(string, EffectCallRow)> rows = [];
+	public Vector<(EffectCallRow, EffectCallRow)> pairs = [];
+	public Vector<(EffectCallRow, EffectCallRow)> ways = [];
+
+	public BuiltGraph(Vector<DeclEffectSummary> summaries) {
+		self.nodes[VALUE_NODE_KEY] = EffectNodeSummary();
+		for s in summaries {
+			Vector<string> rv = [s.module, s.label, f"{s.n}"];
+			for t in s.types {
+				rv.push(t);
+			}
+			string rk = callKeyStr(rv);
+			self.nodes[rk] = s.root;
+			for c in s.root.calls {
+				self.rows.push((rk, c));
+			}
+			for sub in s.nodes {
+				var (slbl, sn, sinfo) = sub;
+				Vector<string> sv = [s.module, slbl, f"{sn}"];
+				for t in s.types {
+					sv.push(t);
+				}
+				string sk = callKeyStr(sv);
+				self.nodes[sk] = sinfo;
+				for c in sinfo.calls {
+					self.rows.push((sk, c));
+				}
+			}
+			for u in s.under {
+				self.pairs.push(u);
+				self.ways.push(u);
+			}
+			for k in s.kinds {
+				self.pairs.push(k);
+			}
+			for h in s.held {
+				self.ways.push(h);
+			}
+		}
+		for w in self.ways {
+			var (base, end) = w;
+			string bk = self.resolveKnownKey(base);
+			self.rows.push((bk, end.withFlags(FLAG_UNDER)));
+		}
+	}
+
+	public string resolveKnownKey(EffectCallRow row) {
+		string key = row.keyStr();
+		if (!self.nodes.has(key)) {
+			if (row.label.endsWith("'")) {
+				self.nodes[key] = EffectNodeSummary();
+				string stripped = row.label.slice(0, row.label.length - 1);
+				self.rows.push((key, EffectCallRow(row.module, stripped, row.n, 0, 0, row.types)));
+			} else if (row.label.indexOf("#") >= 0) {
+				self.nodes[key] = EffectNodeSummary();
+				if (row.label.indexOf(".") >= 0) {
+					self.rows.push((key, EffectCallRow(row.module, row.label.replace("#", ""), row.n, FLAG_SAME, 0, row.types)));
+				} else {
+					self.rows.push((key, EffectCallRow(row.module, row.label, row.n)));
+				}
+			} else if (!row.types.isEmpty) {
+				string sk = row.shortKey();
+				EffectNodeSummary? own = self.nodes[sk];
+				if (own != null) {
+					EffectNodeSummary copy = EffectNodeSummary();
+					copy.direct = own.direct;
+					copy.runs = own.runs;
+					copy.sets = own.sets;
+					copy.given = own.given;
+					copy.isLate = own.isLate;
+					copy.vouches = own.vouches;
+					copy.forbids = own.forbids;
+					copy.lends = own.lends;
+					for vc in own.vcalls {
+						if (vc.name.endsWith("'")) {
+							copy.vcalls.push(vc);
+						}
+					}
+					self.nodes[key] = copy;
+					for each in own.calls {
+						Vector<string> nt = each.types.isEmpty ? row.types : each.types;
+						self.rows.push((key, EffectCallRow(each.module, each.label, each.n, each.flags, each.token, nt, each.signs)));
+					}
+				}
+			}
+		}
+		return self.nodes.has(key) ? key : row.shortKey();
+	}
+
+	public GraphEdge edgeOf(string fromKey, EffectCallRow row) {
+		string toKey = self.resolveKnownKey(row);
+		bool caught = (row.flags & FLAG_CAUGHT) != 0;
+		bool made = (row.flags & FLAG_OWN) != 0;
+		bool closed = (row.flags & FLAG_CLOSED) != 0;
+		i64 kindF = row.flags & (FLAG_UNDER | FLAG_SAME);
+		Vector<(i64, string)> signs = [];
+		if (kindF == 0) {
+			if ((row.flags & FLAG_SELF) != 0) {
+				signs.push((-1, "-1"));
+			}
+			for sp in row.signs {
+				var (place, what) = sp;
+				if (isDigitsStr(what)) {
+					signs.push((place, what));
+				} else {
+					Vector<string> rkeys = typeArgReleaseKeys([what]);
+					if (!rkeys.isEmpty) {
+						signs.push((place, rkeys[0]));
+					}
+				}
+			}
+		}
+		return GraphEdge(fromKey, toKey, caught, made, closed, kindF, signs);
+	}
+}
+
+public void addAdj(Map<string, Vector<string>> adj, string from, string to) {
+	Vector<string>? lst = adj[from];
+	if (lst == null) {
+		adj[from] = [to];
+	} else if (!lst.contains(to)) {
+		lst.push(to);
+	}
+}
+
+public string ranKey(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length < 2) {
+		return key;
+	}
+	parts[1] = parts[1].replace("'", "$");
+	return callKeyStr(parts);
+}
+
+public void propagateClosureRuns(BuiltGraph g) {
+	Map<string, Vector<(string, bool)>> inside = {};
+	Map<string, Vector<string>> asks = {};
+	Map<string, Map<i64, bool>> found = {};
+	i64 ri = 0;
+	while (ri < g.rows.length) {
+		var (key, row) = g.rows[ri];
+		ri += 1;
+		GraphEdge ed = g.edgeOf(key, row);
+		EffectNodeSummary? target = g.nodes[ed.toKey];
+		Vector<string> kp = key.split("\u{1}");
+		bool hasHash = kp.length >= 2 && kp[1].indexOf("#") >= 0 && !isReleaseKeyStr(key);
+		if ((target != null && target.given != null) || hasHash) {
+			Vector<(string, bool)>? lst = inside[ed.toKey];
+			if (lst == null) {
+				inside[ed.toKey] = [(ranKey(key), ed.caught)];
+			} else {
+				lst.push((ranKey(key), ed.caught));
+			}
+		}
+	}
+	Vector<(string, i64, bool)> todo = [(VALUE_NODE_KEY, 0, false)];
+	for (i64 i = 0; i < g.nodes.length; i += 1) {
+		string key = g.nodes.keyAt(i);
+		EffectNodeSummary info = g.nodes.valueAt(i);
+		for rp in info.runs {
+			var (at, caught) = rp;
+			todo.push((ranKey(key), at, caught));
+		}
+		GivenSpec? gv = info.given;
+		if (gv != null) {
+			string ak = f"{g.resolveKnownKey(gv.call)}\u{3}{gv.at}";
+			Vector<string>? lst = asks[ak];
+			if (lst == null) {
+				asks[ak] = [key];
+			} else {
+				lst.push(key);
+			}
+		}
+	}
+	i64 ti = 0;
+	while (ti < todo.length) {
+		var (key, at, caught) = todo[ti];
+		ti += 1;
+		Map<i64, bool>? fm = found[key];
+		if (fm != null && fm.has(at) && (fm[at] == false || caught)) {
+			continue;
+		}
+		if (fm == null) {
+			fm = {};
+			found[key] = fm;
+		}
+		fm[at] = caught;
+		for pair in inside[key] || [] {
+			var (one, each) = pair;
+			todo.push((one, at, caught || each));
+		}
+		for one in asks[f"{key}\u{3}{at}"] || [] {
+			EffectNodeSummary? oi = g.nodes[one];
+			GivenSpec? gv = oi != null ? oi.given : null;
+			if (gv == null) {
+				continue;
+			}
+			i64? pi = gv.paramIndex;
+			VCallRow? vc = gv.vcall;
+			EffectCallRow? tc = gv.targetCall;
+			if (pi != null) {
+				todo.push((one, pi, caught));
+			} else if (vc != null && oi != null) {
+				oi.vcalls.push(VCallRow(vc.name, vc.forbids, vc.caught, vc.token, false));
+			} else if (tc != null) {
+				string made = g.resolveKnownKey(tc);
+				string to = ranKey(made);
+				if (!g.nodes.has(to)) {
+					EffectNodeSummary? ms = g.nodes[made];
+					EffectNodeSummary copy = ms != null ? ms : EffectNodeSummary();
+					g.nodes[to] = copy;
+					for r in copy.calls {
+						g.rows.push((to, r));
+					}
+				}
+				Vector<string> tp = to.split("\u{1}");
+				Vector<string> targs = [];
+				for (i64 k = 3; k < tp.length; k += 1) {
+					targs.push(tp[k]);
+				}
+				i64 tn = tp.length >= 3 ? (tp[2].parseI64() || 0) : 0;
+				g.rows.push((one, EffectCallRow(tp.length > 0 ? tp[0] : "", tp.length > 1 ? tp[1] : "", tn, caught ? FLAG_CAUGHT : 0, 0, targs)));
+				if (to != made) {
+					Vector<(string, bool)>? il = inside[to];
+					if (il == null) {
+						inside[to] = [(one, caught)];
+					} else {
+						il.push((one, caught));
+					}
+					Map<i64, bool>? tf = found[to];
+					if (tf != null) {
+						for (i64 fi = 0; fi < tf.length; fi += 1) {
+							todo.push((one, tf.keyAt(fi), caught || tf.valueAt(fi)));
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+public bool isDigitsStr(string s) {
+	if (s.isEmpty) {
+		return false;
+	}
+	i64 i = s.byteAt(0) == '-' ? 1 : 0;
+	if (i >= s.length) {
+		return false;
+	}
+	while (i < s.length) {
+		u8 b = s.byteAt(i);
+		if (b < '0' || b > '9') {
+			return false;
+		}
+		i += 1;
+	}
+	return true;
+}
+
+public Vector<string> ownerKeysOf(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length < 3) {
+		return [];
+	}
+	i64 dot = parts[1].indexOf(".");
+	string head = dot >= 0 ? parts[1].slice(0, dot) : parts[1];
+	Vector<string> out = [];
+	for (i64 at = 3; at <= parts.length; at += 1) {
+		Vector<string> row = [parts[0], f"{head}#", "0"];
+		for (i64 j = 3; j < at; j += 1) {
+			row.push(parts[j]);
+		}
+		out.push(callKeyStr(row));
+	}
+	return out;
+}
+
+public string stepLabelOf(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length < 2) {
+		return "";
+	}
+	string lbl = parts[1];
+	if (parts[0].isEmpty) {
+		return lbl.length > 0 ? lbl.slice(0, lbl.length - 1) : "";
+	}
+	for (i64 i = 0; i < lbl.length; i += 1) {
+		u8 b = lbl.byteAt(i);
+		if (b == '#' || b == '$' || b == '@' || b == '\'') {
+			return lbl.slice(0, i);
+		}
+	}
+	return lbl;
+}
+
+public bool isFactForbid(string f) {
+	return f == EFF_KEPT || f == EFF_CALLED || f == EFF_STATIC;
+}
+
+public EffectNodeSummary? declaredNodeOf(BuiltGraph g, string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length >= 2 && parts[1].endsWith("#")) {
+		parts[1] = parts[1].slice(0, parts[1].length - 1);
+	}
+	string stripped = callKeyStr(parts);
+	return g.nodes[stripped] || g.nodes[shortKeyOf(stripped)];
+}
+
+public void checkCyclesAndCtors(BuiltGraph g, Map<string, Vector<string>> below, Map<string, (string, string, i64, i64, Vector<(string, string)>)> constants, Map<string, string> makers, Map<string, (string, string, i64)> places, Map<string, WholeProgramDiag> found) {
+	Map<string, Vector<string>> needed = {};
+	for (i64 i = 0; i < constants.length; i += 1) {
+		string k = constants.keyAt(i);
+		var (_, _, _, _, reads) = constants.valueAt(i);
+		for rp in reads {
+			var (rm, rn) = rp;
+			addAdj(needed, k, f"{rm}\u{1}{rn}");
+		}
+	}
+	for (i64 i = 0; i < constants.length; i += 1) {
+		string k = constants.keyAt(i);
+		var (cp, clbl, cn, ctok, reads) = constants.valueAt(i);
+		Vector<string> starts = [];
+		for rp in reads {
+			var (rm, rn) = rp;
+			starts.push(f"{rm}\u{1}{rn}");
+		}
+		Vector<string> way = graphReached(starts, needed);
+		i64 hit = -1;
+		for (i64 wi = 0; wi < way.length; wi += 1) {
+			if (way[wi] == k) {
+				hit = wi;
+				break;
+			}
+		}
+		if (hit >= 0) {
+			Vector<string> cchain = [];
+			for (i64 wi = 0; wi <= hit; wi += 1) {
+				if (graphReached([way[wi]], needed).contains(k)) {
+					Vector<string> wp = way[wi].split("\u{1}");
+					cchain.push(wp.length >= 2 ? wp[1] : way[wi]);
+				}
+			}
+			Vector<string> kp = k.split("\u{1}");
+			string cname = kp.length >= 2 ? kp[1] : k;
+			string fk = f"{cp}\u{1}{clbl}\u{1}{cn}\u{1}{ctok}\u{1}E0136";
+			found[fk] = WholeProgramDiag(cp, clbl, cn, ctok, "E0136", f"'{cname}' needs itself: {string.join(cchain, " > ")}");
+		}
+	}
+	Map<string, Vector<string>> selfUsed = {};
+	for (i64 i = 0; i < g.nodes.length; i += 1) {
+		string k = g.nodes.keyAt(i);
+		EffectNodeSummary? dec = declaredNodeOf(g, k);
+		if (dec == null) {
+			continue;
+		}
+		for r in dec.calls {
+			if ((r.flags & FLAG_SELF) != 0) {
+				addAdj(selfUsed, k, r.keyStr());
+			}
+		}
+	}
+	for (i64 i = 0; i < makers.length; i += 1) {
+		string maker = makers.keyAt(i);
+		string tkey = makers.valueAt(i);
+		Vector<string> kinds = graphReached([tkey], below);
+		if (kinds.length <= 1) {
+			continue;
+		}
+		Set<string> subKinds = Set<string>();
+		for (i64 ki = 1; ki < kinds.length; ki += 1) {
+			subKinds.add(kinds[ki]);
+		}
+		Vector<string> usedMethods = graphReached(selfUsed[maker] || [], selfUsed);
+		Vector<string> mp = maker.split("\u{1}");
+		string makerLbl = mp.length >= 2 ? mp[1] : "";
+		for method in usedMethods {
+			Vector<string> subs = graphReached([method], below);
+			Vector<string> mtp = method.split("\u{1}");
+			string mLbl = mtp.length >= 2 && mtp[1].endsWith("#") ? mtp[1].slice(0, mtp[1].length - 1) : (mtp.length >= 2 ? mtp[1] : "");
+			for (i64 si = 1; si < subs.length; si += 1) {
+				string one = subs[si];
+				Vector<string> op = one.split("\u{1}");
+				if (op.length < 2) {
+					continue;
+				}
+				i64 dot = op[1].indexOf(".");
+				string ownName = dot >= 0 ? op[1].slice(0, dot) : op[1];
+				Vector<string> checkK = [op[0], f"{ownName}#"];
+				for (i64 j = 2; j < op.length; j += 1) {
+					checkK.push(op[j]);
+				}
+				if (subKinds.has(callKeyStr(checkK))) {
+					var pl = places[one];
+					if (pl != null) {
+						var (pp, plbl, pn) = pl;
+						string oneLbl = op[1].endsWith("#") ? op[1].slice(0, op[1].length - 1) : op[1];
+						string fk = f"{pp}\u{1}{plbl}\u{1}{pn}\u{1}0\u{1}E0116";
+						if (!found.has(fk)) {
+							found[fk] = WholeProgramDiag(pp, plbl, pn, 0, "E0116", f"'{oneLbl}' can run before '{ownName}' has set its fields, because '{makerLbl}', which makes the object, uses '{mLbl}' on it: call it when the object is made, or let '{makerLbl}' use a private member function");
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Resolves `\1...\1` field-stability questions (`effect_graph.py:keeps`).
+public Set<string> resolveKeeps(Vector<DeclEffectSummary> summaries, Set<string> asked, Language lang) {
+	BuiltGraph g = BuiltGraph(summaries);
+	Set<string> others = Set<string>();
+	for u in g.pairs {
+		var (uBase, _) = u;
+		others.add(uBase.shortKey());
+	}
+	Map<string, Vector<string>> fwdAdj = {};
+	Map<string, Vector<string>> revAdj = {};
+	i64 rIdx = 0;
+	while (rIdx < g.rows.length) {
+		var (from, toRow) = g.rows[rIdx];
+		rIdx += 1;
+		string toK = g.resolveKnownKey(toRow);
+		addAdj(fwdAdj, from, toK);
+		addAdj(revAdj, toK, from);
+	}
+	for (i64 i = 0; i < g.nodes.length; i += 1) {
+		string k = g.nodes.keyAt(i);
+		if (isReleaseKeyStr(k)) {
+			addAdj(revAdj, LEFT_NODE_KEY, k);
+		}
+	}
+	Vector<string> lateStart = [];
+	for s in summaries {
+		if (s.root.isLate) {
+			for c in s.root.calls {
+				lateStart.push(g.resolveKnownKey(c));
+			}
+		}
+		for inn in s.inners {
+			if (endsLaterEffects(lang, inn.forbids)) {
+				for c in inn.calls {
+					lateStart.push(g.resolveKnownKey(c));
+				}
+			}
+		}
+	}
+	for cur in graphReached(lateStart, fwdAdj) {
+		if (isReleaseKeyStr(cur)) {
+			addAdj(revAdj, cur, LEFT_NODE_KEY);
+		}
+	}
+	Set<string> takenAddr = Set<string>();
+	Map<string, bool> anyMod = {};
+	Map<string, Set<string>> modFields = {};
+	Vector<string> work = [];
+	for (i64 i = 0; i < g.nodes.length; i += 1) {
+		string k = g.nodes.keyAt(i);
+		EffectNodeSummary info = g.nodes.valueAt(i);
+		if (info.sets.has("")) {
+			anyMod[k] = true;
+			work.push(k);
+		} else if (!info.sets.isEmpty) {
+			Set<string> fs = Set<string>();
+			for (i64 si = 0; si < info.sets.length; si += 1) {
+				string nm = info.sets.get(si);
+				if (nm.startsWith("&")) {
+					takenAddr.add(nm.sliceFrom(1));
+				} else {
+					fs.add(nm);
+				}
+			}
+			if (!fs.isEmpty) {
+				modFields[k] = fs;
+				work.push(k);
+			}
+		}
+	}
+	i64 wi = 0;
+	while (wi < work.length) {
+		string cur = work[wi];
+		wi += 1;
+		bool curAny = anyMod[cur] == true;
+		Set<string>? curFs = modFields[cur];
+		for caller in revAdj[cur] || [] {
+			if (anyMod[caller] == true) {
+				continue;
+			}
+			if (curAny) {
+				anyMod[caller] = true;
+				work.push(caller);
+			} else if (curFs != null) {
+				Set<string>? cf = modFields[caller];
+				if (cf == null) {
+					cf = Set<string>();
+					modFields[caller] = cf;
+				}
+				bool grew = false;
+				for (i64 fi = 0; fi < curFs.length; fi += 1) {
+					string f = curFs.get(fi);
+					if (!cf.has(f)) {
+						cf.add(f);
+						grew = true;
+					}
+				}
+				if (grew) {
+					work.push(caller);
+				}
+			}
+		}
+	}
+	Set<string> yes = Set<string>();
+	for q in asked.toVector() {
+		Vector<string> names = [];
+		Vector<Vector<string>> callRows = [];
+		parseAskedJson(q, names, callRows);
+		bool ok = true;
+		for nm in names {
+			if (takenAddr.has(nm)) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			for cr in callRows {
+				string ck = callKeyStr(cr);
+				if (!g.nodes.has(ck) && cr.length > 3) {
+					ck = callKeyStr([cr[0], cr[1], cr[2]]);
+				}
+				if (names.isEmpty) {
+					string k3 = cr.length >= 3 ? callKeyStr([cr[0], cr[1], cr[2]]) : ck;
+					if (others.has(k3)) {
+						ok = false;
+						break;
+					}
+				} else {
+					if (anyMod[ck] == true) {
+						ok = false;
+						break;
+					}
+					Set<string>? cf = modFields[ck];
+					if (cf != null) {
+						for nm in names {
+							if (cf.has(nm)) {
+								ok = false;
+								break;
+							}
+						}
+					}
+					if (!ok) {
+						break;
+					}
+				}
+			}
+		}
+		if (ok) {
+			yes.add(q);
+		}
+	}
+	return yes;
+}
+
+/// Validates literal app-file names against declared `[app]` / `[package]` files (`effect_queries.py:check_app_files`, `E0144`).
+public Vector<WholeProgramDiag> checkAppFileUses(Vector<DeclEffectSummary> summaries, Vector<string> available) {
+	Set<string> availSet = Set<string>();
+	Map<string, string> lower = {};
+	for nm in available {
+		availSet.add(nm);
+		lower[asciiLowerStr(nm)] = nm;
+	}
+	Vector<string> first20 = [];
+	for (i64 i = 0; i < available.length && i < 20; i += 1) {
+		first20.push(available[i]);
+	}
+	string shown = string.join(first20, ", ") + (available.length > 20 ? f" and {available.length - 20} more" : "");
+	Vector<WholeProgramDiag> out = [];
+	for s in summaries {
+		for item in s.appFiles {
+			var (fnName, name, tok) = item;
+			if (availSet.has(name)) {
+				continue;
+			}
+			string? matched = lower[asciiLowerStr(name)];
+			string why = "";
+			if (matched != null) {
+				why = f"{fnName} '{name}': letter case differs, the app brings '{matched}'";
+			} else if (!shown.isEmpty) {
+				why = f"{fnName} '{name}': the app brings no such file. It has {shown}";
+			} else {
+				why = f"{fnName} '{name}': the app brings no such file. Declare it in `files` under [app] in btrc.toml";
+			}
+			out.push(WholeProgramDiag(s.path, s.label, s.n, tok, "E0144", why));
+		}
+	}
+	return out;
+}
+
+string asciiLowerStr(string s) {
+	StringBuilder sb = StringBuilder(s.length);
+	for (i64 i = 0; i < s.length; i += 1) {
+		u8 b = s.byteAt(i);
+		sb.appendByte((b >= 'A' && b <= 'Z') ? u8(b + 32) : b);
+	}
+	return sb.toString();
+}
+
+void parseAskedJson(string jsonText, Vector<string> outNames, Vector<Vector<string>> outCalls) {
+	i64 n = jsonText.length;
+	i64 pos = 0;
+	while (pos < n && jsonText.byteAt(pos) != '[') {
+		pos += 1;
+	}
+	pos += 1;
+	while (pos < n && jsonText.byteAt(pos) != '[') {
+		pos += 1;
+	}
+	pos += 1;
+	while (pos < n && jsonText.byteAt(pos) != ']') {
+		if (jsonText.byteAt(pos) == '"') {
+			var (s, nxt) = parseJsonStr(jsonText, pos);
+			outNames.push(s);
+			pos = nxt;
+		} else {
+			pos += 1;
+		}
+	}
+	pos += 1;
+	while (pos < n && jsonText.byteAt(pos) != '[') {
+		pos += 1;
+	}
+	pos += 1;
+	while (pos < n && jsonText.byteAt(pos) != ']') {
+		if (jsonText.byteAt(pos) == '[') {
+			pos += 1;
+			Vector<string> row = [];
+			while (pos < n && jsonText.byteAt(pos) != ']') {
+				u8 c = jsonText.byteAt(pos);
+				if (c == '"') {
+					var (s, nxt) = parseJsonStr(jsonText, pos);
+					row.push(s);
+					pos = nxt;
+				} else if ((c >= '0' && c <= '9') || c == '-') {
+					i64 start = pos;
+					pos += 1;
+					while (pos < n && jsonText.byteAt(pos) >= '0' && jsonText.byteAt(pos) <= '9') {
+						pos += 1;
+					}
+					row.push(jsonText.slice(start, pos));
+				} else {
+					pos += 1;
+				}
+			}
+			pos += 1;
+			outCalls.push(row);
+		} else {
+			pos += 1;
+		}
+	}
+}
+
+(string, i64) parseJsonStr(string text, i64 start) {
+	StringBuilder sb = StringBuilder();
+	i64 i = start + 1;
+	while (i < text.length) {
+		u8 b = text.byteAt(i);
+		if (b == '"') {
+			return (sb.toString(), i + 1);
+		}
+		if (b == '\\' && i + 1 < text.length) {
+			i += 1;
+			sb.appendByte(text.byteAt(i));
+		} else {
+			sb.appendByte(b);
+		}
+		i += 1;
+	}
+	return (sb.toString(), i);
+}
+
+public string answerQuestions(string text, Set<string> yesSet) {
+	if (text.indexOf("\u{1}") < 0) {
+		return text;
+	}
+	StringBuilder out = StringBuilder(text.length);
+	i64 i = 0;
+	while (i < text.length) {
+		if (text.byteAt(i) == 1) {
+			i64 end = text.indexOf("\u{1}", i + 1);
+			if (end >= 0) {
+				string q = text.slice(i + 1, end);
+				out.appendByte(yesSet.has(q) ? '1' : '0');
+				i = end + 1;
+				continue;
+			}
+		}
+		out.appendByte(text.byteAt(i));
+		i += 1;
+	}
+	return out.toString();
+}
+
+public string resolveForwardMarker(string text, bool canFail) {
+	if (text.indexOf("\u{0}") < 0) {
+		return text;
+	}
+	StringBuilder out = StringBuilder(text.length);
+	i64 i = 0;
+	while (i < text.length) {
+		if (text.byteAt(i) == 0) {
+			i64 mid = text.indexOf("\u{0}", i + 1);
+			i64 end = mid >= 0 ? text.indexOf("\u{0}", mid + 1) : -1;
+			if (mid >= 0 && end >= 0) {
+				out.append(canFail ? text.slice(i + 1, mid) : text.slice(mid + 1, end));
+				i = end + 1;
+				continue;
+			}
+		}
+		out.appendByte(text.byteAt(i));
+		i += 1;
+	}
+	return out.toString();
+}

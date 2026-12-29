@@ -1,13 +1,24 @@
 //! Whole-program emission, transitive generic instance assembly, C rendering, and toolchain linking (`program.py`).
 
+import Library.Core.Data.TOML;
 import Library.System.{Directory, Env, File, Path, Process};
+import Btrcc.BindGen;
 import Btrcc.BtrdModel;
 import Btrcc.CoreAst;
+import Btrcc.EffectGraph;
+import Btrcc.EffectModel;
 import Btrcc.Effects;
+import Btrcc.Embedded;
+import Btrcc.KeepsGraph;
+import Btrcc.Lexer;
+import Btrcc.Libraries;
 import Btrcc.Manifest;
 import Btrcc.ModuleParser;
+import Btrcc.Parts;
 import Btrcc.Program;
 import Btrcc.Sections;
+import Btrcc.Store;
+import Btrcc.Tools;
 import Btrcc.WriterBase;
 
 public bool forwardCanFail(Compiler c, string path, string label, i64 n, Vector<string> concreteTypes) {
@@ -61,7 +72,7 @@ public ForwardOut? resolvedForward(Compiler c, string path, string label, i64 n,
 	return out;
 }
 
-public string renderModuleC(Compiler c, string modName, Vector<CheckResult> made, Vector<ForwardOut> forwardsArg, Vector<Map<string, string>> absent, Set<string> yesKeeps) {
+public string renderModuleC(Compiler c, string modName, Vector<CheckResult> made, Vector<ForwardOut> forwardsArg, Vector<Map<string, string>> absent, Set<string> yesKeeps, bool applyKeeps = true) {
 	// Stable sort forwards by `isInline` (`false` before `true`)
 	Vector<ForwardOut> forwards = [];
 	for f in forwardsArg {
@@ -127,15 +138,38 @@ public string renderModuleC(Compiler c, string modName, Vector<CheckResult> made
 		}
 	}
 	string raw = c.target.renderModule(modName, headers, sections, defs);
-	return answerQuestions(raw, yesKeeps);
+	return applyKeeps ? answerQuestions(raw, yesKeeps) : raw;
 }
 
 public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 	CompileOutput result = CompileOutput();
+	for td in c.table.diagnostics {
+		result.diagnostics.push(td);
+	}
+	if (!result.diagnostics.isEmpty) {
+		return result;
+	}
 	Vector<string> modules = c.discoverReachable();
+	// 0. Discover package `@test` declarations if the root package lists tests (`parts.py`)
+	Vector<(string, ParsedFile)> ownParsedPairs = [];
+	Vector<ParsedFile> ownParsed = [];
+	Set<string> ownPkgPaths = Set<string>();
+	for path in modules {
+		if (c.table.owner[path] == c.table.rootPackage) {
+			ownPkgPaths.add(path);
+			ParsedFile pf = c.parsePath(path);
+			ownParsed.push(pf);
+			ownParsedPairs.push((c.table.modules[path] || "", pf));
+		}
+	}
+	bool includeTests = packageListsTests(ownParsed);
+	if (includeTests) {
+		c.packageTests = discoverPackageTests(ownParsedPairs);
+	}
 	// 1. Check all declarations of all reachable modules and collect direct uses + vtable entries
 	Map<string, Vector<(string, i64)>> modDecls = {};
 	Map<string, DeclUseKey> allInstances = {};
+	Map<string, DeclUseKey> instParents = {};
 	Vector<VtableEntryOut> allEntries = [];
 	Vector<DeclEffectSummary> allSummaries = [];
 	Set<string> allAsks = Set<string>();
@@ -153,13 +187,17 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 		if (!pf.diagnostics.isEmpty) {
 			continue;
 		}
+		bool isOwnPkg = ownPkgPaths.has(path);
 		Vector<(string, i64)> dlist = [];
 		for pd in pf.declarations {
+			if (pd.declares.testLimits != null && (!isOwnPkg || !includeTests)) {
+				continue;
+			}
 			dlist.push((pd.label, pd.n));
 			CheckResult cr = c.checkDecl(path, pd.label, pd.n, []);
 			for diag in cr.diagnostics {
 				var (tok, code, msg) = diag;
-				i64 ln = c.lineOfDeclToken(path, pd.label, pd.n, tok);
+				i64 ln = lineOfDeclToken(c, path, pd.label, pd.n, tok);
 				result.diagnostics.push(f"{path}:{ln}:1: error {code}: {msg}");
 			}
 			DeclEffectSummary? es = cr.effectSum;
@@ -172,9 +210,14 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 			for e in cr.emitOut.entries {
 				allEntries.push(e);
 			}
+			DeclUseKey curKey = DeclUseKey(c.table.modules[path] || "", pd.label, pd.n);
 			for u in cr.emitOut.uses {
 				if (!u.types.isEmpty) {
-					allInstances[u.keyString()] = u;
+					string uk = u.keyString();
+					if (!allInstances.has(uk)) {
+						allInstances[uk] = u;
+						instParents[uk] = curKey;
+					}
 				}
 			}
 		}
@@ -183,7 +226,7 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 	if (!result.diagnostics.isEmpty) {
 		return result;
 	}
-	// 2. Transitively check generic instances + live vtable entries
+	// 2. Transitively check generic instances + live vtable entries + growth check (`E0132`)
 	Set<string> checkedInsts = Set<string>();
 	bool progress = true;
 	while (progress) {
@@ -198,6 +241,12 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 		for uk in keys {
 			checkedInsts.add(uk.keyString());
 			progress = true;
+			try {
+				checkGenericGrowth(uk, instParents);
+			} catch (BuildError be) {
+				result.diagnostics.push(f"error {be.code}: {be.message()}");
+				return result;
+			}
 			string? ipath = c.table.names[uk.module];
 			if (ipath == null) {
 				continue;
@@ -205,7 +254,7 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 			CheckResult cr = c.checkDecl(ipath, uk.label, uk.n, uk.types);
 			for diag in cr.diagnostics {
 				var (tok, code, msg) = diag;
-				i64 ln = c.lineOfDeclToken(ipath, uk.label, uk.n, tok);
+				i64 ln = lineOfDeclToken(c, ipath, uk.label, uk.n, tok);
 				result.diagnostics.push(f"{ipath}:{ln}:1: error {code}: {msg}");
 			}
 			DeclEffectSummary? es = cr.effectSum;
@@ -221,6 +270,7 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 			for u in cr.emitOut.uses {
 				if (!u.types.isEmpty && !allInstances.has(u.keyString())) {
 					allInstances[u.keyString()] = u;
+					instParents[u.keyString()] = uk;
 				}
 			}
 		}
@@ -231,11 +281,35 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 			for caller in e.callers {
 				if (allInstances.has(caller.keyString())) {
 					allInstances[e.targetFn.keyString()] = e.targetFn;
+					instParents[e.targetFn.keyString()] = caller;
 					progress = true;
 					break;
 				}
 			}
 		}
+	}
+	if (!result.diagnostics.isEmpty) {
+		return result;
+	}
+	// 2b. Whole-program effect & app-file diagnostics (`E0136`, `E0148`, `E0141`, `E0116`, `E0144`)
+	for wdiag in verifyWholeProgramEffects(allSummaries, c.language, ownPkgPaths) {
+		i64 ln = lineOfDeclToken(c, wdiag.path, wdiag.label, wdiag.n, wdiag.token);
+		result.diagnostics.push(f"{wdiag.path}:{ln}:1: error {wdiag.code}: {wdiag.text}");
+	}
+	Map<string, string> pkgNames = {};
+	Map<string, Map<string, TOMLValue>> pkgManifests = {};
+	for (i64 pi = 0; pi < c.table.packages.length; pi += 1) {
+		PackageInfo pinfo = c.table.packages.valueAt(pi);
+		pkgNames[pinfo.root] = pinfo.name;
+		pkgManifests[pinfo.root] = pinfo.manifestData;
+	}
+	BroughtFiles brought = collectBroughtFiles(c.table.rootPackage, c.table.roots, pkgNames, pkgManifests);
+	for bd in brought.diagnostics {
+		result.diagnostics.push(bd);
+	}
+	for adiag in checkAppFileUses(allSummaries, brought.available) {
+		i64 ln = lineOfDeclToken(c, adiag.path, adiag.label, adiag.n, adiag.token);
+		result.diagnostics.push(f"{adiag.path}:{ln}:1: error {adiag.code}: {adiag.text}");
 	}
 	if (!result.diagnostics.isEmpty || outDir == null) {
 		return result;
@@ -243,6 +317,7 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 	// 3. Whole-program keeps (`\1...\1`) resolution
 	Set<string> yesKeeps = !allAsks.isEmpty ? resolveKeeps(allSummaries, allAsks, c.language) : Set<string>();
 	Directory.createAll(outDir);
+	Map<string, string> embeddedCache = {};
 	// 4. Emit per-module C files
 	for path in modules {
 		string mod = c.table.modules[path] || "";
@@ -260,10 +335,18 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 			copy.emitOut = cr.emitOut;
 			if (!cr.emitOut.definition.isEmpty) {
 				anyDef = true;
-				copy.emitOut.definition = resolveLinesInText(c, path, lbl, nn, cr.emitOut.definition);
+				string defText = resolveLinesInText(c, path, lbl, nn, cr.emitOut.definition);
+				var (embDef, embDiags) = resolveEmbeddedText(c, c.specDir, c.rootPackageDir, mod, path, lbl, nn, defText, yesKeeps, embeddedCache);
+				for ed in embDiags {
+					result.diagnostics.push(ed);
+				}
+				copy.emitOut.definition = embDef;
 			}
 			made.push(copy);
 			ownKeys.push(DeclUseKey(mod, lbl, nn));
+		}
+		if (!result.diagnostics.isEmpty) {
+			return result;
 		}
 		if (!anyDef) {
 			continue;
@@ -315,7 +398,7 @@ public CompileOutput runEmitOrCheck(Compiler c, string? outDir) {
 	return result;
 }
 
-string assembleFile(Compiler c, string label, Vector<CheckResult> made, Vector<DeclUseKey> ownKeys, Map<string, DeclUseKey> liveInstances, Set<string> yesKeeps) {
+public string assembleFile(Compiler c, string label, Vector<CheckResult> made, Vector<DeclUseKey> ownKeys, Map<string, DeclUseKey> liveInstances, Set<string> yesKeeps, bool applyKeeps = true) {
 	Vector<ForwardOut> forwards = [];
 	Set<string> seenKeys = Set<string>();
 	for ok in ownKeys {
@@ -373,7 +456,7 @@ string assembleFile(Compiler c, string label, Vector<CheckResult> made, Vector<D
 		}
 		direct = nextDirect;
 	}
-	return renderModuleC(c, label, made, forwards, absent, yesKeeps);
+	return renderModuleC(c, label, made, forwards, absent, yesKeeps, applyKeeps);
 }
 
 public CompileOutput buildExecutable(Compiler c, string outDir) {
@@ -386,6 +469,17 @@ public CompileOutput buildExecutable(Compiler c, string outDir) {
 	Vector<string> lflags = c.target.flagsOf("link", c.profile);
 	string objDir = Path.join(outDir, "objects");
 	Directory.createAll(objDir);
+	// Map emitted module C filename back to binding include flags & owner root when applicable
+	Map<string, (Vector<string>, string)> bindingCompileInfo = {};
+	for (i64 i = 0; i < c.generatedBindings.length; i += 1) {
+		string bpath = c.generatedBindings.keyAt(i);
+		GeneratedBinding gb = c.generatedBindings.valueAt(i);
+		if (!gb.incFlags.isEmpty) {
+			string ownerRoot = c.table.owner[bpath] || "";
+			string expectedC = Path.join(outDir, f"{gb.moduleName}.{c.target.extension}");
+			bindingCompileInfo[expectedC] = (gb.incFlags, ownerRoot);
+		}
+	}
 	Vector<string> objFiles = [];
 	for (i64 i = 0; i < res.emittedFiles.length; i += 1) {
 		string cfile = res.emittedFiles[i];
@@ -393,6 +487,16 @@ public CompileOutput buildExecutable(Compiler c, string outDir) {
 		Vector<string> args = [];
 		for f in cflags {
 			args.push(f.replace("{directory}", outDir));
+		}
+		var binfo = bindingCompileInfo[cfile];
+		if (binfo != null) {
+			var (incFlags, ownerRoot) = binfo;
+			for fl in incFlags {
+				args.push(fl);
+			}
+			if (!ownerRoot.isEmpty) {
+				args.push(f"-ffile-prefix-map={ownerRoot}=.");
+			}
 		}
 		args.push("-c");
 		args.push(cfile);
@@ -405,8 +509,57 @@ public CompileOutput buildExecutable(Compiler c, string outDir) {
 		}
 		objFiles.push(ofile);
 	}
+	// Collect binding + package library link flags, C sources, and beside libraries
+	Vector<string> reachable = c.discoverReachable();
+	Set<string> reachSet = Set<string>();
+	for p in reachable {
+		reachSet.add(p);
+	}
+	Vector<Vector<string>> bindFlagLists = [];
+	for (i64 i = 0; i < c.generatedBindings.length; i += 1) {
+		string bpath = c.generatedBindings.keyAt(i);
+		GeneratedBinding gb = c.generatedBindings.valueAt(i);
+		if (c.table.owner[bpath] == c.table.rootPackage || reachSet.has(bpath)) {
+			if (!gb.linkFlags.isEmpty) {
+				bindFlagLists.push(gb.linkFlags);
+			}
+		}
+	}
+	Vector<string> extraBindFlags = dedupeLinkFlags(bindFlagLists);
+	Vector<string> extraLibFlags = [];
+	Vector<string> besideFiles = [];
+	for root in c.table.roots {
+		PackageLibraries? plibs = c.table.libraries[root];
+		if (plibs == null) {
+			continue;
+		}
+		for link in plibs.links {
+			bool used = link.modules.isEmpty;
+			if (!used) {
+				for mod in link.modules {
+					string? mp = c.table.names[mod];
+					if (mp != null && reachSet.has(mp)) {
+						used = true;
+						break;
+					}
+				}
+			}
+			if (!used) {
+				continue;
+			}
+			for fl in link.flags {
+				extraLibFlags.push(fl);
+			}
+			for b in link.beside {
+				besideFiles.push(b);
+			}
+			for src in link.sources {
+				objFiles.push(compilePackageCSource(c.target, c.profile, c.store, [cc], objDir, src));
+			}
+		}
+	}
 	bool hasEntry = false;
-	for path in c.discoverReachable() {
+	for path in reachable {
 		if (c.table.owner[path] == c.table.rootPackage) {
 			ParsedFile pf = c.parsePath(path);
 			for pd in pf.declarations {
@@ -429,8 +582,19 @@ public CompileOutput buildExecutable(Compiler c, string outDir) {
 	Directory.createAll(binDir);
 	string binPath = Path.join(binDir, binName);
 	Vector<string> linkArgs = objFiles.clone();
+	for fl in extraLibFlags {
+		linkArgs.push(fl);
+	}
+	if (!besideFiles.isEmpty) {
+		for fl in c.target.flagsOf("rpath") {
+			linkArgs.push(fl.replace("{name}", binName));
+		}
+	}
 	for f in lflags {
 		linkArgs.push(f.replace("{directory}", outDir).replace("{file}", binName));
+	}
+	for fl in extraBindFlags {
+		linkArgs.push(fl);
 	}
 	linkArgs.push("-o");
 	linkArgs.push(binPath);
@@ -438,6 +602,10 @@ public CompileOutput buildExecutable(Compiler c, string outDir) {
 	if (!lpo.isSuccess) {
 		res.diagnostics.push(f"C linker failed:\n{lpo.stderr}");
 		return res;
+	}
+	for bf in besideFiles {
+		string dest = Path.join(binDir, Path.fileName(bf));
+		atomicWriteBytes(dest, File.readBytes(bf), true);
 	}
 	res.executable = binPath;
 	return res;
@@ -458,12 +626,12 @@ public string resolveLinesInText(Compiler c, string path, string label, i64 n, s
 			i64 end = lineText.indexOf("\u{0}", lpos + 2);
 			if (end >= 0) {
 				i64 tok = i64(parseNumberLiteral(lineText.slice(lpos + 2, end)).mag);
-				i64 ln = c.lineOfDeclToken(path, label, n, tok);
+				i64 ln = lineOfDeclToken(c, path, label, n, tok);
 				directive = tpl.replace("{line}", f"{ln}");
 				continue;
 			}
 		}
-		string resolved = replaceNumberMarkers(lineText, (i64 tok) => c.lineOfDeclToken(path, label, n, tok));
+		string resolved = replaceNumberMarkers(lineText, (i64 tok) => lineOfDeclToken(c, path, label, n, tok));
 		if (!directive.isEmpty && !lineText.trim().isEmpty) {
 			outLines.push(directive);
 		}
@@ -518,4 +686,30 @@ string replaceNumberMarkers(string line, Function<i64(i64)> lineOfTok) {
 		i += 1;
 	}
 	return sb.toString();
+}
+
+public i64 lineOfDeclToken(Compiler c, string path, string label, i64 n, i64 tok) {
+	ParsedFile pf = c.parsePath(path);
+	i64 first = 0;
+	Vector<i64>? tbl = null;
+	for d in pf.declarations {
+		if (d.label == label && d.n == n) {
+			first = d.first;
+			tbl = d.tokens;
+			break;
+		}
+	}
+	i64 idx = first + ((tbl != null && tok < tbl.length) ? tbl[tok] : tok);
+	Tokens? tks = pf.tokens;
+	if (tks == null || tks.starts.isEmpty) {
+		return 1;
+	}
+	if (idx >= tks.starts.length) {
+		idx = tks.starts.length - 1;
+	}
+	if (idx < 0) {
+		idx = 0;
+	}
+	var (line, _) = tokenLocation(pf.source, tks.starts[idx]);
+	return line;
 }

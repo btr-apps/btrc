@@ -1,0 +1,522 @@
+//! Formatter grammar serializer, file outline/language-entry queries, and JSON-lines `queries` protocol server (`formatter.py`, `outline.py`, `ide.py`).
+
+import Library.Core.Bytes.ByteWriter;
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, File, Path, StdioStream, Terminal};
+import Btrcc.BtrdModel;
+import Btrcc.BuildState;
+import Btrcc.Grammar;
+import Btrcc.Incremental;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.Lexer;
+import Btrcc.LoweringPrep;
+import Btrcc.Manifest;
+import Btrcc.Meta;
+import Btrcc.ModuleParser;
+import Btrcc.Parser;
+import Btrcc.Parts;
+import Btrcc.Program;
+import Btrcc.Reader;
+import Btrcc.Store;
+import Btrcc.Tools;
+
+JSONValue shapeToSyntaxJson(ParamShape shape, Map<string, i64> kinds) {
+	if (shape.kind == SHAPE_CODE) {
+		return JSONValue.Array([
+			JSONValue.Int(i64(SHAPE_CODE)),
+			JSONValue.Int(kinds[shape.codeKind] || 0),
+			JSONValue.Int(shape.minimum),
+		]);
+	}
+	if (shape.kind == SHAPE_WORD) {
+		return JSONValue.Array([JSONValue.Int(i64(SHAPE_WORD)), JSONValue.Int(i64(shape.wordKind))]);
+	}
+	if (shape.kind == SHAPE_PATH || shape.kind == SHAPE_FUNCTION_NAME || shape.kind == SHAPE_ARGUMENT) {
+		return JSONValue.Array([JSONValue.Int(i64(shape.kind))]);
+	}
+	if (shape.kind == SHAPE_EACH) {
+		ParamShape? inner = shape.inner;
+		JSONValue sepVal = shape.separator != null ? JSONValue.Text(shape.separator || "") : JSONValue.Null;
+		return JSONValue.Array([
+			JSONValue.Int(i64(SHAPE_EACH)),
+			inner != null ? shapeToSyntaxJson(inner, kinds) : JSONValue.Null,
+			sepVal,
+		]);
+	}
+	if (shape.kind == SHAPE_OPTIONAL) {
+		ParamShape? inner = shape.inner;
+		return JSONValue.Array([
+			JSONValue.Int(i64(SHAPE_OPTIONAL)),
+			inner != null ? shapeToSyntaxJson(inner, kinds) : JSONValue.Null,
+		]);
+	}
+	Vector<JSONValue> stepArr = [];
+	for st in shape.steps {
+		if (st.isLiteral) {
+			stepArr.push(JSONValue.Array([JSONValue.Int(i64(PART_LITERAL)), JSONValue.Text(st.literal)]));
+		} else {
+			ParamShape? sh = st.shape;
+			stepArr.push(JSONValue.Array([
+				JSONValue.Int(i64(PART_ONE)),
+				sh != null ? shapeToSyntaxJson(sh, kinds) : JSONValue.Null,
+			]));
+		}
+	}
+	JSONValue sepVal = shape.separator != null ? JSONValue.Text(shape.separator || "") : JSONValue.Null;
+	return JSONValue.Array([JSONValue.Int(i64(SHAPE_GROUP_EACH)), JSONValue.Array(stepArr), sepVal]);
+}
+
+/// Serializes the language's grammar for `tools/formatter/Grammar.btrc` (`formatter.py:syntax`).
+public string buildFormatterSyntaxJson(Language lang) {
+	prepareLanguage(lang);
+	Grammar? gOpt = lang.grammar;
+	if (gOpt == null) {
+		throw Error("language grammar not initialized");
+	}
+	Grammar g = gOpt;
+	Map<string, i64> kinds = {};
+	Vector<TrieState> states = [];
+	for (i64 i = 0; i < g.prefix.length; i += 1) {
+		kinds[g.prefix.keyAt(i)] = i;
+		TrieState st = g.prefix.valueAt(i);
+		st.stateId = states.length;
+		states.push(st);
+	}
+	for (i64 i = 0; i < g.infix.length; i += 1) {
+		TrieState st = g.infix.valueAt(i);
+		st.stateId = states.length;
+		states.push(st);
+	}
+	i64 cursor = 0;
+	while (cursor < states.length) {
+		TrieState st = states[cursor];
+		for (i64 i = 0; i < st.literals.length; i += 1) {
+			TrieState nxt = st.literals.valueAt(i);
+			if (nxt.stateId < 0) {
+				nxt.stateId = states.length;
+				states.push(nxt);
+			}
+		}
+		for edge in st.parameters {
+			if (edge.next.stateId < 0) {
+				edge.next.stateId = states.length;
+				states.push(edge.next);
+			}
+		}
+		cursor += 1;
+	}
+	SourceParser dummy = SourceParser(lexWith("", lang.lexTable || LexTable(lang.symbols)), g);
+	Vector<JSONValue> writtenStates = [];
+	for st in states {
+		Map<string, JSONValue> litsObj = {};
+		for (i64 i = 0; i < st.literals.length; i += 1) {
+			litsObj[st.literals.keyAt(i)] = JSONValue.Int(st.literals.valueAt(i).stateId);
+		}
+		Vector<JSONValue> paramsArr = [];
+		for (i64 pi = 0; pi < st.parameters.length; pi += 1) {
+			TrieEdge edge = st.parameters[pi];
+			GuardSpec? gd = st.guards[pi];
+			JSONValue gdVal = gd != null ? JSONValue.Array([JSONValue.Text(gd.openLit), JSONValue.Text(gd.closeLit), JSONValue.Text(gd.marker)]) : JSONValue.Null;
+			paramsArr.push(JSONValue.Array([
+				shapeToSyntaxJson(edge.shape, kinds),
+				JSONValue.Int(edge.next.stateId),
+				gdVal,
+			]));
+		}
+		Map<string, JSONValue> so = {};
+		so["literals"] = JSONValue.Object(litsObj);
+		so["parameters"] = JSONValue.Array(paramsArr);
+		so["pattern"] = st.pattern != null ? JSONValue.Int(st.pattern || 0) : JSONValue.Null;
+		so["precedence"] = st.precedence != null ? JSONValue.Int(st.precedence || 0) : JSONValue.Null;
+		so["guess"] = st.guess != null ? JSONValue.Bool(st.guess == true) : JSONValue.Null;
+		string? sk = st.stopKind;
+		so["stop_kind"] = JSONValue.Int(sk != null && kinds.has(sk) ? (kinds[sk] || -1) : -1);
+		string? stk = st.startKind;
+		so["start_kind"] = JSONValue.Int(stk != null && kinds.has(stk) ? (kinds[stk] || -1) : -1);
+		so["expected"] = JSONValue.Text((!st.literals.isEmpty || !st.parameters.isEmpty) ? dummy.expectedFor(st) : "");
+		writtenStates.push(JSONValue.Object(so));
+	}
+	Vector<JSONValue> patternsArr = [];
+	for (i64 pi = 0; pi < g.patterns.length; pi += 1) {
+		Feature feat = g.patterns[pi][0];
+		Annotation? syn = feat.annotation("irreducible") || feat.annotation("reducible");
+		Vector<JSONValue> partsArr = [];
+		for pt in feat.parts {
+			if (pt.kind == PART_LITERAL) {
+				partsArr.push(JSONValue.Array([JSONValue.Int(i64(PART_LITERAL)), JSONValue.Text(pt.literal)]));
+			} else if (pt.kind == PART_ONE) {
+				partsArr.push(JSONValue.Array([JSONValue.Int(i64(PART_ONE)), JSONValue.Int(pt.paramIndex)]));
+			} else if (pt.kind == PART_SEVERAL) {
+				partsArr.push(JSONValue.Array([
+					JSONValue.Int(i64(PART_SEVERAL)),
+					JSONValue.Int(pt.paramIndex),
+					pt.separator != null ? JSONValue.Text(pt.separator || "") : JSONValue.Null,
+				]));
+			} else {
+				Vector<JSONValue> innerArr = [];
+				for gi in pt.inner {
+					if (gi.kind == PART_LITERAL) {
+						innerArr.push(JSONValue.Array([JSONValue.Int(i64(PART_LITERAL)), JSONValue.Text(gi.literal)]));
+					} else {
+						innerArr.push(JSONValue.Array([JSONValue.Int(i64(PART_ONE)), JSONValue.Int(gi.paramIndex)]));
+					}
+				}
+				partsArr.push(JSONValue.Array([
+					JSONValue.Int(i64(PART_REPEAT)),
+					JSONValue.Array(innerArr),
+					pt.separator != null ? JSONValue.Text(pt.separator || "") : JSONValue.Null,
+				]));
+			}
+		}
+		Vector<JSONValue> groupsArr = [];
+		for grp in feat.groups {
+			var (gs, ge) = grp;
+			groupsArr.push(JSONValue.Array([JSONValue.Int(gs), JSONValue.Int(ge)]));
+		}
+		Vector<JSONValue> absArr = [];
+		for a in g.absent[pi] {
+			absArr.push(JSONValue.Int(a));
+		}
+		Vector<JSONValue> pArr = [];
+		for p in feat.parameters {
+			pArr.push(JSONValue.Array([JSONValue.Text(p.name), JSONValue.Bool(p.takes == "code")]));
+		}
+		Map<string, JSONValue> po = {};
+		po["text"] = JSONValue.Text(syn != null ? syn.text() : "");
+		po["parts"] = JSONValue.Array(partsArr);
+		po["groups"] = JSONValue.Array(groupsArr);
+		po["absent"] = JSONValue.Array(absArr);
+		po["parameters"] = JSONValue.Array(pArr);
+		patternsArr.push(JSONValue.Object(po));
+	}
+	Vector<JSONValue> symArr = [];
+	for s in lang.symbols {
+		symArr.push(JSONValue.Text(s));
+	}
+	Vector<string> kwList = lang.keywords.toVector();
+	kwList.sort();
+	Vector<JSONValue> kwArr = [];
+	for k in kwList {
+		kwArr.push(JSONValue.Text(k));
+	}
+	Map<string, JSONValue> root = {};
+	root["name"] = JSONValue.Text(lang.name);
+	root["kinds"] = JSONValue.Int(kinds.length);
+	root["tokens"] = JSONValue.Array([
+		JSONValue.Text("a name"),
+		JSONValue.Text("a number"),
+		JSONValue.Text("a character"),
+		JSONValue.Text("a string"),
+	]);
+	root["top"] = JSONValue.Int(kinds[lang.top] || 0);
+	root["value"] = JSONValue.Int(kinds[VALUE_KIND] || 0);
+	root["argument"] = JSONValue.Int(kinds["Arguments"] || 0);
+	root["called"] = JSONValue.Int(kinds["Function"] || 0);
+	root["states"] = JSONValue.Array(writtenStates);
+	root["patterns"] = JSONValue.Array(patternsArr);
+	root["symbols"] = JSONValue.Array(symArr);
+	root["keywords"] = JSONValue.Array(kwArr);
+	return compactJson(JSONValue.Object(root));
+}
+
+/// Returns the cached `<store>/lang/<hash>.syntax` path for `tools/formatter` (`formatter.py:keep`).
+public string formatterSyntaxPath(string specDir, string storeDir) {
+	string tstore = toolStoreOf(storeDir);
+	Language lang = loadLanguage(specDir);
+	string jsonText = buildFormatterSyntaxJson(lang);
+	string dig = SHA256.hashStringHex(jsonText);
+	string dest = Path.joinAll([tstore, "lang", f"{dig}.syntax"]);
+	if (!File.exists(dest)) {
+		atomicWriteText(dest, jsonText);
+	}
+	return dest;
+}
+
+string extractDocComment(string source, i64 startLine) {
+	Vector<string> lines = source.split("\n");
+	Vector<string> found = [];
+	i64 idx = startLine - 2;
+	while (idx >= 0 && idx < lines.length) {
+		string trimmed = lines[idx].trim();
+		if (trimmed.startsWith("///")) {
+			string body = trimmed.sliceFrom(3);
+			if (body.startsWith(" ")) {
+				body = body.sliceFrom(1);
+			}
+			found.push(body);
+			idx -= 1;
+		} else {
+			break;
+		}
+	}
+	Vector<string> rev = [];
+	for (i64 i = found.length - 1; i >= 0; i -= 1) {
+		rev.push(found[i]);
+	}
+	return string.join(rev, "\n");
+}
+
+public JSONValue outlineQuery(Language lang, string path, string? textOverride) {
+	string src = textOverride != null ? (textOverride || "") : File.readText(path);
+	ParsedFile pf = parseModuleFile(lang, path, src);
+	Tokens? tks = pf.tokens;
+	i64 lastTok = tks != null && !tks.starts.isEmpty ? tks.starts.length - 1 : 0;
+	bool runs = false;
+	Vector<JSONValue> diagArr = [];
+	for d in pf.diagnostics {
+		var (ln, col, code, msg) = d;
+		diagArr.push(JSONValue.Array([JSONValue.Int(ln), JSONValue.Int(col), JSONValue.Text(code), JSONValue.Text(msg)]));
+	}
+	Vector<JSONValue> symArr = [];
+	Map<string, i64> typeToks = {};
+	Set<string> seen = Set<string>();
+	for pd in pf.declarations {
+		if (pd.entry) {
+			runs = true;
+		}
+		string? dname = pd.declares.name;
+		if (dname == null || dname.isEmpty) {
+			continue;
+		}
+		i64 relTok = pd.declares.token;
+		Vector<i64>? tbl = pd.tokens;
+		i64 tok = pd.first + ((tbl != null && relTok < tbl.length) ? tbl[relTok] : relTok);
+		string kind = !pd.declares.kind.isEmpty ? pd.declares.kind : "declaration";
+		if (kind == "TypeName") {
+			typeToks[pd.label] = tok;
+		}
+		string? owner = pd.owner;
+		if (pd.declares.isConstructor && owner != null) {
+			var (oh, _) = splitType(owner);
+			if (typeToks[oh] == pd.first) {
+				continue;
+			}
+		}
+		string sk = f"{pd.first}:{pd.label}";
+		if (seen.has(sk)) {
+			continue;
+		}
+		seen.add(sk);
+		i64 clampedTok = Math.min(Math.max(0, tok), lastTok);
+		i64 clampedFirst = Math.min(Math.max(0, pd.first), lastTok);
+		var (ln, col) = tks != null && !tks.starts.isEmpty ? tokenLocation(src, tks.starts[clampedTok]) : (1, 1);
+		var (startLn, _) = tks != null && !tks.starts.isEmpty ? tokenLocation(src, tks.starts[clampedFirst]) : (1, 1);
+		Map<string, JSONValue> so = {};
+		so["name"] = JSONValue.Text(pd.label);
+		so["kind"] = JSONValue.Text(kind);
+		so["line"] = JSONValue.Int(ln);
+		so["column"] = JSONValue.Int(col);
+		so["start"] = JSONValue.Int(startLn);
+		so["detail"] = JSONValue.Text(pd.declares.result || kind);
+		so["public"] = JSONValue.Bool(pd.access == "public");
+		so["doc"] = JSONValue.Text(extractDocComment(src, startLn));
+		symArr.push(JSONValue.Object(so));
+	}
+	Map<string, JSONValue> res = {};
+	res["diagnostics"] = JSONValue.Array(diagArr);
+	res["runs"] = JSONValue.Bool(runs);
+	res["symbols"] = JSONValue.Array(symArr);
+	return JSONValue.Object(res);
+}
+
+public JSONValue languageEntryQuery(string specDir, Language lang) {
+	Map<string, JSONValue> usesObj = {};
+	string coreDir = Path.joinAll([repoRootOf(specDir), "stdlib", "Core"]);
+	if (File.exists(coreDir)) {
+		usesObj["Library.Core"] = JSONValue.Text(coreDir);
+	}
+	Vector<string> kws = lang.keywords.toVector();
+	kws.sort();
+	Vector<JSONValue> kwArr = [];
+	for k in kws {
+		kwArr.push(JSONValue.Text(k));
+	}
+	Vector<string> tnames = lang.types.keys();
+	tnames.sort();
+	Vector<JSONValue> typeArr = [];
+	for t in tnames {
+		typeArr.push(JSONValue.Text(t));
+	}
+	Map<string, JSONValue> out = {};
+	out["name"] = JSONValue.Text(lang.name);
+	out["before"] = JSONValue.Text("void main() {\n");
+	out["after"] = JSONValue.Text("\n}");
+	out["uses"] = JSONValue.Object(usesObj);
+	out["keywords"] = JSONValue.Array(kwArr);
+	out["types"] = JSONValue.Array(typeArr);
+	return JSONValue.Object(out);
+}
+
+string? readLineFromStream(StdioStream stream, ByteWriter carry) {
+	MemoryRange<u8> chunk = MemoryRange.allocate<u8>(4096);
+	while (true) {
+		MemoryRange<u8> cur = carry.toMemoryRange();
+		for (i64 i = 0; i < cur.length; i += 1) {
+			if (cur[i] == '\n') {
+				string line = UTF8.decodeLossy(cur.subrange(0, i));
+				MemoryRange<u8> rest = cur.sliceFrom(i + 1);
+				carry.clear();
+				carry.writeBytes(rest);
+				return line;
+			}
+		}
+		i64 got = stream.read(chunk);
+		if (got <= 0) {
+			if (cur.length > 0) {
+				string last = UTF8.decodeLossy(cur);
+				carry.clear();
+				return last;
+			}
+			return null;
+		}
+		carry.writeBytes(chunk.subrange(0, got));
+	}
+}
+
+/// Runs the JSON-lines stdin/stdout `queries` server used by `tools/btrc-test`, `tools/btrc-docs`, `tools/btrc-dev`, and `tools/btrc-editor`.
+public i32 serveQueries(BuildOptions baseOpts) {
+	ByteWriter carry = ByteWriter();
+	Language? cachedLang = null;
+	StdioStream io = Stdio.stream();
+	try {
+		while (true) {
+			string? rawLine = readLineFromStream(io, carry);
+			if (rawLine == null) {
+				break;
+			}
+			string line = rawLine.trim();
+			if (line.isEmpty) {
+				continue;
+			}
+			JSONValue? reqId = JSONValue.Null;
+			bool shouldStop = false;
+			Map<string, JSONValue> resp = {};
+			try {
+				Map<string, JSONValue>? req = JSON.asObject(JSON.parse(line));
+				if (req == null) {
+					continue;
+				}
+				reqId = req["id"] || JSONValue.Null;
+				resp["id"] = reqId || JSONValue.Null;
+				string q = JSON.asString(req["query"]) || "";
+				Map<string, JSONValue> params = JSON.asObject(req["params"]) || Map<string, JSONValue>();
+				if (q == "shutdown") {
+					resp["result"] = JSONValue.Bool(true);
+					shouldStop = true;
+				} else if (q == "stop" || q == "keep") {
+					resp["result"] = JSONValue.Null;
+				} else if (q == "syntax") {
+					resp["result"] = JSONValue.Text(formatterSyntaxPath(baseOpts.specDir, baseOpts.storeDir));
+				} else if (q == "language") {
+					if (cachedLang == null) {
+						cachedLang = loadLanguage(baseOpts.specDir);
+						prepareLanguage(cachedLang || loadLanguage(baseOpts.specDir));
+					}
+					resp["result"] = languageEntryQuery(baseOpts.specDir, cachedLang || loadLanguage(baseOpts.specDir));
+				} else if (q == "outline") {
+					if (cachedLang == null) {
+						Language lg = loadLanguage(baseOpts.specDir);
+						prepareLanguage(lg);
+						cachedLang = lg;
+					}
+					string p = JSON.asString(params["path"]) || "";
+					string? txt = JSON.asString(params["text"]);
+					resp["result"] = outlineQuery(cachedLang || loadLanguage(baseOpts.specDir), p, txt);
+				} else if (q == "build") {
+					BuildOptions bo = BuildOptions();
+					bo.specDir = baseOpts.specDir;
+					bo.pkgPath = JSON.asString(params["package"]) || baseOpts.pkgPath;
+					bo.targetName = baseOpts.targetName;
+					bo.profile = JSON.asString(params["profile"]) || "";
+					bo.asKind = JSON.asString(params["library"]) || "";
+					bo.processor = JSON.asString(params["processor"]) || "";
+					bo.checkOnly = JSON.asBool(params["check"]) == true;
+					bo.storeDir = baseOpts.storeDir;
+					bo.jobs = baseOpts.jobs;
+					BuildResult br = runBuild(bo);
+					Vector<JSONValue> dArr = [];
+					for d in br.diagnostics {
+						dArr.push(JSONValue.Text(d));
+					}
+					Vector<JSONValue> oArr = [];
+					for o in br.outputs {
+						oArr.push(JSONValue.Text(o));
+					}
+					Map<string, JSONValue> rObj = {};
+					rObj["diagnostics"] = JSONValue.Array(dArr);
+					rObj["executable"] = br.executable != null ? JSONValue.Text(br.executable || "") : JSONValue.Null;
+					rObj["outputs"] = JSONValue.Array(oArr);
+					rObj["ran"] = JSONValue.Bool(br.anyRan());
+					rObj["target"] = JSONValue.Text(br.targetName);
+					resp["result"] = JSONValue.Object(rObj);
+				} else if (q == "dependencies") {
+					Compiler comp = Compiler(baseOpts.specDir, baseOpts.pkgPath, baseOpts.targetName, "", baseOpts.storeDir);
+					try {
+						PackageInfo? rootP = comp.table.packages[comp.table.rootPackage];
+						Map<string, JSONValue> usesObj = {};
+						for depRoot in comp.table.uses[comp.table.rootPackage] || [] {
+							PackageInfo? dp = comp.table.packages[depRoot];
+							if (dp != null) {
+								usesObj[dp.name] = JSONValue.Text(depRoot);
+							}
+						}
+						Map<string, JSONValue> rObj = {};
+						rObj["name"] = JSONValue.Text(rootP != null ? rootP.name : "");
+						rObj["uses"] = JSONValue.Object(usesObj);
+						resp["result"] = JSONValue.Object(rObj);
+					} finally {
+						comp.close();
+					}
+				} else if (q == "tests") {
+					string p = JSON.asString(params["path"]) || "";
+					string realP = realPathOrNorm(Path.isAbsolute(p) ? p : Path.join(baseOpts.pkgPath, p));
+					Compiler comp = Compiler(baseOpts.specDir, baseOpts.pkgPath, baseOpts.targetName, "", baseOpts.storeDir);
+					try {
+						string? mod = comp.table.modules[realP];
+						Vector<JSONValue> tArr = [];
+						if (mod != null) {
+							string ownerRoot = comp.table.owner[realP] || "";
+							PackageInfo? pi = comp.table.packages[ownerRoot];
+							string pkgPrefix = pi != null ? f"{pi.name}." : "";
+							string suite = mod.startsWith(pkgPrefix) ? mod.sliceFrom(pkgPrefix.length) : mod;
+							ParsedFile pf = comp.parsePath(realP);
+							for td in discoverPackageTests([(mod, pf)]) {
+								Vector<string> parts = [];
+								if (!suite.isEmpty) {
+									parts.push(suite);
+								}
+								string? tdType = td.typeName;
+								if (tdType != null && !tdType.isEmpty) {
+									parts.push(tdType);
+								}
+								parts.push(td.name);
+								Map<string, JSONValue> to = {};
+								to["name"] = JSONValue.Text(string.join(parts, "."));
+								to["line"] = JSONValue.Int(td.line);
+								tArr.push(JSONValue.Object(to));
+							}
+						}
+						resp["result"] = JSONValue.Array(tArr);
+					} finally {
+						comp.close();
+					}
+				} else {
+					resp["error"] = JSONValue.Text(f"unknown query '{q}'");
+				}
+			} catch (Error err) {
+				resp["id"] = reqId || JSONValue.Null;
+				resp["error"] = JSONValue.Text(err.message());
+			}
+			io.writeText(f"{compactJson(JSONValue.Object(resp))}\n");
+			if (shouldStop) {
+				break;
+			}
+		}
+		return 0;
+	} finally {
+		io.close();
+	}
+}

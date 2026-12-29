@@ -1,0 +1,679 @@
+//! Direct C compiler and linker probing, unwrapped execution, batched compilation, and linking (`toolchain.py`).
+
+import Library.Core.Data.JSON;
+import Library.Core.Text.UTF8;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, Env, File, Path, Process};
+import Btrcc.BindGen;
+import Btrcc.Libraries;
+import Btrcc.Store;
+import Btrcc.Templates;
+import Btrcc.Tools;
+
+public const string TOOLCHAIN_OUTPUT = "{btrc output}";
+public const string TOOLCHAIN_OBJECT = "{btrc object}";
+public const string TOOLCHAIN_UNIT = "btrc__c_file__";
+public const string TOOLCHAIN_NAMED = "#line 1 \"btrc__c_file__.c\"\n";
+public const string TOOLCHAIN_DIR = "{directory}";
+const i32 TOOLCHAIN_TIMEOUT_MS = 600000;
+
+public class ProbedToolchain {
+	public const Vector<string>? compileCmd;
+	public const Vector<string>? linkCmd;
+	public const bool ok;
+	public const string why;
+	public const string compilerKey;
+	public const string compilerSaid;
+
+	public ProbedToolchain(Vector<string>? compileCmd, Vector<string>? linkCmd, bool ok, string why, string compilerKey, string compilerSaid) {
+		self.compileCmd = compileCmd;
+		self.linkCmd = linkCmd;
+		self.ok = ok;
+		self.why = why;
+		self.compilerKey = compilerKey;
+		self.compilerSaid = compilerSaid;
+	}
+
+	public JSONValue toJson() {
+		Map<string, JSONValue> obj = {};
+		Vector<string>? cc = self.compileCmd;
+		if (cc != null) {
+			Vector<JSONValue> arr = [];
+			for w in cc {
+				arr.push(JSONValue.Text(w));
+			}
+			obj["compile"] = JSONValue.Array(arr);
+		} else {
+			obj["compile"] = JSONValue.Null;
+		}
+		Vector<string>? lk = self.linkCmd;
+		if (lk != null) {
+			Vector<JSONValue> arr = [];
+			for w in lk {
+				arr.push(JSONValue.Text(w));
+			}
+			obj["link"] = JSONValue.Array(arr);
+		} else {
+			obj["link"] = JSONValue.Null;
+		}
+		obj["ok"] = JSONValue.Bool(self.ok);
+		obj["why"] = JSONValue.Text(self.why);
+		obj["compilerKey"] = JSONValue.Text(self.compilerKey);
+		obj["compilerSaid"] = JSONValue.Text(self.compilerSaid);
+		return JSONValue.Object(obj);
+	}
+
+	public static ProbedToolchain? fromJson(JSONValue? val) {
+		Map<string, JSONValue>? obj = JSON.asObject(val);
+		if (obj == null) {
+			return null;
+		}
+		Vector<string>? cc = null;
+		Vector<JSONValue>? ccArr = JSON.asArray(obj["compile"]);
+		if (ccArr != null) {
+			Vector<string> tmp = [];
+			for it in ccArr {
+				tmp.push(JSON.asString(it) || "");
+			}
+			cc = tmp;
+		}
+		Vector<string>? lk = null;
+		Vector<JSONValue>? lkArr = JSON.asArray(obj["link"]);
+		if (lkArr != null) {
+			Vector<string> tmp = [];
+			for it in lkArr {
+				tmp.push(JSON.asString(it) || "");
+			}
+			lk = tmp;
+		}
+		bool ok = JSON.asBool(obj["ok"]) == true;
+		string why = JSON.asString(obj["why"]) || "";
+		string ck = JSON.asString(obj["compilerKey"]) || "";
+		string cs = JSON.asString(obj["compilerSaid"]) || "";
+		return ProbedToolchain(cc, lk, ok, why, ck, cs);
+	}
+}
+
+public class CompileUnit {
+	public const string cPath;
+	public const string objPath;
+	public const string modName;
+	public const string cHash;
+	public const Vector<string> extraFlags;
+	public const string cacheKey;
+
+	public CompileUnit(string cPath, string objPath, string modName, string cHash, Vector<string> extraFlags, string cacheKey) {
+		self.cPath = cPath;
+		self.objPath = objPath;
+		self.modName = modName;
+		self.cHash = cHash;
+		self.extraFlags = extraFlags;
+		self.cacheKey = cacheKey;
+	}
+}
+
+Vector<string> compilerEnvPrefixes() {
+	return [
+		"BTRC_CC",
+		"BTRC_AR",
+		"NIX_CFLAGS",
+		"NIX_LDFLAGS",
+		"NIX_CC",
+		"NIX_HARDENING",
+		"SDKROOT",
+		"DEVELOPER_DIR",
+		"MACOSX_DEPLOYMENT_TARGET",
+		"CPATH",
+		"C_INCLUDE_PATH",
+		"CPLUS_INCLUDE_PATH",
+		"LIBRARY_PATH",
+		"PKG_CONFIG",
+	];
+}
+
+/// Captures compiler-relevant environment variables (`build.py:COMPILER_ENVIRONMENT`).
+public Map<string, string> compilerEnvironment() {
+	Map<string, string> all = Env.all();
+	Vector<string> prefixes = compilerEnvPrefixes();
+	Map<string, string> out = {};
+	for (i64 i = 0; i < all.length; i += 1) {
+		string k = all.keyAt(i);
+		for pref in prefixes {
+			if (k.startsWith(pref)) {
+				out[k] = all.valueAt(i);
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+public Vector<string> resolveCcCommand() {
+	string raw = Env.get("BTRC_CC") || "";
+	Vector<string> words = !raw.isEmpty ? splitShellWords(raw) : ["cc"];
+	if (words.isEmpty) {
+		words = ["cc"];
+	}
+	string? found = Process.findExecutable(words[0]);
+	if (found != null) {
+		words[0] = realPathOrNorm(found);
+	}
+	return words;
+}
+
+bool bytesEqual(const MemoryRange<u8> a, const MemoryRange<u8> b) {
+	if (a.length != b.length) {
+		return false;
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// Replaces `btrc__c_file__` inside object bytes with the 14-char SHA256 hex digest of `moduleName`.
+public MemoryRange<u8> namedObjectBytes(const MemoryRange<u8> made, string moduleName) {
+	string dig = SHA256.hashStringHex(moduleName).slice(0, TOOLCHAIN_UNIT.length);
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(made.length);
+	for (i64 i = 0; i < made.length; i += 1) {
+		out[i] = made[i];
+	}
+	i64 patLen = TOOLCHAIN_UNIT.length;
+	if (made.length < patLen) {
+		return out;
+	}
+	u8 first = TOOLCHAIN_UNIT.byteAt(0);
+	i64 limit = made.length - patLen;
+	i64 i = 0;
+	while (i <= limit) {
+		if (out[i] == first) {
+			bool match = true;
+			for (i64 j = 1; j < patLen; j += 1) {
+				if (out[i + j] != TOOLCHAIN_UNIT.byteAt(j)) {
+					match = false;
+					break;
+				}
+			}
+			if (match) {
+				for (i64 j = 0; j < patLen; j += 1) {
+					out[i + j] = dig.byteAt(j);
+				}
+				i += patLen;
+				continue;
+			}
+		}
+		i += 1;
+	}
+	return out;
+}
+
+bool isScriptFile(string path) {
+	try {
+		File f = File.openRead(path);
+		try {
+			MemoryRange<u8> hdr = MemoryRange.allocate<u8>(2);
+			i64 got = f.read(hdr);
+			return got == 2 && hdr[0] == '#' && hdr[1] == '!';
+		} finally {
+			f.close();
+		}
+	} catch (Error err) {
+		return false;
+	}
+}
+
+public Vector<string> fillCommand(Vector<string> command, string outputPath, Vector<string> objects = []) {
+	string dir = realPathOrNorm(Path.parent(outputPath));
+	Vector<string> out = [];
+	for arg in command {
+		if (arg == TOOLCHAIN_OBJECT) {
+			for o in objects {
+				out.push(o);
+			}
+		} else if (arg == TOOLCHAIN_OUTPUT) {
+			out.push(outputPath);
+		} else {
+			out.push(arg.replace(TOOLCHAIN_DIR, dir));
+		}
+	}
+	return out;
+}
+
+Vector<string>? templateCommand(Vector<string>? command, Map<string, string> replacements) {
+	if (command == null) {
+		return null;
+	}
+	Vector<string> out = [];
+	Map<string, i64> counts = {};
+	for arg in command {
+		string? repl = replacements[arg];
+		if (repl != null) {
+			out.push(repl);
+			counts[repl] = (counts[repl] || 0) + 1;
+		} else {
+			for (i64 i = 0; i < replacements.length; i += 1) {
+				if (arg.contains(replacements.keyAt(i))) {
+					return null;
+				}
+			}
+			out.push(arg);
+		}
+	}
+	for (i64 i = 0; i < replacements.length; i += 1) {
+		string placeholder = replacements.valueAt(i);
+		if ((counts[placeholder] || 0) != 1) {
+			return null;
+		}
+	}
+	return out;
+}
+
+Vector<string>? probeDriver(Vector<string> command, string cwd) {
+	if (command.isEmpty) {
+		return null;
+	}
+	Vector<string> args = command.sliceFrom(1);
+	args.push("-###");
+	ProcessOutput po = Process.run(command[0], args, cwd = cwd, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+	if (!po.isSuccess) {
+		return null;
+	}
+	Vector<Vector<string>> found = [];
+	for line in po.stderr.split("\n") {
+		if (line.startsWith(" \"")) {
+			found.push(splitShellWords(line));
+		}
+	}
+	return found.length == 1 ? found[0] : null;
+}
+
+Vector<string>? unwrapNixLinker(Vector<string>? command, string cwd) {
+	if (command == null || command.isEmpty || !isScriptFile(command[0])) {
+		return null;
+	}
+	Map<string, string> env = {"NIX_DEBUG": "1"};
+	ProcessOutput po = Process.run(command[0], command.sliceFrom(1), env = env, cwd = cwd, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+	Map<string, Vector<string>> sections = {};
+	string? program = null;
+	string? current = null;
+	for line in po.stderr.split("\n") {
+		i64 toIdx = line.indexOf(" to ");
+		if (line.endsWith(":") && line.contains(" flags") && toIdx >= 0) {
+			current = line.slice(0, toIdx).replace(" flags", "");
+			program = line.slice(toIdx + 4, line.length - 1);
+			sections[current] = [];
+		} else if (current != null && line.startsWith("  ")) {
+			string item = line.sliceFrom(2);
+			if (item != "''") {
+				Vector<string>? lst = sections[current];
+				if (lst != null) {
+					lst.push(item);
+				}
+			}
+		} else {
+			current = null;
+		}
+	}
+	if (!sections.has("original") || program == null || isScriptFile(program)) {
+		return null;
+	}
+	Vector<string> out = [program];
+	for w in sections["extra before"] || [] {
+		out.push(w);
+	}
+	for w in sections["original"] || [] {
+		out.push(w);
+	}
+	for w in sections["extra after"] || [] {
+		out.push(w);
+	}
+	return out;
+}
+
+/// Identifies `cc` from `-### -save-temps` output and caches file hashes under `<store>/compilers/` (`toolchain.py:ask`).
+public (string, string) identifyCompiler(Vector<string> ccCmd, ActionStore store) {
+	Map<string, string> env = compilerEnvironment();
+	string ccKeyHash = SHA256.hashStringHex(string.join(ccCmd, " "));
+	string memPath = Path.joinAll([store.root, "compilers", f"{ccKeyHash}.json"]);
+	Map<string, FileStamp> known = {};
+	if (File.exists(memPath)) {
+		try {
+			Map<string, JSONValue>? obj = JSON.asObject(JSON.parse(File.readText(memPath)));
+			if (obj != null) {
+				for (i64 i = 0; i < obj.length; i += 1) {
+					FileStamp? st = FileStamp.fromJson(obj.valueAt(i));
+					if (st != null) {
+						known[obj.keyAt(i)] = st;
+					}
+				}
+			}
+		} catch (Error ignore) {}
+	}
+	Vector<string> args = ccCmd.sliceFrom(1);
+	args.extend(["-###", "-save-temps", "-x", "c", "-", "-o", "program"]);
+	ProcessOutput po = Process.run(ccCmd[0], args, cwd = "/", timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+	Vector<string> lines = po.stderr.split("\n");
+	Vector<JSONValue> names = [];
+	for line in lines {
+		if (line.contains(" version ")) {
+			names.push(JSONValue.Text(line));
+		}
+	}
+	Set<string> seenWords = Set<string>();
+	Vector<string> words = [];
+	for w in ccCmd {
+		if (!seenWords.has(w)) {
+			seenWords.add(w);
+			words.push(w);
+		}
+	}
+	for line in lines {
+		if (line.startsWith(" ")) {
+			for w in splitShellWords(line) {
+				if (!seenWords.has(w)) {
+					seenWords.add(w);
+					words.push(w);
+				}
+			}
+		}
+	}
+	Map<string, FileStamp> now = {};
+	Vector<JSONValue> pathArr = [];
+	bool changed = false;
+	for word in words {
+		if (!Path.isAbsolute(word)) {
+			i64 eq = word.indexOf("=");
+			if (eq >= 0) {
+				string place = word.sliceFrom(eq + 1);
+				if (Path.isAbsolute(place) && !File.exists(place)) {
+					names.push(JSONValue.Text(word.slice(0, eq)));
+					continue;
+				}
+			}
+			names.push(JSONValue.Text(word));
+		} else if (File.exists(word)) {
+			FileInfo info = File.info(word);
+			if (info.isFile && info.size > 0) {
+				pathArr.push(JSONValue.Text(word));
+				FileStamp? prev = known[word];
+				FileStamp? cur = stampFileWithHash(word, prev);
+				if (cur != null) {
+					now[word] = cur;
+					if (prev == null || !prev.sameStat(cur)) {
+						changed = true;
+					}
+					names.push(JSONValue.Array([JSONValue.Text(Path.fileName(word)), JSONValue.Text(cur.sha256)]));
+				}
+			}
+		}
+	}
+	if (changed) {
+		Map<string, JSONValue> saved = {};
+		for (i64 i = 0; i < now.length; i += 1) {
+			saved[now.keyAt(i)] = now.valueAt(i).toJson();
+		}
+		try {
+			atomicWriteText(memPath, compactJson(JSONValue.Object(saved)));
+		} catch (Error ignore) {}
+	}
+	Map<string, JSONValue> envJson = {};
+	for (i64 i = 0; i < env.length; i += 1) {
+		envJson[env.keyAt(i)] = JSONValue.Text(env.valueAt(i));
+	}
+	string compilerKey = actionKey(JSONValue.Array([JSONValue.Text("cc"), JSONValue.Object(envJson), JSONValue.Array(names)]));
+	string compilerSaid = actionKey(JSONValue.Array([JSONValue.Text("cc"), JSONValue.Array(pathArr), JSONValue.Text(compilerKey)]));
+	return (compilerKey, compilerSaid);
+}
+
+string firstErrorLine(Vector<string> said) {
+	string joined = string.join(said, "\n").trim();
+	Vector<string> lines = joined.split("\n");
+	for line in lines {
+		if (line.contains("error")) {
+			return line;
+		}
+	}
+	return !lines.isEmpty ? lines[0] : "";
+}
+
+/// Compiles 1+ C files in one direct compiler invocation (or `cc` fallback) and returns named `.o` bytes (`toolchain.py:compile_c`).
+public Vector<MemoryRange<u8>> compileCBatch(Vector<CompileUnit> units, Vector<string> ccCmd, Vector<string> cflags, Vector<string>? directCmd) {
+	string tmpDir = Directory.makeTempDir();
+	try {
+		bool useDirect = directCmd != null && !units.isEmpty && units[0].extraFlags.isEmpty;
+		Vector<string> srcNames = [];
+		Vector<string> objPaths = [];
+		MemoryRange<u8> prefix = TOOLCHAIN_NAMED.toBytes();
+		for (i64 i = 0; i < units.length; i += 1) {
+			string stem = i == 0 ? TOOLCHAIN_UNIT : f"{TOOLCHAIN_UNIT}{i}";
+			string cname = f"{stem}.c";
+			string cfull = Path.join(tmpDir, cname);
+			MemoryRange<u8> raw = File.readBytes(units[i].cPath);
+			MemoryRange<u8> combined = MemoryRange.allocate<u8>(prefix.length + raw.length);
+			for (i64 pi = 0; pi < prefix.length; pi += 1) {
+				combined[pi] = prefix[pi];
+			}
+			for (i64 ri = 0; ri < raw.length; ri += 1) {
+				combined[prefix.length + ri] = raw[ri];
+			}
+			File.writeBytes(cfull, combined);
+			srcNames.push(cname);
+			objPaths.push(Path.join(tmpDir, f"{stem}.o"));
+		}
+		Vector<string> cmd = [];
+		if (useDirect && directCmd != null) {
+			cmd = fillCommand(directCmd, Path.join(tmpDir, TOOLCHAIN_UNIT));
+			cmd.extend(srcNames);
+		} else {
+			Vector<string> base = ccCmd.clone();
+			for f in cflags {
+				base.push(f);
+			}
+			if (!units.isEmpty) {
+				for ef in units[0].extraFlags {
+					base.push(ef);
+				}
+			}
+			base.extend(["-c", "-o", f"{TOOLCHAIN_UNIT}.o"]);
+			cmd = fillCommand(base, Path.join(tmpDir, TOOLCHAIN_UNIT));
+			cmd.extend(srcNames);
+		}
+		ProcessOutput po = Process.run(cmd[0], cmd.sliceFrom(1), cwd = tmpDir, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+		if (!po.isSuccess) {
+			string mod = !units.isEmpty ? units[0].modName : "unit";
+			throw BuildError("E0900", f"the C compiler rejected {mod}:\n{po.stderr}");
+		}
+		Vector<MemoryRange<u8>> out = [];
+		for (i64 i = 0; i < units.length; i += 1) {
+			MemoryRange<u8> obj = namedObjectBytes(File.readBytes(objPaths[i]), units[i].modName);
+			out.push(obj);
+		}
+		return out;
+	} finally {
+		if (File.exists(tmpDir)) {
+			Directory.removeAll(tmpDir);
+		}
+	}
+}
+
+/// Probes direct compiler and linker commands against `cc` on the target probe program (`toolchain.py:probe`).
+public ProbedToolchain probeToolchain(Target target, string profile, ActionStore store, Vector<string> ccCmd, string compilerKey, string compilerSaid) {
+	Vector<string> cflags = target.flagsOf("compile", profile);
+	Vector<string> lflags = target.flagsOf("link", profile);
+	string program = !target.probe.isEmpty ? target.probe : "int main(void) { return 0; }\n";
+	Vector<JSONValue> keyArr = [
+		JSONValue.Text("btrcc-toolchain-v1"),
+		JSONValue.Text(compilerSaid),
+		JSONValue.Text(target.name),
+		JSONValue.Text(profile),
+		JSONValue.Text(program),
+		JSONValue.Text(target.probeExt),
+	];
+	for f in cflags {
+		keyArr.push(JSONValue.Text(f));
+	}
+	keyArr.push(JSONValue.Text("--link--"));
+	for f in lflags {
+		keyArr.push(JSONValue.Text(f));
+	}
+	string akey = actionKey(JSONValue.Array(keyArr));
+	string? cachedText = store.findText(akey);
+	if (cachedText != null) {
+		ProbedToolchain? cached = ProbedToolchain.fromJson(JSON.parse(cachedText));
+		if (cached != null) {
+			return cached;
+		}
+	}
+	string tmpDir = Directory.makeTempDir();
+	try {
+		string first = Path.join(tmpDir, "first");
+		string second = Path.join(tmpDir, "second");
+		Directory.createAll(first);
+		Directory.createAll(second);
+		string sfx = !target.probeExt.isEmpty ? f".{target.probeExt}" : "";
+		string standIn = Path.join(first, "stand-in.o");
+		string outBin = Path.join(first, f"out{sfx}");
+		string prog1 = Path.join(first, f"program{sfx}");
+		string prog2 = Path.join(second, f"program{sfx}");
+		File.writeBytes(standIn, MemoryRange.allocate<u8>(0));
+		string probeC = Path.join(first, f"{TOOLCHAIN_UNIT}.c");
+		File.writeText(probeC, f"{TOOLCHAIN_NAMED}{program}");
+		Vector<string> baseCc = ccCmd.clone();
+		baseCc.extend(cflags);
+		baseCc.extend(["-c", "-o", f"{TOOLCHAIN_UNIT}.o"]);
+		Vector<string> throughCc = fillCommand(baseCc, Path.join(first, TOOLCHAIN_UNIT));
+		Vector<string> ccRun = throughCc.clone();
+		ccRun.push(f"{TOOLCHAIN_UNIT}.c");
+		Vector<string> said = [];
+		ProcessOutput cpo = Process.run(ccRun[0], ccRun.sliceFrom(1), cwd = first, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+		string wrappedObj = Path.join(first, f"{TOOLCHAIN_UNIT}.o");
+		if (!cpo.isSuccess || !File.exists(wrappedObj)) {
+			said.push(cpo.stderr);
+			ProbedToolchain fail = ProbedToolchain(null, null, false, firstErrorLine(said), compilerKey, compilerSaid);
+			store.putText(akey, compactJson(fail.toJson()));
+			return fail;
+		}
+		MemoryRange<u8> wrappedBytes = File.readBytes(wrappedObj);
+		Vector<string>? compileDirect = null;
+		Vector<string>? drvCompile = probeDriver(ccRun, first);
+		if (drvCompile != null && !drvCompile.isEmpty && drvCompile[drvCompile.length - 1] == f"{TOOLCHAIN_UNIT}.c") {
+			i64 oIdx = drvCompile.indexOf("-o");
+			if (oIdx >= 0 && oIdx + 1 < drvCompile.length) {
+				string realFirst = realPathOrNorm(first);
+				Vector<string> stripped = [];
+				for (i64 i = 0; i < drvCompile.length - 1; i += 1) {
+					if (i == oIdx || i == oIdx + 1) {
+						continue;
+					}
+					stripped.push(drvCompile[i].replace(realFirst, TOOLCHAIN_DIR));
+				}
+				try {
+					string rawProbe = Path.join(second, "raw.c");
+					File.writeText(rawProbe, program);
+					CompileUnit u0 = CompileUnit(rawProbe, Path.join(second, "0.o"), "the probe", "", [], "");
+					CompileUnit u1 = CompileUnit(rawProbe, Path.join(second, "1.o"), "the probe", "", [], "");
+					Vector<MemoryRange<u8>> tried = compileCBatch([u0, u1], ccCmd, cflags, stripped);
+					MemoryRange<u8> expected = namedObjectBytes(wrappedBytes, "the probe");
+					if (tried.length == 2 && bytesEqual(tried[0], expected) && bytesEqual(tried[1], expected)) {
+						compileDirect = stripped;
+					}
+				} catch (Error ignore) {}
+			}
+		}
+		Vector<string> linkCc = ccCmd.clone();
+		linkCc.push(wrappedObj);
+		linkCc.extend(lflags);
+		linkCc.extend(["-o", prog1]);
+		ProcessOutput lpo = Process.run(linkCc[0], linkCc.sliceFrom(1), cwd = first, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+		if (!lpo.isSuccess || !File.exists(prog1)) {
+			said.push(lpo.stderr);
+			ProbedToolchain fail = ProbedToolchain(compileDirect, null, false, firstErrorLine(said), compilerKey, compilerSaid);
+			store.putText(akey, compactJson(fail.toJson()));
+			return fail;
+		}
+		MemoryRange<u8> prog1Bytes = File.readBytes(prog1);
+		Vector<string> standInCmd = ccCmd.clone();
+		standInCmd.push(standIn);
+		standInCmd.extend(lflags);
+		standInCmd.extend(["-o", outBin]);
+		Vector<string>? drvLink = probeDriver(standInCmd, first);
+		Vector<string>? unwrappedLink = unwrapNixLinker(drvLink, first);
+		Vector<string>? linkDirect = null;
+		Map<string, string> repls = {};
+		repls[standIn] = TOOLCHAIN_OBJECT;
+		repls[outBin] = TOOLCHAIN_OUTPUT;
+		Vector<Vector<string>?> cands = [unwrappedLink, drvLink];
+		for cand in cands {
+			Vector<string>? templ = templateCommand(cand, repls);
+			if (templ == null) {
+				continue;
+			}
+			Vector<string> filled = fillCommand(templ, prog2, [wrappedObj]);
+			ProcessOutput tpo = Process.run(filled[0], filled.sliceFrom(1), cwd = second, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+			if (tpo.isSuccess && File.exists(prog2) && bytesEqual(File.readBytes(prog2), prog1Bytes)) {
+				linkDirect = templ;
+				break;
+			}
+			if (File.exists(prog2)) {
+				File.remove(prog2);
+			}
+		}
+		ProbedToolchain res = ProbedToolchain(compileDirect, linkDirect, true, "", compilerKey, compilerSaid);
+		store.putText(akey, compactJson(res.toJson()));
+		return res;
+	} finally {
+		if (File.exists(tmpDir)) {
+			Directory.removeAll(tmpDir);
+		}
+	}
+}
+
+/// Links object files into an executable, shared library, or static archive (`toolchain.py:link`).
+public MemoryRange<u8> linkObjectsToBytes(Target target, string profile, Vector<string> ccCmd, Vector<string>? directLinkCmd, Vector<string> objFiles, Vector<string> extraFlags, string fileName) {
+	Vector<string> archiveFlags = target.flagsOf("archive", profile);
+	Vector<string> lflags = target.flagsOf("link", profile);
+	string tmpDir = Directory.makeTempDir();
+	try {
+		string outPath = Path.join(tmpDir, fileName);
+		Vector<string> cmd = [];
+		if (!archiveFlags.isEmpty) {
+			string ar = Env.get("BTRC_AR") || "";
+			if (ar.isEmpty) {
+				Vector<string> arArgs = ccCmd.sliceFrom(1);
+				arArgs.push("-print-prog-name=ar");
+				ar = Process.run(ccCmd[0], arArgs, timeoutMs = TOOLCHAIN_TIMEOUT_MS).stdout.trim();
+				if (ar.isEmpty) {
+					ar = "ar";
+				}
+			}
+			cmd.push(ar);
+			cmd.extend(archiveFlags);
+			cmd.push(outPath);
+			cmd.extend(objFiles);
+		} else if (directLinkCmd != null && extraFlags.isEmpty) {
+			cmd = fillCommand(directLinkCmd, outPath, objFiles);
+		} else {
+			cmd = ccCmd.clone();
+			cmd.extend(objFiles);
+			cmd.extend(extraFlags);
+			cmd.extend(lflags);
+			cmd.extend(["-o", outPath]);
+		}
+		Vector<string> finalArgs = [];
+		for (i64 i = 1; i < cmd.length; i += 1) {
+			finalArgs.push(cmd[i].replace("{file}", fileName).replace("{directory}", tmpDir));
+		}
+		Map<string, string> env = {"ZERO_AR_DATE": "1"};
+		ProcessOutput po = Process.run(cmd[0], finalArgs, env = env, cwd = tmpDir, timeoutMs = TOOLCHAIN_TIMEOUT_MS);
+		if (!po.isSuccess || !File.exists(outPath)) {
+			throw BuildError("E0900", f"the linker failed:\n{po.stderr}");
+		}
+		return File.readBytes(outPath);
+	} finally {
+		if (File.exists(tmpDir)) {
+			Directory.removeAll(tmpDir);
+		}
+	}
+}

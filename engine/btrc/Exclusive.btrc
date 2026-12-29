@@ -1,0 +1,524 @@
+//! `@exclusive` rules (`E0148`), taken-read discovery, and `HandoverFlow` use-after-handover / guard checker (`exclusive.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.Closes;
+import Btrcc.ClosesModel;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Groups;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.Sharing;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public const string EXCLUSIVE_CODE = "E0148";
+public const string EXCLUSIVE_MARK = "'@exclusive'";
+public const string EXCLUSIVE_USED = "C can call a callback that changes {} while another thread uses it: pass it to a function that starts and joins the thread, give the thread a copy, or let both lock a Mutex that has it";
+public const string EXCLUSIVE_HANDED = "C can call a callback that changes {} after this hands it over: hand over a copy, or let the callback lock the Mutex that gets it";
+public const string EXCLUSIVE_LOCKED = "C can call a callback that changes {} without this lock: let the callback lock the Mutex itself";
+
+public Vector<FnSig> typeFunctions(ResolvedType? t) {
+	Vector<FnSig> out = [];
+	if (t == null || !t.isUser) {
+		return out;
+	}
+	for (i64 i = 0; i < t.functions.length; i += 1) {
+		for fn in t.functions.valueAt(i) {
+			out.push(fn);
+		}
+	}
+	return out;
+}
+
+public bool handsOver(Vector<FnSig> fns) {
+	for fn in fns {
+		if (!fn.exclusive.isEmpty || !fn.exclusiveParams.isEmpty) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public Vector<string> passedByExclusive(ResolvedType t, FnSig fn) {
+	Vector<string> sig = t.signature(fn);
+	if (sig.isEmpty) {
+		return [];
+	}
+	Vector<string> out = [];
+	for (i64 at = 0; at < sig.length - 1; at += 1) {
+		if (!fn.exclusiveParams.contains(at)) {
+			out.push(sig[at]);
+		}
+	}
+	if (fn.exclusive.isEmpty) {
+		out.push(sig[sig.length - 1]);
+	}
+	return out;
+}
+
+Set<string> namedTypeHeadsList(Vector<string> texts) {
+	Set<string> out = Set<string>();
+	for t in texts {
+		for nm in findTypeNames(t) {
+			out.add(nm);
+		}
+	}
+	return out;
+}
+
+public bool hasShared(TypeTable types, Core node, Function<bool(string?)> shares) {
+	FnSig? fn = calledFn(node);
+	string res = fn != null ? (fn.result || "") : "";
+	ResolvedType? made = node.typeName != null ? types.get(node.typeName) : null;
+	if (made == null || !made.heap || node.typeName == res || res.startsWith("$")) {
+		return false;
+	}
+	Vector<FnSig> fns = typeFunctions(made);
+	Set<string>? seen = null;
+	if (handsOver(fns)) {
+		Vector<string> vis = [];
+		for (i64 fi = 0; fi < made.fields.length; fi += 1) {
+			ShapeField sf = made.fields.valueAt(fi);
+			if (sf.access != "private") {
+				vis.push(sf.typeName);
+			}
+		}
+		for one in fns {
+			if (one.isObject && one.access != "private" && !one.isConstructor) {
+				for pt in passedByExclusive(made, one) {
+					vis.push(pt);
+				}
+			}
+		}
+		seen = namedTypeHeadsList(vis);
+	}
+	for each in made.allArgTypes() {
+		if (shares(each)) {
+			if (seen == null) {
+				return true;
+			}
+			for nm in findTypeNames(each) {
+				if (seen.has(nm)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+public bool storesObjects(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	if (rt != null) {
+		for each in rt.allArgTypes() {
+			if (countedType(types, each)) {
+				return true;
+			}
+		}
+	}
+	for one in objectTypes(types, name) {
+		ResolvedType? ot = types.get(one);
+		TypeShape? osh = ot != null ? ot.shape : null;
+		if (ot == null || !ot.isUser || osh == null || !osh.isNative || !osh.isAbstract || osh.access == "public") {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool joinsGroup(TypeTable types, Core node, Vector<string> given) {
+	FnSig? fn = calledFn(node);
+	if ((fn == null && node.feature.callable != "statements") || (fn != null && fn.isMutating)) {
+		return true;
+	}
+	for each in given {
+		if (storesObjects(types, each)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public Vector<Core> handedArgs(Core node) {
+	FnSig? fn = calledFn(node);
+	if (fn == null || fn.exclusiveParams.isEmpty) {
+		return [];
+	}
+	Vector<Core> gets = getsArgs(node);
+	Vector<Core> out = [];
+	for (i64 at = 0; at < gets.length; at += 1) {
+		if (fn.exclusiveParams.contains(at)) {
+			out.push(gets[at]);
+		}
+	}
+	return out;
+}
+
+public Vector<Core> takenReads(Checker checker, Vector<Core> nodes) {
+	Set<Local> stay = Set<Local>();
+	for node in nodes {
+		if (node.feature.contract == "postcondition") {
+			for one in everyNodesVal(CoreVal.Node(node)) {
+				for v in one.values || [] {
+					Local? l = asLocal(v);
+					if (l != null) {
+						stay.add(l);
+					}
+				}
+			}
+		}
+	}
+	Set<Local> held = Set<Local>();
+	for node in nodes {
+		ClosureInfo? cl = node.closure;
+		if (cl != null) {
+			for cap in cl.captures {
+				held.add(cap.source || cap);
+			}
+		}
+	}
+	Vector<(Core, bool)> given = [];
+	for node in nodes {
+		for h in handedArgs(node) {
+			given.push((h, true));
+		}
+		Vector<CoreVal> vals = node.values || [];
+		for assign in node.feature.assigns {
+			var (_, valIdx) = assign;
+			if (valIdx != null && valIdx < vals.length) {
+				Core? vc = asCore(vals[valIdx]);
+				if (vc != null) {
+					given.push((vc, false));
+				}
+			}
+		}
+	}
+	Vector<Core> out = [];
+	for pair in given {
+		var (one, over) = pair;
+		Core each = itselfExpr(checker.language, one);
+		Local? loc = variableOf(each);
+		if (loc != null && (over || checker.ownedParams.contains(loc)) && !stay.has(loc)) {
+			if (!held.has(loc) || (over && sharesType(checker, loc.typeName))) {
+				out.push(each);
+			}
+		}
+	}
+	return out;
+}
+
+public void checkExclusiveStore(GroupsAnalyzer groups, Core node, Vector<(CoreVal, Set<Local>)> operands) {
+	Vector<CoreVal> vals = node.values || [];
+	for assign in node.feature.assigns {
+		var (targetIdx, sourceIdx) = assign;
+		if (sourceIdx == null || targetIdx >= vals.length || sourceIdx >= vals.length) {
+			continue;
+		}
+		if (rootLocal(groups.types, vals[targetIdx]) != null) {
+			continue;
+		}
+		Core? srcCore = asCore(vals[sourceIdx]);
+		Local? srcLoc = asLocal(vals[sourceIdx]);
+		for pair in operands {
+			var (val, has) = pair;
+			Core? vc = asCore(val);
+			Local? vl = asLocal(val);
+			bool same = (srcCore != null && vc != null && srcCore.id == vc.id) || (srcLoc != null && vl != null && srcLoc.uid == vl.uid);
+			if (same) {
+				Set<Local> kept = Set<Local>();
+				Set<Local> grp = groups.groupOf(has);
+				for (i64 i = 0; i < grp.length; i += 1) {
+					Local l = grp.get(i);
+					if (groups.borrowed.has(l)) {
+						kept.add(l);
+					}
+				}
+				if (!kept.isEmpty) {
+					string nm = groups.namedOf(kept);
+					throw CheckError(node.word, EXCLUSIVE_CODE, f"this keeps memory from {nm} that the caller can still use: mark the parameter with {EXCLUSIVE_MARK} or copy it");
+				}
+			}
+		}
+	}
+}
+
+/// Flow checker for use-after-handover and guard-borrowed objects (`exclusive.py:Handover`).
+public class HandoverFlow extends ClosesFlow {
+	const GroupsAnalyzer groups;
+	const Set<Local> handedAll = Set<Local>();
+	const Core? readTarget;
+	bool? readAgain = null;
+	Map<Local, string> whyMap = {};
+	Map<Local, Set<Local>> lentMap = {};
+	Map<Local, string> briefMap = {};
+	Map<Local, string> overMap = {};
+	i64 depth = 0;
+
+	public HandoverFlow(GroupsAnalyzer groups, Core? readTarget) {
+		super(groups.checker, [], makeHandoverInfoFn(groups, readTarget), "", null, true, false);
+		self.groups = groups;
+		self.readTarget = readTarget;
+		for (i64 i = 0; i < groups.handed.length; i += 1) {
+			Set<Local> hs = groups.handed.valueAt(i);
+			for (i64 j = 0; j < hs.length; j += 1) {
+				self.handedAll.add(hs.get(j));
+			}
+		}
+	}
+
+	public void follow(CoreVal code, Word word) {
+		Core? c = asCore(code);
+		if (c == null || !self.run(c)) {
+			self.stmts(asList(code) || [code], {}, word);
+		}
+		Core? rt = self.readTarget;
+		if (rt != null && self.readAgain == false) {
+			self.checker.takenCoreIds.add(rt.id);
+		}
+	}
+
+	bool isGuard(string? name) {
+		return isGuardType(self.checker, self.readTarget, name);
+	}
+
+	public override void refuse(Word word, string text) {}
+
+	public override bool fnCloses(FnSig? fn, CoreVal? recv) {
+		return false;
+	}
+
+	public override void checkAlive(Map<Local, ClosesState> env, Local? loc, Word word) {
+		if (loc == null) {
+			return;
+		}
+		ClosesState? st = env[loc];
+		if (st != null && st.kind == CLOSES_CLOSED && (self.whyMap.has(loc) || !self.isGuard(loc.typeName))) {
+			self.readAgain = true;
+			if (self.readTarget == null) {
+				string who = loc.token >= 0 ? f"'{loc.text}'" : "this";
+				string why = self.whyMap[loc] || "";
+				throw CheckError(word, EXCLUSIVE_CODE, f"{who} {why}");
+			}
+		}
+	}
+
+	void endLocals(Map<Local, ClosesState> env, Set<Local> gone, string why) {
+		Set<Local> grp = self.groups.groupOf(gone);
+		for (i64 i = 0; i < grp.length; i += 1) {
+			Local each = grp.get(i);
+			ClosesState? st = env[each];
+			if (st != null && st.kind != CLOSES_CLOSED && !self.isGuard(each.typeName)) {
+				env[each] = ClosesState(CLOSES_CLOSED);
+				self.whyMap[each] = why;
+			}
+		}
+	}
+
+	void guardUsed(Map<Local, ClosesState> env, Local guard, bool away = false) {
+		Set<Local>? lt = self.lentMap[guard];
+		if (lt != null) {
+			self.endLocals(env, lt, f"belongs to '{guard.text}', which was used for something else since: get it from '{guard.text}' again");
+		}
+		if (away) {
+			env[guard] = ClosesState(CLOSES_CLOSED);
+		}
+	}
+
+	public override void ensureClosed(Map<Local, ClosesState> env, Vector<Local> locs, Word word, string tail) {
+		for each in locs {
+			if (self.isGuard(each.typeName)) {
+				Set<Local>? lt = self.lentMap[each];
+				if (lt != null) {
+					self.endLocals(env, lt, f"belongs to '{each.text}', which has ended: use it while '{each.text}' lives, or copy it");
+				}
+			}
+		}
+	}
+
+	public override void didNode(Core node, Map<Local, ClosesState> env) {
+		FnSig? fn = calledFn(node);
+		Set<Local>? leads = self.groups.leads[node.id];
+		if (leads != null) {
+			for (i64 i = 0; i < leads.length; i += 1) {
+				Local each = leads.get(i);
+				if (self.handedAll.has(each)) {
+					self.checkAlive(env, each, node.word);
+				}
+			}
+		}
+		Set<Local>? nh = self.groups.handed[node.id];
+		if (nh != null) {
+			Set<Local> named = Set<Local>();
+			for h in handedArgs(node) {
+				Local? rl = self.rootLocal(CoreVal.Node(h));
+				if (rl != null) {
+					named.add(rl);
+				}
+			}
+			string fnShort = fn != null ? lastDotPart(fn.name) : "";
+			for (i64 i = 0; i < nh.length; i += 1) {
+				Local each = nh.get(i);
+				env[each] = ClosesState(CLOSES_CLOSED);
+				string verb = named.has(each) ? "was" : "leads to what was";
+				self.whyMap[each] = f"{verb} handed over to '{fnShort}' above, so it can't be used here";
+			}
+		}
+		Vector<Local?> has = [];
+		for v in node.values || [] {
+			Local? l = asLocal(v);
+			if (l != null) {
+				has.push(l);
+			}
+		}
+		for pair in operandsOf(node) {
+			var (_, oc) = pair;
+			has.push(self.rootLocal(CoreVal.Node(oc)));
+		}
+		bool gives = fn != null && fn.exclusive == "self";
+		if (gives) {
+			Local? guard = !has.isEmpty ? has[0] : null;
+			Local? fresh = self.groups.fresh[node.id];
+			if (fresh != null) {
+				ClosesState? gst = guard != null ? env[guard] : null;
+				if (guard != null && self.isGuard(guard.typeName) && (gst == null || gst.kind != CLOSES_CLOSED)) {
+					Set<Local>? s = self.lentMap[guard];
+					if (s == null) {
+						s = Set<Local>();
+						self.lentMap[guard] = s;
+					}
+					s.add(fresh);
+				} else {
+					self.briefMap[fresh] = guard == null ? "belongs to a guard that has ended: give the guard a name, and use it while the guard lives" : f"belongs to '{guard.text}', which other code can have too: get it from '{guard.text}' each time";
+				}
+			}
+		}
+		ResolvedType? nt = node.typeName != null ? self.checker.types.get(node.typeName) : null;
+		if (gives || (fn != null && fn.accessor == "set") || !(fn != null || node.feature.callable == "apply" || (nt != null && nt.referenceCounted))) {
+			return;
+		}
+		for g in has {
+			if (g != null && self.isGuard(g.typeName)) {
+				ResolvedType? gt = self.checker.types.get(self.checker.language.present(g.typeName));
+				string ownMod = gt != null ? gt.module : "";
+				string fnMod = fn != null ? fn.module : "";
+				self.guardUsed(env, g, fnMod != ownMod);
+			}
+		}
+	}
+
+	public override ClosesState? expr(Core node, Map<Local, ClosesState> env, string consume) {
+		ClosureInfo? cl = node.closure;
+		if (cl != null && !cl.captures.isEmpty) {
+			for cap in cl.captures {
+				Local loc = cap.source || cap;
+				self.checkAlive(env, loc, node.word);
+				if (self.isGuard(cap.typeName)) {
+					self.guardUsed(env, loc, true);
+				}
+			}
+			return ClosesState(CLOSES_STORED);
+		}
+		if (self.depth == 0) {
+			self.overMap.clear();
+		}
+		self.depth += 1;
+		ClosesState? res = self.exprBody(node, env, consume);
+		bool absent = res != null && res.kind == CLOSES_ABSENT;
+		self.depth -= 1;
+		for d in declaredLocals(node) {
+			env[d] = ClosesState(CLOSES_STORED);
+		}
+		if (self.depth == 0) {
+			for (i64 i = 0; i < self.briefMap.length; i += 1) {
+				Set<Local> one = Set<Local>();
+				one.add(self.briefMap.keyAt(i));
+				self.endLocals(env, one, self.briefMap.valueAt(i));
+			}
+			self.overMap = self.briefMap;
+			self.briefMap = {};
+		}
+		Core? rt = self.readTarget;
+		if (rt != null && node.id == rt.id) {
+			Local? v = variableOf(node);
+			if (v != null) {
+				env[v] = ClosesState(CLOSES_CLOSED);
+			}
+			self.readAgain = self.readAgain == true;
+		}
+		return ClosesState(absent ? CLOSES_ABSENT : CLOSES_STORED);
+	}
+
+	public override ClosesState evalInit(Core init, Map<Local, ClosesState> env) {
+		self.expr(init, env, "transfer");
+		Local? guard = self.rootLocal(CoreVal.Node(init));
+		if (guard != null && self.isGuard(guard.typeName)) {
+			self.guardUsed(env, guard, true);
+			return ClosesState(CLOSES_CLOSED);
+		}
+		return ClosesState(CLOSES_STORED);
+	}
+
+	public override Map<Local, ClosesState>? stmts(Vector<CoreVal> items, Map<Local, ClosesState>? envArg, Word word) {
+		if (envArg == null) {
+			return null;
+		}
+		Vector<Core> inside = everyNodesVal(CoreVal.List(items));
+		Set<Local> decld = Set<Local>();
+		for nd in inside {
+			for d in declaredLocals(nd) {
+				decld.add(d);
+			}
+		}
+		Map<Local, ClosesState> aug = cloneClosesEnv(envArg);
+		for nd in inside {
+			for v in nd.values || [] {
+				Local? l = asLocal(v);
+				if (l != null && !aug.has(l) && !decld.has(l)) {
+					aug[l] = ClosesState(CLOSES_STORED);
+				}
+			}
+		}
+		Map<Local, ClosesState>? after = super.stmts(items, aug, word);
+		return after != null ? self.withinEnv(after, envKeySet(envArg)) : null;
+	}
+
+	public override Map<Local, ClosesState>? stmt(Core node, Map<Local, ClosesState> env, Vector<Local> owned) {
+		self.overMap.clear();
+		Map<Local, ClosesState>? after = super.stmt(node, env, owned);
+		Vector<Local> decld = declaredLocals(node);
+		if (after != null && !decld.isEmpty) {
+			for (i64 i = 0; i < self.overMap.length; i += 1) {
+				Set<Local> one = Set<Local>();
+				one.add(self.overMap.keyAt(i));
+				self.endLocals(after, one, self.overMap.valueAt(i));
+			}
+		}
+		for d in decld {
+			if (!owned.contains(d)) {
+				owned.push(d);
+			}
+		}
+		return after;
+	}
+}
+
+Function<(bool, bool)(string?)> makeHandoverInfoFn(GroupsAnalyzer groups, Core? readTarget) {
+	return (string? tn) => (readTarget != null || groups.sharesCheck(tn) || isGuardType(groups.checker, readTarget, tn), false);
+}
+
+bool isGuardType(Checker checker, Core? readTarget, string? name) {
+	if (name == null || name.isEmpty || readTarget != null) {
+		return false;
+	}
+	ResolvedType? rt = checker.types.get(checker.language.present(name));
+	for fn in typeFunctions(rt) {
+		if (fn.exclusive == "self") {
+			return true;
+		}
+	}
+	return false;
+}

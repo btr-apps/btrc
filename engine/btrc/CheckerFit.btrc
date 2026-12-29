@@ -18,6 +18,7 @@ import Btrcc.Lexer;
 import Btrcc.Lowering;
 import Btrcc.Members;
 import Btrcc.Meta;
+import Btrcc.Parts;
 import Btrcc.Reader;
 import Btrcc.Releases;
 import Btrcc.SymbolTable;
@@ -359,7 +360,7 @@ public (Core?, CheckError?) fittedCore(Checker checker, Core core, FnSig? fnArg)
 				} else if (param.has("typeName") || param.has("parts")) {
 					vals[pi] = partsFilled(checker, core, param);
 				} else if (param.has("tests")) {
-					vals[pi] = CoreVal.List([]);
+					vals[pi] = CoreVal.List(listedTests(checker, core, param));
 					val = vals[pi];
 				} else if (param.has("context")) {
 					Local prov = providedFor(checker, core, param);

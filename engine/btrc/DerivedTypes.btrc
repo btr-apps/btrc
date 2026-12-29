@@ -98,12 +98,19 @@ public bool writersOn(TypeTable types, string name) {
 }
 
 public string readOnlyType(TypeTable types, string name) {
+	string? cached = types.readOnlyCache[name];
+	if (cached != null) {
+		return cached;
+	}
 	var (head, args) = splitType(name);
 	if (writersOn(types, name)) {
-		return qualifyType(types.language.restrictions.toVector(), name);
+		string res = qualifyType(types.language.restrictions.toVector(), name);
+		types.readOnlyCache[name] = res;
+		return res;
 	}
 	ResolvedType? gen = types.generic[head];
 	if (gen == null || gen.shape != null || gen.heap || args.isEmpty) {
+		types.readOnlyCache[name] = name;
 		return name;
 	}
 	Vector<string> roArgs = [];
@@ -111,7 +118,9 @@ public string readOnlyType(TypeTable types, string name) {
 		roArgs.push(readOnlyType(types, a));
 	}
 	string joined = string.join(roArgs, ",");
-	return types.language.flat(f"{head}<{joined}>");
+	string out = types.language.flat(f"{head}<{joined}>");
+	types.readOnlyCache[name] = out;
+	return out;
 }
 
 public bool writableType(TypeTable types, string name) {
@@ -119,6 +128,10 @@ public bool writableType(TypeTable types, string name) {
 }
 
 public string storedType(TypeTable types, string name) {
+	string? cached = types.storedCache[name];
+	if (cached != null) {
+		return cached;
+	}
 	var (forbids, base) = splitQualifiers(name);
 	var (head, args) = splitType(base);
 	ResolvedType? gen = types.generic[head];
@@ -137,7 +150,9 @@ public string storedType(TypeTable types, string name) {
 			kept.push(f);
 		}
 	}
-	return qualifyType(kept, outBase);
+	string out = qualifyType(kept, outBase);
+	types.storedCache[name] = out;
+	return out;
 }
 
 public string? refusedByReadOnly(TypeTable types, ResolvedType receiver, FnSig fn) {

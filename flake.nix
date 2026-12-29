@@ -91,6 +91,25 @@
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc"
         '';
+        btrcc-bin = pkgs.runCommand "btrcc-bin" {
+          nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
+          buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ (appleSdk pkgs) ];
+          SDKROOT = sdkRoot pkgs;
+        } ''
+          cp -r ${engine}/engine/btrc $TMPDIR/btrcc-src
+          chmod -R u+w $TMPDIR/btrcc-src
+          PYTHONPATH=${engine}/engine/python python3 -B -S -m btrc build $TMPDIR/btrcc-src \
+            --profile release --store $TMPDIR/store --language ${engine}/spec
+          mkdir -p $out/bin
+          target=$(cat $TMPDIR/btrcc-src/build/default-target)
+          cp "$TMPDIR/btrcc-src/build/bin/$target-release/Btrcc" $out/bin/btrcc
+        '';
+        btrcc = pkgs.runCommand "btrcc" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${btrcc-bin}/bin/btrcc $out/bin/btrcc \
+            --suffix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
+            --set-default BTRC_SPEC ${engine}/spec \
+            --set-default BTRC_SHARED_STORE ${engine}/built/store
+        '';
         btrc-build = pkgs.runCommand "btrc-build" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrc-build \
             --suffix PATH : ${lib.makeBinPath [ (installedCC pkgs) ]} ${wrapSdkRoot pkgs} \
@@ -122,7 +141,7 @@
         '';
         btrc = pkgs.symlinkJoin {
           name = "btrc";
-          paths = [ btrcpy btrc-build btrc-format btrc-lsp btrc-editor btrcdoc btrc-test btrc-dev ];
+          paths = [ btrcpy btrcc btrc-build btrc-format btrc-lsp btrc-editor btrcdoc btrc-test btrc-dev ];
         };
         default = btrcpy;
       });

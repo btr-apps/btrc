@@ -12,6 +12,7 @@ import Btrcc.Languages;
 import Btrcc.Layout;
 import Btrcc.LoopEnds;
 import Btrcc.Meta;
+import Btrcc.Parts;
 import Btrcc.Reader;
 import Btrcc.Releases;
 import Btrcc.Rules;
@@ -20,6 +21,7 @@ import Btrcc.SymbolTable;
 import Btrcc.TargetMatch;
 import Btrcc.Templates;
 import Btrcc.TypeTable;
+import Btrcc.Workgroups;
 
 public void checkInherits(Checker checker, Core core) {
 	Language lang = checker.language;
@@ -245,6 +247,9 @@ public void checkInherits(Checker checker, Core core) {
 }
 
 public void checkRules(Checker checker, Core declaration) {
+	if (checker.table.own.hasTest) {
+		confirmTestClass(checker);
+	}
 	if (checker.owner != null) {
 		Core? tn = withinNode(declaration, (Parameter p) => p.takes == "TypeName");
 		if (tn != null) {
@@ -309,6 +314,9 @@ public void checkRules(Checker checker, Core declaration) {
 		}
 	}
 	Core? fnNode = withinNode(declaration, (Parameter p) => p.has("body"));
+	if (checker.hasWorkgroup) {
+		checkWorkgroup(checker.types, fnNode, declaration);
+	}
 	if (fnNode == null) {
 		Core? declared = withinNode(declaration, (Parameter p) => p.has("declares") && p.takes == "Variable");
 		if (declared != null && declared.feature.kind == checker.language.top) {

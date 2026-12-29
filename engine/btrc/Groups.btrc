@@ -1,0 +1,929 @@
+//! Alias-group, thread-sharing, task-lifetime, guard, and `@exclusive` handover analysis (`groups.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.Closes;
+import Btrcc.ClosesModel;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Exclusive;
+import Btrcc.FlowHelpers;
+import Btrcc.GroupsMark;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Reader;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.Sharing;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+/// Whole-body alias-group and thread/exclusive safety analyzer (`groups.py:Groups`).
+public class GroupsAnalyzer {
+	public const Local outsideLocal = Local("", "", true, false, null, null, -1, null, false, null, -90001);
+	public const Local hiddenLocal = Local("", "", true, false, null, null, -1, null, false, null, -90002);
+	public const Checker checker;
+	public const TypeTable types;
+	public const Language language;
+	public const ClosesFlow tasks;
+	public const string sendLabel;
+	const Function<bool(string?)> baseShares;
+	const Function<bool(string?)> baseUnsafe;
+	public const Set<string> supposeTypes;
+	public const Set<i64> supposeCores;
+	Map<string, bool> sharesCache = {};
+	Map<string, bool> hidesCache = {};
+	Map<string, bool> unsafeCache = {};
+
+	public Map<Local, Set<Local>> groups = {};
+	public Set<Local> own = Set<Local>();
+	public Set<Local> borrowed = Set<Local>();
+	public Map<string, Local> fixedStatics = {}; // "mod\u{1}Owner.field" -> Local
+	public Map<i64, Set<string>> statics = {}; // Core.id -> Set<"mod\u{1}Owner.field">
+	public Set<string> changedStatics = Set<string>();
+	public Map<i64, (Core, Set<Local>)> calls = {}; // Core.id -> (callCore, gotLocals)
+	public Map<i64, Vector<(Vector<Core>, string)>> beside = {};
+	public Map<string, (Core, string, string, Word)> later = {}; // key -> (callCore, fact, why, word)
+	public bool starts = false;
+	public bool passes = false;
+	public Map<i64, Local> fresh = {};
+	public Set<i64> newCalls = Set<i64>();
+	public Set<Local> lent = Set<Local>();
+	public Map<i64, Set<Local>> handed = {};
+	public Map<i64, Set<Local>> leads = {};
+	public Vector<(Word, Set<Local>)>? results = null;
+	public Vector<(Core?, string?)> asked = []; // either Core or typeName
+	Set<string> askedKeys = Set<string>();
+	public Map<Local, Set<Local>> single = {};
+	public Map<i64, string> atRisk = {};
+	public Map<i64, string> busy = {};
+	public Map<i64, (string, string, string)> filled = {};
+	public Map<Local, Local> ending = {};
+	public Map<Local, Set<Local>> lasts = {};
+	public Map<i64, (string, string)> ends = {};
+	public Set<Local> written = Set<Local>();
+	public Map<Local, Set<Local>> used = {};
+	public Map<i64, Local> threads = {};
+	public Map<Local, Word> kept = {};
+	public Map<Local, Word> dropped = {};
+	public Map<Local, Set<Local>> shown = {};
+	public Map<Local, Set<Local>> thrown = {};
+	i64 nextSynthUid = -70000;
+
+	public GroupsAnalyzer(Checker checker, Function<bool(string?)> baseShares, Function<bool(string?)> baseUnsafe, Vector<Local> alone = [], bool gives = false, Set<string>? supposeTypesArg = null, Set<i64>? supposeCoresArg = null) {
+		self.checker = checker;
+		self.types = checker.types;
+		self.language = checker.language;
+		self.sendLabel = spellForbids(checker.language, checker.language.boxEffects);
+		self.baseShares = baseShares;
+		self.baseUnsafe = baseUnsafe;
+		self.supposeTypes = supposeTypesArg != null ? supposeTypesArg : Set<string>();
+		self.supposeCores = supposeCoresArg != null ? supposeCoresArg : Set<i64>();
+		self.tasks = ClosesFlow(checker, [], (string? tn) => (hasTaskType(checker.types, tn), isOptionalTaskType(checker.types, tn)), "", null, true, true);
+		for loc in alone {
+			self.own.add(loc);
+		}
+		if (gives) {
+			self.results = [];
+		}
+	}
+
+	public Local makeSynth(string name, string typeName, bool borrowed) {
+		i64 u = self.nextSynthUid;
+		self.nextSynthUid -= 1;
+		return Local(name, typeName, borrowed, false, null, null, -1, null, false, null, u);
+	}
+
+	public bool sharesCheck(string? tname) {
+		if (tname == null || tname.isEmpty) {
+			return false;
+		}
+		bool? c = self.sharesCache[tname];
+		if (c != null) {
+			return c;
+		}
+		bool res = self.baseShares(tname) || hasTaskType(self.types, tname) || self.supposeTypes.has(self.language.present(tname));
+		self.sharesCache[tname] = res;
+		return res;
+	}
+
+	bool hidesCheck(string? tname) {
+		if (tname == null || tname.isEmpty) {
+			return false;
+		}
+		bool? c = self.hidesCache[tname];
+		if (c != null) {
+			return c;
+		}
+		bool res = false;
+		for each in keptTypes(self.types, tname) {
+			if (self.baseShares(each)) {
+				res = true;
+				break;
+			}
+		}
+		self.hidesCache[tname] = res;
+		return res;
+	}
+
+	bool unsafeCheck(string? tname) {
+		if (tname == null || tname.isEmpty) {
+			return false;
+		}
+		bool? c = self.unsafeCache[tname];
+		if (c != null) {
+			return c;
+		}
+		bool res = self.baseUnsafe(tname) || self.supposeTypes.has(self.language.present(tname));
+		self.unsafeCache[tname] = res;
+		return res;
+	}
+
+	public bool sentType(string? tname) {
+		if (tname == null || tname.isEmpty) {
+			return false;
+		}
+		string pres = self.language.present(tname);
+		ResolvedType? rt = self.types.get(pres);
+		return rt != null && hasBoxEffects(self.language, rt.forbids);
+	}
+
+	public bool sentVal(CoreVal v) {
+		Core? c = asCore(v);
+		Local? l = asLocal(v);
+		return self.sentType(c != null ? c.typeName : (l != null ? l.typeName : null));
+	}
+
+	bool supposedType(string tname) {
+		string k = f"T:{tname}";
+		if (!self.askedKeys.has(k)) {
+			self.askedKeys.add(k);
+			self.asked.push((null, tname));
+		}
+		return self.supposeTypes.has(tname);
+	}
+
+	public bool supposedCore(Core node) {
+		string k = f"C:{node.id}";
+		if (!self.askedKeys.has(k)) {
+			self.askedKeys.add(k);
+			self.asked.push((node, null));
+		}
+		return self.supposeCores.has(node.id);
+	}
+
+	public Set<Local> groupOf(Set<Local> locals) {
+		if (locals.isEmpty) {
+			return Set<Local>();
+		}
+		Set<Local> found = Set<Local>();
+		for (i64 i = 0; i < locals.length; i += 1) {
+			Local each = locals.get(i);
+			Set<Local>? g = self.groups[each];
+			if (g != null) {
+				for (i64 j = 0; j < g.length; j += 1) {
+					found.add(g.get(j));
+				}
+			} else {
+				found.add(each);
+			}
+		}
+		if (!self.lasts.isEmpty) {
+			Vector<Local> snap = found.toVector();
+			for each in snap {
+				Set<Local>? ls = self.lasts[each];
+				if (ls != null) {
+					for (i64 j = 0; j < ls.length; j += 1) {
+						found.add(ls.get(j));
+					}
+				}
+			}
+		}
+		return found;
+	}
+
+	public string namedOf(Set<Local> locals) {
+		if (locals.isEmpty) {
+			return "this";
+		}
+		Local best = locals.get(0);
+		for (i64 i = 1; i < locals.length; i += 1) {
+			Local cand = locals.get(i);
+			if (betterLocalName(cand, best)) {
+				best = cand;
+			}
+		}
+		return !best.text.isEmpty ? f"'{best.text}'" : "this";
+	}
+
+	public void check(CoreVal code) {
+		Vector<Core> nodes = everyNodesVal(code);
+		if (nodes.isEmpty) {
+			return;
+		}
+		Vector<FnSig> calledFns = [];
+		bool anyTask = false;
+		for nd in nodes {
+			if (self.sentType(nd.typeName)) {
+				self.starts = true;
+			}
+			if (hasTaskType(self.types, nd.typeName)) {
+				anyTask = true;
+			}
+			FnSig? cf = calledFn(nd);
+			if (cf != null) {
+				calledFns.push(cf);
+			}
+			for v in nd.values || [] {
+				Core? vc = asCore(v);
+				Local? vl = asLocal(v);
+				if (vc != null && self.sentType(vc.typeName)) {
+					self.starts = true;
+				}
+				if (vl != null && self.sentType(vl.typeName)) {
+					self.starts = true;
+				}
+			}
+		}
+		self.passes = self.results != null || handsOver(calledFns);
+		if (anyTask) {
+			Core? cc = asCore(code);
+			if (cc != null) {
+				self.tasks.run(cc);
+			}
+			if (self.tasks.openAtNode.isEmpty) {
+				self.tasks.stmts(asList(code) || [code], {}, nodes[0].word);
+			}
+		}
+		self.reach(code);
+		Set<Local> allThreads = Set<Local>();
+		for (i64 i = 0; i < self.threads.length; i += 1) {
+			allThreads.add(self.threads.valueAt(i));
+		}
+		for (i64 i = 0; i < self.tasks.droppedWords.length; i += 1) {
+			Local loc = self.tasks.droppedWords.keyAt(i);
+			Word w = self.tasks.droppedWords.valueAt(i);
+			Set<Local> one = Set<Local>();
+			one.add(loc);
+			Set<Local> grp = self.groupOf(one);
+			for (i64 j = 0; j < grp.length; j += 1) {
+				Local th = grp.get(j);
+				if (allThreads.has(th) && !self.kept.has(th) && !self.dropped.has(th)) {
+					self.dropped[th] = w;
+				}
+			}
+		}
+		Vector<(Local, Word, bool)> activeThreads = [];
+		for (i64 i = 0; i < self.kept.length; i += 1) {
+			activeThreads.push((self.kept.keyAt(i), self.kept.valueAt(i), true));
+		}
+		for (i64 i = 0; i < self.dropped.length; i += 1) {
+			Local th = self.dropped.keyAt(i);
+			if (!self.kept.has(th)) {
+				activeThreads.push((th, self.dropped.valueAt(i), false));
+			}
+		}
+		for pair in activeThreads {
+			var (thread, word, isKept) = pair;
+			if (isKept) {
+				Set<Local>? sh = self.shown[thread];
+				if (sh != null && !sh.isEmpty) {
+					string nm = self.namedOf(sh);
+					throw CheckError(word, EXCLUSIVE_CODE, f"this task's value isn't its own, because this function has {nm} too: join the task here, or have it make the value");
+				}
+			}
+			Set<Local> usedSet = self.groupOf(self.used[thread] || Set<Local>());
+			groupsMeet(self, usedSet, word, EXCLUSIVE_USED);
+			groupsMeet(self, usedSet, word, "another thread still uses {} when this function has ended, and a field that all threads share can lead to it", EFF_STATIC);
+			bool bad = false;
+			for (i64 i = 0; i < usedSet.length; i += 1) {
+				Local each = usedSet.get(i);
+				if (!self.own.has(each) && (each.uid == self.outsideLocal.uid || self.unsafeCheck(each.typeName))) {
+					bad = true;
+					break;
+				}
+			}
+			if (!bad) {
+				Set<Local> sgrp = self.groupOf(self.single[thread] || Set<Local>());
+				for (i64 i = 0; i < sgrp.length; i += 1) {
+					if (!self.own.has(sgrp.get(i))) {
+						bad = true;
+						break;
+					}
+				}
+			}
+			if (bad) {
+				string way = !isKept ? "join the task on every way out of the function, as a 'finally' does" : "start the threads with 'parallel for', which waits for them";
+				throw CheckError(word, "E0136", f"another thread still uses '{thread.text}' when this function has ended, and other code could change it then: {way}, or leave what it does with that to {self.sendLabel}code");
+			}
+		}
+		Vector<(Word, Set<Local>)>? resList = self.results;
+		if (resList != null) {
+			for rp in resList {
+				var (word, has) = rp;
+				Set<Local> grp = self.groupOf(has);
+				groupsMeet(self, grp, word, EXCLUSIVE_HANDED);
+				Set<Local> other = diffSet(grp, self.own);
+				if (!other.isEmpty) {
+					string nm = self.namedOf(other);
+					throw CheckError(word, EXCLUSIVE_CODE, f"{EXCLUSIVE_MARK} says that only the caller has the result, and {nm} leads to it too");
+				}
+			}
+		}
+		if (!self.handed.isEmpty || !self.lent.isEmpty) {
+			HandoverFlow hf = HandoverFlow(self, null);
+			hf.follow(code, nodes[0].word);
+		}
+		for read in takenReads(self.checker, nodes) {
+			HandoverFlow hf = HandoverFlow(self, read);
+			hf.follow(code, nodes[0].word);
+		}
+	}
+
+	public Set<Local> aloneOf(CoreVal closure) {
+		Local? held = asLocal(closure) || variableOf(asCore(closure));
+		if (held != null) {
+			return self.single[held] || Set<Local>();
+		}
+		Core? cc = asCore(closure);
+		if (cc == null) {
+			return Set<Local>();
+		}
+		Core made = itselfExpr(self.language, cc);
+		Set<Local> found = made.closure != null ? self.fillsOf(made) : Set<Local>();
+		for each in everyNodesVal(CoreVal.Node(cc)) {
+			if (oneAtATimeFn(self.language, calledFn(each)) && self.supposedCore(each)) {
+				Set<Local> has = variablesInCode([CoreVal.Node(each)]);
+				Set<Local> taken = Set<Local>();
+				ClosureInfo? cl = cc.closure;
+				if (cl != null && !cl.captures.isEmpty) {
+					for cap in cl.captures {
+						taken.add(cap.source || cap);
+					}
+				} else {
+					taken = has;
+				}
+				Set<Local> inter = intersectSet(has, taken);
+				Set<Local> use = !inter.isEmpty ? inter : taken;
+				for (i64 i = 0; i < use.length; i += 1) {
+					Local l = use.get(i);
+					if (self.sharesCheck(l.typeName)) {
+						found.add(l);
+					}
+				}
+			}
+		}
+		return found;
+	}
+
+	GroupsAnalyzer insideOf(Core closure) {
+		Vector<Local> ownList = [];
+		ClosureInfo? cl = closure.closure;
+		if (cl != null) {
+			for p in cl.paramLocals {
+				if (writableType(self.types, p.typeName)) {
+					ownList.push(p);
+				}
+			}
+		}
+		GroupsAnalyzer sub = GroupsAnalyzer(self.checker, self.baseShares, self.baseUnsafe, ownList, true);
+		CoreVal? b = markedVal(closure, "body");
+		if (b != null) {
+			sub.reach(b);
+		}
+		return sub;
+	}
+
+	Set<Local> fillsOf(Core closure) {
+		ClosureInfo? cl = closure.closure;
+		if (cl == null || closure.feature.callable != "statements") {
+			return variablesInCode(filledRanges(self.types, closure));
+		}
+		CoreVal? b = markedVal(closure, "body");
+		Vector<Core> nodes = b != null ? everyNodesVal(b) : [];
+		GroupsAnalyzer ins = self.insideOf(closure);
+		Set<Local> found = Set<Local>();
+		for nd in nodes {
+			Set<Local> fv = variablesInCode(filledRanges(self.types, nd));
+			unionInto(found, fv);
+			if (nd.closure != null && nd.feature.callable == "statements") {
+				unionInto(found, self.fillsOf(nd));
+			}
+		}
+		Set<Local> diff = diffSet(ins.groupOf(found), ins.own);
+		Set<Local> allowed = Set<Local>();
+		for cap in cl.captures {
+			allowed.add(cap);
+		}
+		for p in cl.paramLocals {
+			allowed.add(p);
+		}
+		return intersectSet(diff, allowed);
+	}
+
+	Set<Local> vouchedOf(Core closure) {
+		Vector<Core> nodes = everyNodesVal(CoreVal.Node(closure));
+		Set<i64> fine = Set<i64>();
+		for nd in nodes {
+			FnSig? cf = calledFn(nd);
+			if (cf != null && cf.isObject && vecHasBoxEffects(self.language, cf.forbids)) {
+				fine.add(nd.id);
+				Vector<CoreVal> vals = nd.values || [];
+				if (!vals.isEmpty) {
+					Core? v0 = asCore(vals[0]);
+					if (v0 != null) {
+						fine.add(v0.id);
+					}
+				}
+			}
+		}
+		Set<Local> good = Set<Local>();
+		Set<Local> bad = Set<Local>();
+		for nd in nodes {
+			bool isFine = fine.has(nd.id);
+			for v in nd.values || [] {
+				Local? loc = asLocal(v);
+				if (loc != null) {
+					if (isFine && !self.supposedType(self.language.present(loc.typeName))) {
+						good.add(loc);
+					} else if (!isFine) {
+						bad.add(loc);
+					}
+				}
+			}
+		}
+		return diffSet(good, bad);
+	}
+
+	public Set<Local> reach(CoreVal val, Set<Local>? matched = null) {
+		Vector<CoreVal>? lst = asList(val);
+		if (lst != null) {
+			Set<Local> acc = Set<Local>();
+			for each in lst {
+				unionInto(acc, self.reach(each, matched));
+			}
+			return acc;
+		}
+		Local? lv = asLocal(val);
+		if (lv != null) {
+			if (self.sharesCheck(lv.typeName) || self.groups.has(lv)) {
+				Set<Local> one = Set<Local>();
+				one.add(lv);
+				return one;
+			}
+			return cloneLocalSet(self.used[lv]);
+		}
+		Core? node = asCore(val);
+		if (node == null || node.values == null || node.feature.table) {
+			return Set<Local>();
+		}
+		Vector<Core> given = [];
+		for pair in inOrderOperands(node) {
+			var (_, c) = pair;
+			given.push(c);
+		}
+		FnSig? fn = calledFn(node);
+		Vector<CoreVal> values = [];
+		Vector<(CoreVal, bool)> inner = [];
+		Set<Local> made = Set<Local>();
+		ClosureInfo? cl = node.closure;
+		if (node.feature.callable == "statements" && cl != null) {
+			for cap in cl.captures {
+				values.push(CoreVal.LocalVal(cap));
+			}
+		} else {
+			Vector<CoreVal> nvals = node.values || [];
+			Vector<CoreVal> bindNodes = [];
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < nvals.length; pi += 1) {
+				Parameter p = node.feature.parameters[pi];
+				CoreVal v = nvals[pi];
+				if (asLocal(v) != null || p.has("binds")) {
+					values.push(v);
+				}
+				if (p.has("binds")) {
+					bindNodes.push(v);
+				} else if (p.takes == "code") {
+					inner.push((v, p.has("matches")));
+				}
+			}
+			Vector<Core> declHosts = [node];
+			for bn in everyNodesVal(CoreVal.List(bindNodes)) {
+				declHosts.push(bn);
+			}
+			for each in declHosts {
+				Vector<CoreVal> evs = each.values || [];
+				for (i64 pi = 0; pi < each.feature.parameters.length && pi < evs.length; pi += 1) {
+					Parameter p = each.feature.parameters[pi];
+					Local? loc = asLocal(evs[pi]);
+					if (loc != null && !loc.borrowed && (p.has("declares") || each.feature.generated == "temporary")) {
+						made.add(loc);
+					}
+				}
+			}
+		}
+		for (i64 i = 0; i < made.length; i += 1) {
+			self.renew(made.get(i));
+		}
+		Set<Local> reached = Set<Local>();
+		i64 rounds = node.feature.loops ? 2 : 1;
+		for (i64 round = 0; round < rounds; round += 1) {
+			Vector<(CoreVal, Set<Local>)> operands = [];
+			for each in given {
+				operands.push((CoreVal.Node(each), self.reach(CoreVal.Node(each))));
+			}
+			if (fn != null && !fn.exclusiveParams.isEmpty) {
+				for h in handedArgs(node) {
+					Set<Local> hHas = Set<Local>();
+					Vector<(CoreVal, Set<Local>)> nextOps = [];
+					for op in operands {
+						var (ov, ohas) = op;
+						Core? oc = asCore(ov);
+						if (oc != null && oc.id == h.id) {
+							hHas = ohas;
+						} else {
+							nextOps.push(op);
+						}
+					}
+					self.hand(node, h, hHas);
+					operands = nextOps;
+				}
+			}
+			Set<Local> valReached = self.reach(CoreVal.List(values));
+			Set<Local> leadSet = cloneLocalSet(valReached);
+			for op in operands {
+				var (ov, ohas) = op;
+				Core? oc = asCore(ov);
+				if (oc != null && self.sharesCheck(oc.typeName)) {
+					unionInto(leadSet, ohas);
+				}
+			}
+			self.leads[node.id] = leadSet;
+			reached = cloneLocalSet(matched);
+			unionInto(reached, valReached);
+			for op in operands {
+				var (_, ohas) = op;
+				unionInto(reached, ohas);
+			}
+			for (i64 i = 0; i < made.length; i += 1) {
+				Local m = made.get(i);
+				if (self.sharesCheck(m.typeName) || (!reached.isEmpty && (self.runsType(m.typeName) || self.keepsType(m.typeName, reached)))) {
+					reached.add(m);
+				}
+			}
+			StaticFieldInfo? sf = staticFieldOf(self.types, node);
+			bool sharedStatic = sf != null && self.sharesCheck(node.typeName);
+			bool anyTaskGiven = false;
+			for g in given {
+				if (hasTaskType(self.types, g.typeName)) {
+					anyTaskGiven = true;
+					break;
+				}
+			}
+			if (sharedStatic && sf != null && sf.made) {
+				string sk = f"{sf.owner.module}\u{1}{sf.owner.word}.{sf.name}";
+				Local? fl = self.fixedStatics[sk];
+				if (fl == null) {
+					fl = self.makeSynth(sf.name, "", false);
+					self.fixedStatics[sk] = fl;
+				}
+				reached.add(fl);
+			} else if ((sharedStatic && sf != null && !sf.constant) || (node.feature.exits && !reached.isEmpty && !anyTaskGiven)) {
+				Vector<(Word, Set<Local>)>? rl = self.results;
+				if (rl != null && markedVal(node, "result") != null) {
+					rl.push((node.word, cloneLocalSet(reached)));
+				} else {
+					reached.add(self.outsideLocal);
+				}
+			}
+			if (uncoversCast(node, (string? tn) => self.sharesCheck(tn))) {
+				reached.add(self.hiddenLocal);
+			}
+			Vector<(CoreVal, Set<Local>)> fullOps = [];
+			for v in values {
+				Local? l = asLocal(v);
+				if (l != null && !made.has(l)) {
+					fullOps.push((v, self.reach(v)));
+				}
+			}
+			for op in operands {
+				fullOps.push(op);
+			}
+			for op in fullOps {
+				var (ov, ohas) = op;
+				if (passesOnRange(self.types, node, ov, (string? tn) => self.sharesCheck(tn))) {
+					unionInto(self.written, self.groupOf(ohas));
+				}
+			}
+			reached = groupsFollow(self, node, fullOps, reached);
+			groupsMark(self, node, reached, !made.isEmpty);
+			Vector<CoreVal> flist = filledRanges(self.types, node);
+			if (!flist.isEmpty) {
+				Set<Local> fLocs = Set<Local>();
+				for op in fullOps {
+					var (ov, ohas) = op;
+					if (coreValInList(ov, flist)) {
+						unionInto(fLocs, ohas);
+					}
+				}
+				Set<Local> fGrp = self.groupOf(fLocs);
+				Set<Local> said = Set<Local>();
+				for (i64 i = 0; i < fGrp.length; i += 1) {
+					Local e = fGrp.get(i);
+					if (e.borrowed && writableType(self.types, e.typeName) && !self.checker.table.own.concreteTypes.contains(e.typeName)) {
+						said.add(e);
+					}
+				}
+				self.filled[node.id] = (groupsRiskMsg(self, fGrp), groupsInUseMsg(self, node, fGrp), groupsRiskMsg(self, diffSet(fGrp, said)));
+			}
+			if ((self.starts || self.passes) && fn != null && !fn.module.isEmpty) {
+				var existingCall = self.calls[node.id];
+				Set<Local> got = Set<Local>();
+				if (existingCall != null) {
+					var (_, prevGot) = existingCall;
+					got = prevGot;
+				}
+				if (fn.exclusive.isEmpty) {
+					string rtype = (node.typeName == null || hasTaskType(self.types, node.typeName)) ? "" : (node.typeName || "");
+					Local? rf = self.fresh[node.id];
+					if (rf == null) {
+						rf = self.makeSynth("", rtype, true);
+						self.fresh[node.id] = rf;
+					}
+					self.renew(rf);
+					reached.add(rf);
+				}
+				unionInto(got, self.groupOf(reached));
+				self.calls[node.id] = (node, got);
+				if (!intersectSet(got, self.lent).isEmpty) {
+					groupsMeet(self, got, node.word, EXCLUSIVE_LOCKED);
+				}
+			}
+			for ip in inner {
+				var (iv, matches) = ip;
+				self.reach(iv, matches ? reached : self.failsOf(node, iv));
+			}
+			if (fn != null && !fn.exclusive.isEmpty && node.feature.callable != "reference" && node.feature.callable != "bound") {
+				Set<Local> nextR = Set<Local>();
+				nextR.add(self.giveExclusive(node, fn));
+				if (hasShared(self.types, node, (string? tn) => self.sharesCheck(tn))) {
+					unionInto(nextR, reached);
+				}
+				Set<Local> rgrp = self.groupOf(reached);
+				for (i64 i = 0; i < rgrp.length; i += 1) {
+					Set<Local>? sh = self.shown[rgrp.get(i)];
+					if (sh != null) {
+						unionInto(nextR, sh);
+					}
+				}
+				reached = nextR;
+				if (subsetOf(self.groupOf(reached), self.own)) {
+					self.newCalls.add(node.id);
+				}
+			}
+		}
+		if (node.typeName != null && self.sentType(node.typeName)) {
+			if (node.feature.callable == "statements" || node.feature.callable == "bound") {
+				Set<Local> al = self.aloneOf(CoreVal.Node(node));
+				Set<Local> vou = diffSet(self.vouchedOf(node), al);
+				reached = diffSet(reached, vou);
+			} else {
+				Vector<CoreVal> safeVals = [];
+				for v in values {
+					Core? vc = asCore(v);
+					Local? vl = asLocal(v);
+					string? tn = vc != null ? vc.typeName : (vl != null ? vl.typeName : null);
+					if (!self.sharesCheck(tn)) {
+						safeVals.push(v);
+					}
+				}
+				for g in given {
+					if (!self.sharesCheck(g.typeName)) {
+						safeVals.push(CoreVal.Node(g));
+					}
+				}
+				reached = self.reach(CoreVal.List(safeVals));
+			}
+			Set<Local> al = self.aloneOf(CoreVal.Node(node));
+			Set<Local> out = Set<Local>();
+			for (i64 i = 0; i < reached.length; i += 1) {
+				Local e = reached.get(i);
+				if (self.unsafeCheck(e.typeName) || al.has(e)) {
+					out.add(e);
+				}
+			}
+			return out;
+		}
+		if (node.typeName == null || self.sharesCheck(node.typeName) || self.keepsType(node.typeName, reached)) {
+			return node.typeName != null ? reached : Set<Local>();
+		}
+		if (reached.isEmpty || !self.runsType(node.typeName)) {
+			return Set<Local>();
+		}
+		Set<Local> found = Set<Local>();
+		for (i64 i = 0; i < reached.length; i += 1) {
+			Local each = reached.get(i);
+			Set<Local>? ls = self.lasts[each];
+			if (ls != null) {
+				unionInto(found, ls);
+			}
+			if (each.typeName.isEmpty && self.own.has(each)) {
+				found.add(each);
+			} else if (each.typeName.isEmpty || self.sharesCheck(each.typeName)) {
+				Local? endL = self.ending[each];
+				if (endL == null) {
+					endL = self.makeSynth(each.text, "", false);
+					self.ending[each] = endL;
+				}
+				found.add(endL);
+			}
+		}
+		unionInto(self.own, found);
+		return found;
+	}
+
+	bool keepsType(string? tname, Set<Local> reached) {
+		if (!(self.starts || self.passes) || tname == null) {
+			return false;
+		}
+		bool allEndings = true;
+		for (i64 i = 0; i < reached.length; i += 1) {
+			Local e = reached.get(i);
+			bool isEnd = false;
+			for (i64 j = 0; j < self.ending.length; j += 1) {
+				if (self.ending.valueAt(j).uid == e.uid) {
+					isEnd = true;
+					break;
+				}
+			}
+			if (!isEnd) {
+				allEndings = false;
+				break;
+			}
+		}
+		return !allEndings && self.hidesCheck(tname) && self.supposedType(self.language.present(tname));
+	}
+
+	public bool isGiven(Core node) {
+		return !self.newCalls.has(node.id) && (self.atRisk.has(node.id) || self.statics.has(node.id));
+	}
+
+	bool runsType(string? tname) {
+		if (tname == null || tname.isEmpty) {
+			return false;
+		}
+		string pres = self.language.present(tname);
+		ResolvedType? rt = self.types.get(pres);
+		return rt != null && !(hasBoxEffects(self.language, rt.forbids) || quietType(self.types, pres, true));
+	}
+
+	Set<Local> failsOf(Core node, CoreVal handlers) {
+		Set<Local> found = Set<Local>();
+		if (!node.feature.hasHandles) {
+			return found;
+		}
+		Vector<CoreVal> vals = node.values || [];
+		if (node.feature.handlesHandlers >= vals.length || node.feature.handlesGuarded >= vals.length) {
+			return found;
+		}
+		// Match handlers identity by first node id if possible
+		for each in everyNodesVal(vals[node.feature.handlesGuarded]) {
+			if (throwsExpr(self.types, each)) {
+				for one in everyNodesVal(CoreVal.Node(each)) {
+					for v in one.values || [] {
+						Local? loc = asLocal(v);
+						if (loc != null && !self.language.texts.has(loc.typeName)) {
+							ResolvedType? lt = self.types.get(loc.typeName);
+							if (lt != null && lt.referenceCounted) {
+								found.add(loc);
+							}
+						}
+					}
+				}
+			}
+		}
+		Set<Local> grp = self.groupOf(found);
+		for (i64 i = 0; i < grp.length; i += 1) {
+			Set<Local>? th = self.thrown[grp.get(i)];
+			if (th != null) {
+				unionInto(found, th);
+			}
+		}
+		return found;
+	}
+
+	Local giveExclusive(Core node, FnSig fn) {
+		Local? on = null;
+		for v in node.values || [] {
+			Local? l = asLocal(v);
+			if (l != null) {
+				on = l;
+				break;
+			}
+			Core? c = asCore(v);
+			if (c != null) {
+				on = variableOf(rcSource(self.types, c));
+				break;
+			}
+		}
+		string name = (on != null ? f"{on.text}." : "") + lastDotPart(fn.name);
+		Local? f = self.fresh[node.id];
+		if (f == null) {
+			f = self.makeSynth(name, node.typeName || "", true);
+			self.fresh[node.id] = f;
+		}
+		self.renew(f);
+		if (fn.exclusive == "self") {
+			self.lent.add(f);
+		}
+		return f;
+	}
+
+	void renew(Local loc) {
+		Set<Local>? rest = self.groups[loc];
+		self.groups.remove(loc);
+		self.lasts.remove(loc);
+		if (rest != null) {
+			Set<Local> clean = cloneLocalSet(rest);
+			clean.remove(loc);
+			for (i64 i = 0; i < self.calls.length; i += 1) {
+				var (_, got) = self.calls.valueAt(i);
+				if (got.has(loc)) {
+					got.remove(loc);
+					unionInto(got, clean);
+				}
+			}
+		}
+		self.own.add(loc);
+	}
+
+	void hand(Core node, Core value, Set<Local> has) {
+		Set<Local> group = self.groupOf(has);
+		FnSig? fn = calledFn(node);
+		string fnShort = fn != null ? lastDotPart(fn.name) : "";
+		string to = f"handed over to '{fnShort}'";
+		self.keepGuard(group, value.word, f"it can't be {to}");
+		Set<Local> other = diffSet(group, self.own);
+		if (!other.isEmpty) {
+			bool allFromCaller = true;
+			Local? obj = self.checker.objectLocal;
+			for (i64 i = 0; i < other.length; i += 1) {
+				Local e = other.get(i);
+				if (!e.borrowed || e.text.isEmpty || (obj != null && e.uid == obj.uid)) {
+					allFromCaller = false;
+					break;
+				}
+			}
+			string nm = self.namedOf(other);
+			string why = allFromCaller ? f"{nm} came from the caller, which can go on using it: mark the parameter with {EXCLUSIVE_MARK}, or hand over a copy" : f"{nm} leads to it too: hand over an object that was made here, or a copy";
+			throw CheckError(value.word, EXCLUSIVE_CODE, f"this can't be {to}, because {why}");
+		}
+		string whyBusy = groupsInUseMsg(self, node, group);
+		if (!whyBusy.isEmpty) {
+			throw CheckError(value.word, EXCLUSIVE_CODE, f"this can't be {to}{whyBusy}");
+		}
+		groupsMeet(self, group, value.word, EXCLUSIVE_HANDED);
+		Set<Local>? cur = self.handed[node.id];
+		if (cur == null) {
+			cur = Set<Local>();
+			self.handed[node.id] = cur;
+		}
+		unionInto(cur, group);
+	}
+
+	public void keepGuard(Set<Local> group, Word word, string why) {
+		Set<Local> lentIn = intersectSet(group, self.lent);
+		if (!lentIn.isEmpty) {
+			string nm = self.namedOf(lentIn);
+			throw CheckError(word, EXCLUSIVE_CODE, f"{nm} belongs to a guard, so {why}: copy it");
+		}
+	}
+
+	public Set<Local> showsOf(CoreVal closure) {
+		Local? held = asLocal(closure) || variableOf(asCore(closure));
+		if (held != null) {
+			return self.shown[held] || Set<Local>();
+		}
+		Core? cc = asCore(closure);
+		if (cc == null || cc.closure == null || cc.typeName == null) {
+			return Set<Local>();
+		}
+		var (_, args) = splitType(self.language.present(cc.typeName || ""));
+		if (args.isEmpty || !self.sharesCheck(args[0])) {
+			return Set<Local>();
+		}
+		GroupsAnalyzer ins = self.insideOf(cc);
+		Set<Local> out = Set<Local>();
+		Vector<(Word, Set<Local>)>? rl = ins.results;
+		if (rl != null) {
+			for pair in rl {
+				var (_, has) = pair;
+				Set<Local> diff = diffSet(ins.groupOf(has), ins.own);
+				for (i64 i = 0; i < diff.length; i += 1) {
+					Local e = diff.get(i);
+					out.add(e.source || e);
+				}
+			}
+		}
+		return out;
+	}
+}

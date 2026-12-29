@@ -76,6 +76,10 @@ public class Checker {
 	public Map<i64, string> reliedTokens = {};
 	public Vector<Local> ownedParams = [];
 	public Set<i64> takenCoreIds = Set<i64>();
+	public Set<Local> moved = Set<Local>();
+	public Vector<(Core, i64, Word, string)> lent = [];
+	public Map<string, bool> sharesCache = {};
+	public Map<string, bool> sharesShallowCache = {};
 	public AstNode? rootTree = null;
 	public Expansion? rootExp = null;
 	public Vector<(Core, Core?)>? inferredReturns = null;
@@ -148,7 +152,7 @@ public class Checker {
 		if (found != null && found.categories.has(PLACE_CAT)) {
 			self.hasPlaces = true;
 		}
-		if (found != null && found.isNative && !self.table.isNative && self.table.generated.isEmpty && exp.feature == null) {
+		if (found != null && found.isNative && !self.table.isNative && !self.table.isGenerated && exp.feature == null) {
 			string nm = found.instanceOf || found.name;
 			throw CheckError(word, "E0123", f"only a package with `native = true` can name '{nm}'");
 		}

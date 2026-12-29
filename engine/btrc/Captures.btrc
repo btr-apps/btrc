@@ -6,8 +6,10 @@ import Btrcc.CheckerState;
 import Btrcc.CoreAst;
 import Btrcc.DerivedTypes;
 import Btrcc.FlowHelpers;
+import Btrcc.Grammar;
 import Btrcc.Languages;
 import Btrcc.Layout;
+import Btrcc.Lexer;
 import Btrcc.Meta;
 import Btrcc.Reader;
 import Btrcc.SymbolTable;
@@ -226,4 +228,38 @@ bool isOnlyCalledCore(Checker checker, Core core, Map<i64, Vector<(Core, Paramet
 		}
 	}
 	return true;
+}
+
+public Set<i64>? closureErrorRetryTokens(Checker checker, AstNode tree, Set<i64> mutated) {
+	if (checker.reliedTokens.isEmpty) {
+		return null;
+	}
+	Set<string> inClos = Set<string>();
+	checker.collectClosureAssigned(tree, inClos);
+	Set<i64> newlyMut = Set<i64>();
+	for (i64 mi = 0; mi < mutated.length; mi += 1) {
+		newlyMut.add(mutated.get(mi));
+	}
+	bool added = false;
+	for (i64 ci = 0; ci < inClos.length; ci += 1) {
+		string item = inClos.get(ci);
+		i64 z = item.indexOf("\u{0}");
+		if (z < 0) {
+			continue;
+		}
+		string nm = item.slice(0, z);
+		i64 start = i64(parseNumberLiteral(item.sliceFrom(z + 1)).mag);
+		i64 bestTok = -1;
+		for (i64 ri = 0; ri < checker.reliedTokens.length; ri += 1) {
+			i64 rtok = checker.reliedTokens.keyAt(ri);
+			if (checker.reliedTokens.valueAt(ri) == nm && rtok < start && rtok > bestTok) {
+				bestTok = rtok;
+			}
+		}
+		if (bestTok >= 0 && !mutated.has(bestTok)) {
+			newlyMut.add(bestTok);
+			added = true;
+		}
+	}
+	return added ? newlyMut : null;
 }

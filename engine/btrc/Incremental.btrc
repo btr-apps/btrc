@@ -1,0 +1,593 @@
+//! Parallel build pipeline: incremental dispatch, library runtime/header generation, compilation, and linking (`run.py`).
+
+import Library.Core.Concurrency.Task;
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.System.{Directory, File, Path};
+import Btrcc.BindGen;
+import Btrcc.BuildDriver;
+import Btrcc.BuildState;
+import Btrcc.CodeGenerator;
+import Btrcc.Conventions;
+import Btrcc.CoreAst;
+import Btrcc.EffectGraph;
+import Btrcc.EffectModel;
+import Btrcc.Embedded;
+import Btrcc.KeepsGraph;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.Libraries;
+import Btrcc.Manifest;
+import Btrcc.Meta;
+import Btrcc.ModuleParser;
+import Btrcc.Program;
+import Btrcc.Scheduler;
+import Btrcc.Store;
+import Btrcc.Templates;
+import Btrcc.Toolchain;
+import Btrcc.Tools;
+import Btrcc.TypeTable;
+import Btrcc.WriterBase;
+
+/// Validates `--as KIND` against the target's `name` stage profiles (`ide.py:library_profile`).
+public string resolveLibraryProfile(string specDir, string asKind, string targetName) {
+	if (asKind.isEmpty) {
+		return "";
+	}
+	Language lang = loadLanguage(specDir);
+	Target tgt = loadTarget(lang, targetName);
+	if (!tgt.flagsOf("name", asKind).isEmpty) {
+		return asKind;
+	}
+	Vector<string> kinds = [];
+	for (i64 i = 0; i < tgt.stages.length; i += 1) {
+		string k = tgt.stages.keyAt(i);
+		if (k.startsWith("name\u{1}")) {
+			kinds.push(k.sliceFrom(5));
+		}
+	}
+	kinds.sort();
+	throw BuildError("E0004", f"--as takes {string.join(kinds, " or ")} for {tgt.name}, not '{asKind}'");
+}
+
+/// Emits `<PkgName>.h` and `runtime.c` for `--as static`/`--as shared` library builds (`libraries.py:header`/`runtime`).
+(string, string) emitLibraryRuntimeAndHeader(Compiler c, Vector<string> modules, Map<string, DeclUseKey> allInstances, Set<string> yesKeeps, Vector<string> extraFlags, string cDir, string libDir, string pkgName) {
+	Surface surf = loadSurface(c.language);
+	string cname = cPackageName(pkgName);
+	Vector<CheckResult> exportMade = [];
+	Vector<string> prototypes = [];
+	for path in modules {
+		if (c.table.owner[path] != c.table.rootPackage) {
+			continue;
+		}
+		ParsedFile pf = c.parsePath(path);
+		for pd in pf.declarations {
+			if (pd.declares.exported == null) {
+				continue;
+			}
+			CheckResult cr = c.checkDecl(path, pd.label, pd.n, []);
+			string? proto = cr.emitOut.forward.sections["inlinePrototype"];
+			if (proto != null && !proto.isEmpty) {
+				prototypes.push(proto);
+			}
+			string? wrap = cr.emitOut.forward.sections["inlineWrapper"];
+			if (wrap != null && !wrap.isEmpty) {
+				CheckResult copy = CheckResult();
+				copy.emitOut = cr.emitOut;
+				copy.emitOut.definition = wrap;
+				exportMade.push(copy);
+			}
+		}
+	}
+	Writer w = Writer(c.target, TypeTable(c.language, {}), "", null, false, "", null, {});
+	string stateCode = w.helper("libraryState");
+	string errText = surf.part("module", "cErrorText").replace("{c_name}", cname);
+	CheckResult rtDef = CheckResult();
+	rtDef.emitOut.definition = f"{stateCode}\n\n{errText}";
+	rtDef.emitOut.includes = w.includes.toVector();
+	rtDef.emitOut.needs = groupedNeeds(w.needs);
+	Vector<CheckResult> allRt = [rtDef];
+	allRt.extend(exportMade);
+	string rtText = assembleFile(c, "runtime", allRt, [], allInstances, yesKeeps);
+	string rtPath = Path.join(cDir, f"runtime.{c.target.extension}");
+	writeIfChangedText(rtPath, rtText);
+	Vector<string> hdrFlags = extraFlags.clone();
+	for fl in c.target.flagsOf("link") {
+		if (fl.startsWith("-l") || fl.startsWith("-Wl,-z")) {
+			hdrFlags.push(fl);
+		}
+	}
+	string hdrTpl = surf.part("module", "cHeader");
+	StringBuilder upperC = StringBuilder(cname.length);
+	for (i64 i = 0; i < cname.length; i += 1) {
+		u8 b = cname.byteAt(i);
+		upperC.appendByte((b >= 'a' && b <= 'z') ? u8(b - 32) : b);
+	}
+	string hdrText = hdrTpl.replace("{name}", pkgName).replace("{guard}", f"{upperC.toString()}_H").replace("{c_name}", cname).replace("{functions}", string.join(prototypes, "\n")).replace("{flags}", string.join(hdrFlags, " "));
+	string hdrPath = Path.join(libDir, f"{pkgName}.h");
+	writeIfChangedText(hdrPath, hdrText);
+	return (rtPath, hdrPath);
+}
+
+void joinTcIfPresent(Task<ProbedToolchain>? tcTask) {
+	if (tcTask != null) {
+		try {
+			tcTask.join();
+		} catch (IError ignore) {}
+	}
+}
+
+string resolveFastTargetName(string explicitTarget) {
+	if (!explicitTarget.isEmpty) {
+		return explicitTarget;
+	}
+	string sys = hostSystemName();
+	if (sys == "Darwin") {
+		return "macos";
+	}
+	if (sys == "Linux") {
+		return "linux";
+	}
+	if (sys == "Windows") {
+		return "windows";
+	}
+	return "";
+}
+
+/// Runs a build/check/emit with no-op & body-edit incremental caching, parallel frontend, direct toolchain, and object cache.
+public BuildResult runBuild(BuildOptions opts) {
+	i64 started = Clock.monotonicNanos();
+	string pkgRoot = realPathOrNorm(opts.pkgPath);
+	string specRoot = realPathOrNorm(opts.specDir);
+	string rawStore = !opts.storeDir.isEmpty ? opts.storeDir : defaultStoreDir();
+	Directory.createAll(rawStore);
+	string storeRoot = realPathOrNorm(rawStore);
+	string effProfile = !opts.asKind.isEmpty ? opts.asKind : opts.profile;
+	string namedTarget = !opts.targetName.isEmpty ? opts.targetName : readDefaultTarget(pkgRoot);
+	string stPath = !namedTarget.isEmpty ? stateFilePath(pkgRoot, joinedBuildTag(namedTarget, opts.processor), effProfile) : "";
+	Map<string, JSONValue>? prevState = !stPath.isEmpty ? loadStateJson(stPath) : null;
+	// 1. Pre-loadLanguage no-op check
+	BuildResult? noop = tryNoopBuild(opts, started, prevState, pkgRoot, storeRoot, specRoot, effProfile);
+	if (noop != null) {
+		return noop;
+	}
+	// 2. Fast single/few-module body-edit incremental path
+	BuildResult? fastEdit = tryBodyEditBuild(opts, started, prevState, pkgRoot, storeRoot, specRoot, effProfile);
+	if (fastEdit != null) {
+		return fastEdit;
+	}
+	// 3. Full (parallel when jobs > 1) build
+	if (!opts.asKind.isEmpty) {
+		effProfile = resolveLibraryProfile(specRoot, opts.asKind, opts.targetName);
+	}
+	i64 jobs = opts.effectiveJobs();
+	bool wantEmit = !opts.checkOnly;
+	bool wantCompileLink = !opts.checkOnly && !opts.emitOnly;
+	Task<ProbedToolchain>? tcTask = null;
+	if (wantCompileLink && jobs > 1) {
+		string sr = storeRoot;
+		string sp = specRoot;
+		string tn = opts.targetName;
+		string ft = resolveFastTargetName(opts.targetName);
+		string ep = effProfile;
+		tcTask = spawn(() => {
+			ActionStore st = ActionStore(sr, sp);
+			Vector<string> cc = resolveCcCommand();
+			var (ck, cs) = identifyCompiler(cc, st);
+			Language lg = loadLanguage(sp, ft, false);
+			Target tg = loadTarget(lg, tn);
+			return probeToolchain(tg, ep, st, cc, ck, cs);
+		});
+	}
+	FrontendRun fe = runParallelFrontend(specRoot, pkgRoot, opts.targetName, effProfile, storeRoot, opts.processor, jobs, wantEmit);
+	try {
+		return finishFullBuild(fe.compiler, fe.merged, fe.modules, fe.ownPkgPaths, fe.inWorkers, opts, started, pkgRoot, storeRoot, specRoot, effProfile, jobs, tcTask);
+	} finally {
+		fe.close();
+	}
+}
+
+BuildResult finishFullBuild(Compiler c, ShardOutput merged, Vector<string> modules, Set<string> ownPkgPaths, i64 feWorkers, BuildOptions opts, i64 started, string pkgRoot, string storeRoot, string specRoot, string effProfile, i64 jobs, Task<ProbedToolchain>? tcTask) {
+	BuildResult res = BuildResult();
+	res.targetName = c.target.name;
+	res.inWorkers = feWorkers;
+	for td in c.table.diagnostics {
+		res.diagnostics.push(td);
+	}
+	for d in merged.diagnostics {
+		res.diagnostics.push(d);
+	}
+	if (!res.diagnostics.isEmpty) {
+		joinTcIfPresent(tcTask);
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	// Transitively check generic instances + live vtable entries + growth check
+	Map<string, DeclUseKey> allInstances = {};
+	Map<string, DeclUseKey> instParents = {};
+	for inst in merged.instances {
+		string uk = inst.keyString();
+		allInstances[uk] = inst;
+		DeclUseKey? par = merged.instParents[uk];
+		if (par != null) {
+			instParents[uk] = par;
+		}
+	}
+	Vector<VtableEntryOut> allEntries = merged.entries;
+	Vector<DeclEffectSummary> allSummaries = merged.summaries;
+	Set<string> allAsks = merged.asks;
+	Set<string> checkedInsts = Set<string>();
+	bool progress = true;
+	while (progress) {
+		progress = false;
+		Vector<DeclUseKey> keys = [];
+		for (i64 i = 0; i < allInstances.length; i += 1) {
+			string k = allInstances.keyAt(i);
+			if (!checkedInsts.has(k)) {
+				keys.push(allInstances.valueAt(i));
+			}
+		}
+		for uk in keys {
+			checkedInsts.add(uk.keyString());
+			progress = true;
+			try {
+				checkGenericGrowth(uk, instParents);
+			} catch (BuildError be) {
+				res.diagnostics.push(f"error {be.code}: {be.message()}");
+				joinTcIfPresent(tcTask);
+				res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+				return res;
+			}
+			string? ipath = c.table.names[uk.module];
+			if (ipath == null) {
+				continue;
+			}
+			CheckResult cr = c.checkDecl(ipath, uk.label, uk.n, uk.types);
+			for diag in cr.diagnostics {
+				var (tok, code, msg) = diag;
+				i64 ln = lineOfDeclToken(c, ipath, uk.label, uk.n, tok);
+				res.diagnostics.push(f"{ipath}:{ln}:1: error {code}: {msg}");
+			}
+			DeclEffectSummary? es = cr.effectSum;
+			if (es != null) {
+				allSummaries.push(es);
+			}
+			for (i64 ai = 0; ai < cr.emitOut.asks.length; ai += 1) {
+				allAsks.add(cr.emitOut.asks.get(ai));
+			}
+			for e in cr.emitOut.entries {
+				allEntries.push(e);
+			}
+			for u in cr.emitOut.uses {
+				if (!u.types.isEmpty && !allInstances.has(u.keyString())) {
+					allInstances[u.keyString()] = u;
+					instParents[u.keyString()] = uk;
+				}
+			}
+		}
+		for e in allEntries {
+			if (allInstances.has(e.targetFn.keyString())) {
+				continue;
+			}
+			for caller in e.callers {
+				if (allInstances.has(caller.keyString())) {
+					allInstances[e.targetFn.keyString()] = e.targetFn;
+					instParents[e.targetFn.keyString()] = caller;
+					progress = true;
+					break;
+				}
+			}
+		}
+	}
+	if (!res.diagnostics.isEmpty) {
+		joinTcIfPresent(tcTask);
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	for wdiag in verifyWholeProgramEffects(allSummaries, c.language, ownPkgPaths) {
+		i64 ln = lineOfDeclToken(c, wdiag.path, wdiag.label, wdiag.n, wdiag.token);
+		res.diagnostics.push(f"{wdiag.path}:{ln}:1: error {wdiag.code}: {wdiag.text}");
+	}
+	Map<string, string> pkgNames = {};
+	Map<string, Map<string, TOMLValue>> pkgManifests = {};
+	for (i64 pi = 0; pi < c.table.packages.length; pi += 1) {
+		PackageInfo pinfo = c.table.packages.valueAt(pi);
+		pkgNames[pinfo.root] = pinfo.name;
+		pkgManifests[pinfo.root] = pinfo.manifestData;
+	}
+	BroughtFiles brought = collectBroughtFiles(c.table.rootPackage, c.table.roots, pkgNames, pkgManifests);
+	for bd in brought.diagnostics {
+		res.diagnostics.push(bd);
+	}
+	for adiag in checkAppFileUses(allSummaries, brought.available) {
+		i64 ln = lineOfDeclToken(c, adiag.path, adiag.label, adiag.n, adiag.token);
+		res.diagnostics.push(f"{adiag.path}:{ln}:1: error {adiag.code}: {adiag.text}");
+	}
+	if (!res.diagnostics.isEmpty || opts.checkOnly) {
+		joinTcIfPresent(tcTask);
+		res.filesRead = modules.length;
+		res.lookups = c.store.lookups;
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	Set<string> yesKeeps = !allAsks.isEmpty ? resolveKeeps(allSummaries, allAsks, c.language) : Set<string>();
+	string folder = joinedBuildTag(c.target.name, opts.processor, effProfile);
+	string cDir = opts.outDirArg.isEmpty ? Path.joinAll([pkgRoot, "build", folder]) : opts.outDirArg;
+	string objDir = opts.outDirArg.isEmpty ? Path.joinAll([pkgRoot, "build", "objects", folder]) : Path.join(opts.outDirArg, "objects");
+	Directory.createAll(cDir);
+	Map<string, string> embeddedCache = {};
+	Map<string, string> modCPath = {};
+	Map<string, string> modCHash = {};
+	Vector<(string, string, string, Vector<string>)> emittedCUnits = [];
+	Set<string> deferredSet = Set<string>();
+	for dp in merged.deferredEmitPaths {
+		deferredSet.add(dp);
+	}
+	for path in modules {
+		string mod = c.table.modules[path] || "";
+		string? rawC = merged.renderedRawC[path];
+		string? finalC = null;
+		if (rawC != null) {
+			finalC = rawC.indexOf("\u{1}") >= 0 ? answerQuestions(rawC, yesKeeps) : rawC;
+		} else if (deferredSet.has(path)) {
+			Vector<(string, i64)> dlist = merged.modDecls[path] || [];
+			Vector<CheckResult> made = [];
+			Vector<DeclUseKey> ownKeys = [];
+			bool anyDef = false;
+			for pair in dlist {
+				var (lbl, nn) = pair;
+				CheckResult cr = c.checkDecl(path, lbl, nn, []);
+				CheckResult copy = CheckResult();
+				copy.emitOut = cr.emitOut;
+				if (!cr.emitOut.definition.isEmpty) {
+					anyDef = true;
+					string defText = resolveLinesInText(c, path, lbl, nn, cr.emitOut.definition);
+					var (embDef, embDiags) = resolveEmbeddedText(c, c.specDir, c.rootPackageDir, mod, path, lbl, nn, defText, yesKeeps, embeddedCache);
+					for ed in embDiags {
+						res.diagnostics.push(ed);
+					}
+					copy.emitOut.definition = embDef;
+				}
+				made.push(copy);
+				ownKeys.push(DeclUseKey(mod, lbl, nn));
+			}
+			if (!res.diagnostics.isEmpty) {
+				joinTcIfPresent(tcTask);
+				res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+				return res;
+			}
+			if (anyDef) {
+				finalC = assembleFile(c, mod, made, ownKeys, allInstances, yesKeeps);
+			}
+		}
+		if (finalC != null) {
+			string outPath = Path.join(cDir, f"{mod}.{c.target.extension}");
+			writeIfChangedText(outPath, finalC);
+			modCPath[path] = outPath;
+			modCHash[path] = SHA256.hashStringHex(finalC);
+			Vector<string> extraCf = [];
+			ModuleMeta? mm = merged.metas[path];
+			if (mm != null && !mm.bindingIncFlags.isEmpty) {
+				extraCf.extend(mm.bindingIncFlags);
+				if (!mm.ownerRoot.isEmpty) {
+					extraCf.push(f"-ffile-prefix-map={mm.ownerRoot}=.");
+				}
+			}
+			emittedCUnits.push((outPath, Path.join(objDir, f"{mod}.o"), mod, extraCf));
+			res.outputs.push(outPath);
+			res.steps.push(BuildStep("emit", mod, true));
+		}
+	}
+	Map<string, Vector<DeclUseKey>> byMod = {};
+	for (i64 i = 0; i < allInstances.length; i += 1) {
+		DeclUseKey uk = allInstances.valueAt(i);
+		Vector<DeclUseKey>? lst = byMod[uk.module];
+		if (lst == null) {
+			byMod[uk.module] = [uk];
+		} else {
+			lst.push(uk);
+		}
+	}
+	if (!byMod.isEmpty) {
+		string instDir = Path.join(cDir, "instances");
+		string instObjDir = Path.join(objDir, "instances");
+		Directory.createAll(instDir);
+		Vector<string> modNames = byMod.keys();
+		modNames.sort();
+		for mod in modNames {
+			string? mpath = c.table.names[mod];
+			if (mpath == null) {
+				continue;
+			}
+			Vector<DeclUseKey> mine = byMod[mod] || [];
+			mine.sortBy((DeclUseKey a, DeclUseKey b) => compareDeclKeys(a, b));
+			Vector<CheckResult> made = [];
+			for uk in mine {
+				CheckResult cr = c.checkDecl(mpath, uk.label, uk.n, uk.types);
+				CheckResult copy = CheckResult();
+				copy.emitOut = cr.emitOut;
+				if (!cr.emitOut.definition.isEmpty) {
+					copy.emitOut.definition = resolveLinesInText(c, mpath, uk.label, uk.n, cr.emitOut.definition);
+				}
+				made.push(copy);
+			}
+			string text = assembleFile(c, f"{mod} instances", made, mine, allInstances, yesKeeps);
+			string outPath = Path.join(instDir, f"{mod}.{c.target.extension}");
+			writeIfChangedText(outPath, text);
+			emittedCUnits.push((outPath, Path.join(instObjDir, f"{mod}.o"), f"{mod} instances", []));
+			res.outputs.push(outPath);
+			res.steps.push(BuildStep("emit", f"{mod} instances", true));
+		}
+	}
+	if (opts.emitOnly) {
+		res.filesRead = modules.length;
+		res.lookups = c.store.lookups;
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	ProbedToolchain tc = ProbedToolchain(null, null, false, "", "", "");
+	if (tcTask != null) {
+		tc = tcTask.take();
+	} else {
+		var (ck, cs) = identifyCompiler(c.ccCmd, c.store);
+		tc = probeToolchain(c.target, effProfile, c.store, c.ccCmd, ck, cs);
+	}
+	string compilerKey = tc.compilerKey;
+	if (!tc.ok) {
+		string advice = !c.target.probeCompiler.isEmpty ? f". {c.target.probeCompiler}" : "";
+		res.why = f"{tc.why}{advice}";
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	Vector<string> entryPaths = [];
+	for path in modules {
+		if (ownPkgPaths.has(path)) {
+			ModuleMeta? mm = merged.metas[path];
+			if (mm != null && mm.hasEntry) {
+				entryPaths.push(path);
+			}
+		}
+	}
+	Vector<string> libNameFlags = c.target.flagsOf("name", effProfile);
+	bool isLibrary = !libNameFlags.isEmpty;
+	if (entryPaths.length > 1) {
+		res.diagnostics.push(f"error E0113: a program has one main, and this one has {entryPaths.length}: {string.join(entryPaths, ", ")}");
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	if (isLibrary && !entryPaths.isEmpty) {
+		res.diagnostics.push(f"error E0113: a library has no main, and {entryPaths[0]} has one");
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	Set<string> reachSet = Set<string>();
+	for p in modules {
+		reachSet.add(p);
+	}
+	Vector<Vector<string>> bindFlagLists = [];
+	for (i64 i = 0; i < c.generatedBindings.length; i += 1) {
+		string bpath = c.generatedBindings.keyAt(i);
+		GeneratedBinding gb = c.generatedBindings.valueAt(i);
+		if ((c.table.owner[bpath] == c.table.rootPackage || reachSet.has(bpath)) && !gb.linkFlags.isEmpty) {
+			bindFlagLists.push(gb.linkFlags);
+		}
+	}
+	Vector<string> extraBindFlags = dedupeLinkFlags(bindFlagLists);
+	Vector<string> extraLibFlags = [];
+	Vector<string> besideFiles = [];
+	Vector<string> extraObjPaths = [];
+	for root in c.table.roots {
+		PackageLibraries? plibs = c.table.libraries[root];
+		if (plibs == null) {
+			continue;
+		}
+		for link in plibs.links {
+			bool used = link.modules.isEmpty;
+			if (!used) {
+				for mod in link.modules {
+					string? mp = c.table.names[mod];
+					if (mp != null && reachSet.has(mp)) {
+						used = true;
+						break;
+					}
+				}
+			}
+			if (!used) {
+				continue;
+			}
+			extraLibFlags.extend(link.flags);
+			besideFiles.extend(link.beside);
+			for src in link.sources {
+				extraObjPaths.push(compilePackageCSource(c.target, effProfile, c.store, c.ccCmd, objDir, src));
+			}
+		}
+	}
+	PackageInfo? rootPkg = c.table.packages[c.table.rootPackage];
+	string pkgName = rootPkg != null ? rootPkg.name : "program";
+	string outBinKind = isLibrary ? "lib" : "bin";
+	string binDir = opts.outDirArg.isEmpty ? Path.joinAll([pkgRoot, "build", outBinKind, folder]) : Path.join(opts.outDirArg, outBinKind);
+	string? headerPath = null;
+	Vector<string> allExtraFlags = extraLibFlags.clone();
+	if (!besideFiles.isEmpty) {
+		for fl in c.target.flagsOf("rpath") {
+			allExtraFlags.push(fl.replace("{name}", pkgName));
+		}
+	}
+	allExtraFlags.extend(extraBindFlags);
+	if (isLibrary) {
+		Directory.createAll(binDir);
+		var (rtC, hdrP) = emitLibraryRuntimeAndHeader(c, modules, allInstances, yesKeeps, allExtraFlags, cDir, binDir, pkgName);
+		headerPath = hdrP;
+		emittedCUnits.push((rtC, Path.join(objDir, "runtime.o"), "runtime", []));
+	}
+	Vector<string> cflags = c.target.flagsOf("compile", effProfile);
+	Vector<CompileUnit> units = [];
+	Vector<string> allObjPaths = [];
+	for item in emittedCUnits {
+		var (cPath, oPath, modName, ef) = item;
+		string ch = SHA256.hashHex(File.readBytes(cPath));
+		Vector<JSONValue> kArr = [
+			JSONValue.Text("btrcc-obj-v1"),
+			JSONValue.Text(compilerKey),
+			JSONValue.Text(c.target.name),
+			JSONValue.Text(effProfile),
+			JSONValue.Text(modName),
+			JSONValue.Text(ch),
+		];
+		for f in ef {
+			kArr.push(JSONValue.Text(f));
+		}
+		string ck = actionKey(JSONValue.Array(kArr));
+		units.push(CompileUnit(cPath, oPath, modName, ch, ef, ck));
+		allObjPaths.push(oPath);
+	}
+	var (compiledRan, compWorkers) = compileUnitsParallel(units, c.store, tc, c.ccCmd, cflags, jobs);
+	res.inWorkers += compWorkers;
+	for u in units {
+		res.steps.push(BuildStep("compile", u.modName, compiledRan > 0));
+	}
+	allObjPaths.extend(extraObjPaths);
+	if (entryPaths.isEmpty && !isLibrary) {
+		res.why = f"{pkgName} has no main, so there's no program: all of its code compiles";
+		res.outputs = [];
+		res.filesRead = modules.length;
+		res.lookups = c.store.lookups;
+		res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+		return res;
+	}
+	Directory.createAll(binDir);
+	string outFileName = isLibrary ? libNameFlags[0].replace("{name}", pkgName) : (!c.target.probeExt.isEmpty ? f"{pkgName}.{c.target.probeExt}" : pkgName);
+	string binPath = Path.join(binDir, outFileName);
+	MemoryRange<u8> linkedBytes = linkObjectsToBytes(c.target, effProfile, c.ccCmd, tc.linkCmd, allObjPaths, allExtraFlags, outFileName);
+	atomicWriteBytes(binPath, linkedBytes, true);
+	res.steps.push(BuildStep("link", pkgName, true));
+	Vector<string> copiedBeside = [];
+	for bf in besideFiles {
+		string dest = Path.join(binDir, Path.fileName(bf));
+		atomicWriteBytes(dest, File.readBytes(bf), true);
+		copiedBeside.push(dest);
+	}
+	bringFilesBeside(brought.links, binDir);
+	if (isLibrary) {
+		Vector<string> libOuts = [binPath];
+		if (headerPath != null) {
+			libOuts.push(headerPath);
+		}
+		libOuts.extend(copiedBeside);
+		res.outputs = libOuts;
+	} else {
+		res.executable = binPath;
+		res.outputs = copiedBeside;
+	}
+	if (opts.outDirArg.isEmpty) {
+		if (opts.targetName.isEmpty) {
+			atomicWriteText(Path.joinAll([pkgRoot, "build", "default-target"]), c.target.name);
+		}
+		saveBuildState(c, opts, pkgRoot, storeRoot, specRoot, effProfile, tc, merged, modules, allInstances, modCPath, modCHash, objDir, extraObjPaths, allExtraFlags, pkgName, res);
+	}
+	res.filesRead = modules.length;
+	res.lookups = c.store.lookups;
+	res.elapsedMs = f64(Clock.monotonicNanos() - started) / 1000000.0;
+	return res;
+}

@@ -1,0 +1,574 @@
+//! Thread-follow, alias-group marking, risk/in-use messages, and set helpers for `GroupsAnalyzer` (`groups.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.DerivedTypes;
+import Btrcc.Exclusive;
+import Btrcc.FlowHelpers;
+import Btrcc.Groups;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Reader;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.Sharing;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public Set<Local> groupsFollow(GroupsAnalyzer g, Core node, Vector<(CoreVal, Set<Local>)> operands, Set<Local> reachedArg) {
+	Set<Local> reached = reachedArg;
+	Feature feat = node.feature;
+	FnSig? fn = calledFn(node);
+	if (variableOf(node) != null || rcSource(g.types, node).id != node.id || g.sentType(node.typeName) || g.checker.isImplicitFeature(feat) || g.checker.isNarrowedFeature(feat)) {
+		return reached;
+	}
+	if (!g.borrowed.isEmpty && !feat.assigns.isEmpty) {
+		checkExclusiveStore(g, node, operands);
+	}
+	Vector<CoreVal> nvals = node.values || [];
+	CoreVal? place = null;
+	if (!feat.assigns.isEmpty) {
+		var (a0, _) = feat.assigns[0];
+		if (a0 < nvals.length) {
+			place = nvals[a0];
+		}
+	} else {
+		place = markedVal(node, "declares");
+	}
+	Local? to = place != null ? (asLocal(place) || variableOf(asCore(place))) : null;
+	if (to != null && !(to.borrowed || g.own.has(to)) && hasTaskType(g.types, to.typeName)) {
+		to = null;
+	}
+	bool bound = to != null && to.module == null && hasTaskType(g.types, to.typeName);
+	CoreVal? recv = null;
+	if (!operands.isEmpty && fn != null && fn.isObject && !fn.isConstructor) {
+		var (op0, _) = operands[0];
+		recv = op0;
+	}
+	ResolvedType? nt = node.typeName != null ? g.types.get(node.typeName) : null;
+	bool keptFlag = feat.exits || fn != null || place != null || feat.callable == "statements" || (nt != null && nt.referenceCounted);
+	for (i64 oi = 0; oi < operands.length; oi += 1) {
+		var (val, has) = operands[oi];
+		if (g.sentVal(val) && !(feat.callable == "apply" && oi == 0)) {
+			Set<Local> otherHas = Set<Local>();
+			for (i64 oj = 0; oj < operands.length; oj += 1) {
+				var (ovj, ohj) = operands[oj];
+				if (!g.sentVal(ovj)) {
+					unionInto(otherHas, ohj);
+				}
+			}
+			reached = diffSet(reached, diffSet(has, otherHas));
+			Core? vc = asCore(val);
+			Local? vl = asLocal(val);
+			string? vt = vc != null ? vc.typeName : (vl != null ? vl.typeName : null);
+			ResolvedType? kind = vt != null ? g.types.get(g.language.present(vt)) : null;
+			if (to == null && !hasTaskType(g.types, node.typeName) && kind != null && kind.forbids.length == g.language.boxEffects.length && hasBoxEffects(g.language, kind.forbids)) {
+				Set<Local> one = g.aloneOf(val);
+				if (!one.isEmpty) {
+					string ch = groupsChangeMsg(g);
+					string nm = g.namedOf(one);
+					throw CheckError(node.word, "E0136", f"this function can run it on several threads at once, and {ch} {nm}");
+				}
+			}
+			bool waits = waitsFn(g.language, fn);
+			if (to != null || !waits) {
+				g.keepGuard(g.groupOf(has), node.word, "another thread can't have it");
+			}
+			if (to != null) {
+				g.used[to] = cloneLocalSet(has);
+				g.shown[to] = g.showsOf(val);
+				g.single[to] = g.aloneOf(val);
+				g.thrown[to] = cloneLocalSet(has);
+			} else if (!has.isEmpty && !waits) {
+				Core? pc = place != null ? asCore(place) : null;
+				bool skipField = pc != null && fieldOfObj(g.types, pc) != null && !g.supposedCore(pc);
+				if (!skipField) {
+					Local? th = g.threads[node.id];
+					if (th == null) {
+						string thName = g.namedOf(has);
+						if (thName.startsWith("'") && thName.endsWith("'") && thName.length >= 2) {
+							thName = thName.slice(1, thName.length - 1);
+						}
+						th = g.makeSynth(thName, "", false);
+						g.threads[node.id] = th;
+					}
+					Set<Local> u = cloneLocalSet(g.used[th]);
+					unionInto(u, g.groupOf(has));
+					g.used[th] = u;
+					g.thrown[th] = cloneLocalSet(u);
+					Set<Local> sh = cloneLocalSet(g.shown[th]);
+					unionInto(sh, g.showsOf(val));
+					g.shown[th] = sh;
+					Set<Local> sg = cloneLocalSet(g.single[th]);
+					unionInto(sg, g.aloneOf(val));
+					g.single[th] = sg;
+					if (hasTaskType(g.types, node.typeName)) {
+						g.own.add(th);
+						reached.add(th);
+					} else {
+						g.kept[th] = node.word;
+					}
+				}
+			}
+		} else {
+			Core? vc = asCore(val);
+			Local? vl = asLocal(val);
+			string? vt = vc != null ? vc.typeName : (vl != null ? vl.typeName : null);
+			if (hasTaskType(g.types, vt)) {
+				bool isRecv = recv != null && sameCoreVal(val, recv);
+				if (isRecv && fn != null && !fn.effects.isEmpty) {
+					Set<Local> hgrp = g.groupOf(has);
+					for (i64 i = 0; i < hgrp.length; i += 1) {
+						Set<Local>? sh = g.shown[hgrp.get(i)];
+						if (sh != null) {
+							unionInto(reached, sh);
+						}
+					}
+					for (i64 i = 0; i < has.length; i += 1) {
+						Local th = has.get(i);
+						if (!g.kept.has(th)) {
+							g.used.remove(th);
+						}
+					}
+				} else if (g.language.exprStmt != null && feat.name == (g.language.exprStmt || feat).name) {
+					Set<Local> hgrp = g.groupOf(has);
+					for (i64 i = 0; i < hgrp.length; i += 1) {
+						Local each = hgrp.get(i);
+						if (g.used.has(each)) {
+							Set<Local> one = Set<Local>();
+							one.add(each);
+							bool anyHolder = false;
+							Set<Local> eg = g.groupOf(one);
+							for (i64 j = 0; j < eg.length; j += 1) {
+								if (hasTaskType(g.types, eg.get(j).typeName)) {
+									anyHolder = true;
+									break;
+								}
+							}
+							if (!anyHolder) {
+								g.dropped[each] = node.word;
+							}
+						}
+					}
+				} else if (keptFlag && !isRecv && !bound) {
+					Set<Local> hgrp = g.groupOf(has);
+					for (i64 i = 0; i < g.threads.length; i += 1) {
+						Local th = g.threads.valueAt(i);
+						if (hgrp.has(th)) {
+							g.kept[th] = node.word;
+							if (feat.exits) {
+								g.own.remove(th);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return reached;
+}
+
+public void groupsMark(GroupsAnalyzer g, Core node, Set<Local> reached, bool declares) {
+	if (reached.isEmpty && !g.starts && !g.passes && g.atRisk.isEmpty && g.busy.isEmpty && g.statics.isEmpty) {
+		return;
+	}
+	Set<Local> group = g.groupOf(reached);
+	Set<Local> names = Set<Local>();
+	ClosureInfo? cl = node.closure;
+	if (cl != null) {
+		for cap in cl.captures {
+			names.add(cap);
+		}
+	} else {
+		for v in node.values || [] {
+			Local? l = asLocal(v);
+			if (l != null) {
+				names.add(l);
+			}
+		}
+	}
+	Vector<string> shared = [];
+	for (i64 i = 0; i < names.length; i += 1) {
+		string tn = names.get(i).typeName;
+		if (!tn.isEmpty && g.sharesCheck(tn) && !shared.contains(tn)) {
+			shared.push(tn);
+		}
+	}
+	for pair in inOrderOperands(node) {
+		var (_, c) = pair;
+		if (c.typeName != null && g.sharesCheck(c.typeName) && !shared.contains(c.typeName || "")) {
+			shared.push(c.typeName || "");
+		}
+	}
+	if (declares || joinsGroup(g.types, node, shared)) {
+		Set<Local> endVals = Set<Local>();
+		for (i64 i = 0; i < g.ending.length; i += 1) {
+			endVals.add(g.ending.valueAt(i));
+		}
+		Set<Local> lastsIn = intersectSet(group, endVals);
+		Set<Local> seed = reached;
+		if (vouchesFn(g.language, calledFn(node))) {
+			seed = Set<Local>();
+			for (i64 i = 0; i < reached.length; i += 1) {
+				Local e = reached.get(i);
+				if (e.typeName.isEmpty || storesObjects(g.types, e.typeName)) {
+					seed.add(e);
+				}
+			}
+		}
+		Set<Local> has = diffSet(g.groupOf(seed), lastsIn);
+		for (i64 i = 0; i < has.length; i += 1) {
+			Local e = has.get(i);
+			g.groups[e] = has;
+			if (!lastsIn.isEmpty) {
+				Set<Local> cur = cloneLocalSet(g.lasts[e]);
+				unionInto(cur, lastsIn);
+				g.lasts[e] = cur;
+			}
+		}
+	}
+	Vector<i64> chIdx = changedIndices(node);
+	Vector<CoreVal> nvals = node.values || [];
+	bool isLv = node.feature.annotation("lvalue") != null;
+	for (i64 at = 0; at < nvals.length; at += 1) {
+		Core? ec = asCore(nvals[at]);
+		if (ec != null && (isLv || chIdx.contains(at))) {
+			string? ar = g.atRisk[ec.id];
+			if (ar != null) {
+				g.atRisk[node.id] = ar;
+			}
+			string? bs = g.busy[ec.id];
+			if (bs != null) {
+				g.busy[node.id] = bs;
+			}
+			Set<string>? st = g.statics[ec.id];
+			if (st != null) {
+				g.statics[node.id] = cloneSet(st);
+			}
+		}
+	}
+	Set<Local> endOwners = Set<Local>();
+	for (i64 i = 0; i < g.ending.length; i += 1) {
+		if (group.has(g.ending.valueAt(i))) {
+			endOwners.add(g.ending.keyAt(i));
+		}
+	}
+	if (!endOwners.isEmpty) {
+		Set<Local> lgrp = g.groupOf(endOwners);
+		g.ends[node.id] = (groupsInUseMsg(g, node, lgrp), groupsRiskMsg(g, lgrp));
+	}
+	Set<string> heldKeys = Set<string>();
+	Set<Local> heldLocs = Set<Local>();
+	for (i64 i = 0; i < g.fixedStatics.length; i += 1) {
+		Local fl = g.fixedStatics.valueAt(i);
+		if (group.has(fl)) {
+			heldKeys.add(g.fixedStatics.keyAt(i));
+			heldLocs.add(fl);
+		}
+	}
+	if (!heldKeys.isEmpty) {
+		Set<string>? cur = g.statics[node.id];
+		if (cur == null) {
+			cur = Set<string>();
+			g.statics[node.id] = cur;
+		}
+		for (i64 i = 0; i < heldKeys.length; i += 1) {
+			cur.add(heldKeys.get(i));
+		}
+		bool assignsExt = false;
+		for assign in node.feature.assigns {
+			var (at, _) = assign;
+			if (at < nvals.length) {
+				Local? v = variableOf(asCore(nvals[at]));
+				if (v == null || !g.own.has(v)) {
+					assignsExt = true;
+					break;
+				}
+			}
+		}
+		if (node.feature.exits || ((node.feature.callable == "statements" || node.feature.callable == "bound") && !g.sentType(node.typeName)) || assignsExt) {
+			for (i64 i = 0; i < heldKeys.length; i += 1) {
+				g.changedStatics.add(heldKeys.get(i));
+			}
+		}
+	}
+	Set<Local> ownPlusHeld = cloneLocalSet(g.own);
+	unionInto(ownPlusHeld, heldLocs);
+	if (!subsetOf(group, ownPlusHeld)) {
+		g.keepGuard(group, node.word, "it can't be stored or returned, and nothing else can lead to it");
+		Set<Local> riskGroup = group;
+		if (!g.checker.table.isNative) {
+			riskGroup = Set<Local>();
+			for (i64 i = 0; i < group.length; i += 1) {
+				Local e = group.get(i);
+				if (g.written.has(e) || !isRangeType(g.types, e.typeName) || storesObjects(g.types, e.typeName)) {
+					riskGroup.add(e);
+				}
+			}
+		}
+		g.atRisk[node.id] = groupsRiskMsg(g, riskGroup);
+	}
+	string whyBusy = groupsInUseMsg(g, node, group);
+	if (!whyBusy.isEmpty) {
+		g.busy[node.id] = whyBusy;
+	}
+	if (!intersectSet(group, g.lent).isEmpty) {
+		groupsMeet(g, group, node.word, EXCLUSIVE_LOCKED);
+	}
+	for runPair in groupsRunningAt(g, node) {
+		var (usedSet, until) = runPair;
+		groupsMeet(g, usedSet, node.word, EXCLUSIVE_USED);
+		bool hasExt = !diffSet(usedSet, g.own).isEmpty;
+		Vector<Core> cList = [];
+		if (!hasExt) {
+			for (i64 i = 0; i < g.calls.length; i += 1) {
+				var (cc, got) = g.calls.valueAt(i);
+				if (!intersectSet(got, usedSet).isEmpty) {
+					cList.push(cc);
+				}
+			}
+		}
+		if (hasExt || !cList.isEmpty) {
+			Vector<(Vector<Core>, string)>? b = g.beside[node.id];
+			if (b == null) {
+				b = [];
+				g.beside[node.id] = b;
+			}
+			string nm = g.namedOf(usedSet);
+			b.push((cList, f"another thread uses {nm}{until}, and "));
+		}
+	}
+	Set<Local> sharedNames = Set<Local>();
+	for (i64 i = 0; i < names.length; i += 1) {
+		Local e = names.get(i);
+		if (g.sharesCheck(e.typeName) && !hasTaskType(g.types, e.typeName)) {
+			sharedNames.add(e);
+		}
+	}
+	Set<Local> singleAll = Set<Local>();
+	for (i64 i = 0; i < g.threads.length; i += 1) {
+		Set<Local>? sg = g.single[g.threads.valueAt(i)];
+		if (sg != null) {
+			unionInto(singleAll, g.groupOf(sg));
+		}
+	}
+	Set<Local> one = intersectSet(g.groupOf(sharedNames), singleAll);
+	if (!one.isEmpty && node.feature.declares.isEmpty) {
+		string why = groupsInUseMsg(g, node, one);
+		if (!why.isEmpty) {
+			string ch = groupsChangeMsg(g);
+			throw CheckError(node.word, "E0136", f"this can't be used here{why}, and {ch} it");
+		}
+	}
+}
+
+public void groupsMeet(GroupsAnalyzer g, Set<Local> usedSet, Word word, string whyTpl, string fact = EFF_KEPT) {
+	string formatted = whyTpl.replace("{}", g.namedOf(usedSet));
+	for (i64 i = 0; i < g.calls.length; i += 1) {
+		var (call, got) = g.calls.valueAt(i);
+		if (!intersectSet(got, usedSet).isEmpty) {
+			string k = f"{call.id}\u{1}{fact}\u{1}{formatted}";
+			if (!g.later.has(k)) {
+				g.later[k] = (call, fact, formatted, word);
+			}
+		}
+	}
+}
+
+public string groupsRiskMsg(GroupsAnalyzer g, Set<Local> group) {
+	Set<Local> other = diffSet(group, g.own);
+	if (other.isEmpty) {
+		return "";
+	}
+	string nm = g.namedOf(other);
+	return f": another thread can use {nm} too, so leave that to an Atomic, or to {g.sendLabel}code";
+}
+
+public string groupsChangeMsg(GroupsAnalyzer g) {
+	for item in g.asked {
+		var (cc, _) = item;
+		if (cc != null && g.supposeCores.has(cc.id)) {
+			FnSig? fn = calledFn(cc);
+			if (fn != null) {
+				return f"'{fn.name}', which doesn't say {g.sendLabel.trim()}, changes";
+			}
+		}
+	}
+	return "it writes to";
+}
+
+public string groupsInUseMsg(GroupsAnalyzer g, Core node, Set<Local> group) {
+	string why = "";
+	for pair in groupsRunningAt(g, node) {
+		var (usedSet, until) = pair;
+		Set<Local> inter = intersectSet(usedSet, group);
+		Set<Local> both = Set<Local>();
+		for (i64 i = 0; i < inter.length; i += 1) {
+			Local e = inter.get(i);
+			if (!e.text.isEmpty || !isFreshLocal(g.fresh, e)) {
+				both.add(e);
+			}
+		}
+		Set<Local> given = group.has(g.hiddenLocal) ? usedSet : (!diffSet(group, g.own).isEmpty ? diffSet(usedSet, g.own) : Set<Local>());
+		if (!both.isEmpty || !given.isEmpty) {
+			string nm = g.namedOf(!both.isEmpty ? both : given);
+			string mid = !both.isEmpty ? "" : ", which this could change too,";
+			why = f": another thread uses {nm}{mid}{until}";
+		}
+	}
+	return why;
+}
+
+public Vector<(Set<Local>, string)> groupsRunningAt(GroupsAnalyzer g, Core node) {
+	Vector<(Set<Local>, string)> out = [];
+	Set<Local>? now = g.tasks.openAtNode[node.id];
+	for (i64 i = 0; i < g.threads.length; i += 1) {
+		Local thread = g.threads.valueAt(i);
+		Set<Local> holders = Set<Local>();
+		if (!g.kept.has(thread)) {
+			Set<Local> one = Set<Local>();
+			one.add(thread);
+			Set<Local> tg = g.groupOf(one);
+			for (i64 j = 0; j < tg.length; j += 1) {
+				Local e = tg.get(j);
+				if (hasTaskType(g.types, e.typeName)) {
+					holders.add(e);
+				}
+			}
+		}
+		Set<Local> open = Set<Local>();
+		for (i64 j = 0; j < holders.length; j += 1) {
+			Local e = holders.get(j);
+			Local? leftL = g.tasks.leftTasks[e];
+			if (now == null || now.has(e) || (leftL != null && now.has(leftL))) {
+				open.add(e);
+			}
+		}
+		if (!open.isEmpty || holders.isEmpty) {
+			bool noHolder = open.isEmpty || (now != null && intersectSet(open, now).isEmpty);
+			string until = noHolder ? ", and no variable has its task" : f" until {g.namedOf(open)} is joined";
+			out.push((g.groupOf(g.used[thread] || Set<Local>()), until));
+		}
+	}
+	return out;
+}
+
+public bool hasTaskType(TypeTable types, string? tname) {
+	if (tname == null || tname.isEmpty) {
+		return false;
+	}
+	for each in objectTypes(types, tname) {
+		var (head, _) = splitType(each);
+		if (types.language.tasks.has(head)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool isOptionalTaskType(TypeTable types, string? tname) {
+	return tname != null && types.language.present(tname) != tname;
+}
+
+public bool betterLocalName(Local a, Local b) {
+	bool ae = a.text.isEmpty;
+	bool be = b.text.isEmpty;
+	if (ae != be) {
+		return !ae;
+	}
+	bool an = a.token < 0;
+	bool bn = b.token < 0;
+	if (an != bn) {
+		return !an;
+	}
+	if (a.token != b.token) {
+		return a.token < b.token;
+	}
+	return a.text < b.text;
+}
+
+public Set<Local> cloneLocalSet(Set<Local>? s) {
+	Set<Local> out = Set<Local>();
+	if (s != null) {
+		for (i64 i = 0; i < s.length; i += 1) {
+			out.add(s.get(i));
+		}
+	}
+	return out;
+}
+
+public void unionInto(Set<Local> dst, Set<Local> src) {
+	for (i64 i = 0; i < src.length; i += 1) {
+		dst.add(src.get(i));
+	}
+}
+
+public Set<Local> diffSet(Set<Local> a, Set<Local> b) {
+	if (a.isEmpty) {
+		return Set<Local>();
+	}
+	if (b.isEmpty) {
+		return cloneLocalSet(a);
+	}
+	Set<Local> out = Set<Local>();
+	for (i64 i = 0; i < a.length; i += 1) {
+		Local e = a.get(i);
+		if (!b.has(e)) {
+			out.add(e);
+		}
+	}
+	return out;
+}
+
+public Set<Local> intersectSet(Set<Local> a, Set<Local> b) {
+	if (a.isEmpty || b.isEmpty) {
+		return Set<Local>();
+	}
+	Set<Local> out = Set<Local>();
+	for (i64 i = 0; i < a.length; i += 1) {
+		Local e = a.get(i);
+		if (b.has(e)) {
+			out.add(e);
+		}
+	}
+	return out;
+}
+
+public bool subsetOf(Set<Local> a, Set<Local> b) {
+	for (i64 i = 0; i < a.length; i += 1) {
+		if (!b.has(a.get(i))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public bool isFreshLocal(Map<i64, Local> fresh, Local target) {
+	for (i64 i = 0; i < fresh.length; i += 1) {
+		if (fresh.valueAt(i).uid == target.uid) {
+			return true;
+		}
+	}
+	return false;
+}
+
+public bool sameCoreVal(CoreVal a, CoreVal b) {
+	Core? ac = asCore(a);
+	Core? bc = asCore(b);
+	if (ac != null && bc != null) {
+		return ac.id == bc.id;
+	}
+	Local? al = asLocal(a);
+	Local? bl = asLocal(b);
+	return al != null && bl != null && al.uid == bl.uid;
+}
+
+public bool coreValInList(CoreVal item, Vector<CoreVal> list) {
+	for e in list {
+		if (sameCoreVal(item, e)) {
+			return true;
+		}
+	}
+	return false;
+}

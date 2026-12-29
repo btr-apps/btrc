@@ -1,0 +1,157 @@
+//! Concrete-class argument tracking across interface calls (`passed.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.ReleaseLasts;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public const string SIGN_CLASS = ":";
+public const i64 SIGN_ITSELF = -1;
+
+/// Tracks concrete classes and forwarded parameter indices for interface parameters (`passed.py:Passed`).
+public class PassedTracker {
+	const TypeTable types;
+	const Language language;
+	Map<Local, string> places = {}; // local -> either integer index string or concrete class name
+
+	public PassedTracker(Checker checker, Core declaration, Vector<Local> takes) {
+		self.types = checker.types;
+		self.language = checker.language;
+		for (i64 at = 0; at < takes.length; at += 1) {
+			if (self.isOpen(takes[at].typeName)) {
+				self.places[takes[at]] = f"{at}";
+			}
+		}
+		Vector<Core> nodes = everyNodesVal(CoreVal.Node(declaration));
+		Vector<(Local, Core)> news = [];
+		for node in nodes {
+			Vector<CoreVal> vals = node.values || [];
+			for assign in node.feature.assigns {
+				var (toIdx, valIdx) = assign;
+				if (valIdx != null && toIdx < vals.length && valIdx < vals.length) {
+					Local? toLoc = asLocal(vals[toIdx]);
+					Core? vc = asCore(vals[valIdx]);
+					if (toLoc != null && vc != null && self.isOpen(toLoc.typeName)) {
+						news.push((toLoc, vc));
+					}
+				}
+			}
+		}
+		if (!self.places.isEmpty || !news.isEmpty) {
+			Set<Local> others = Set<Local>();
+			for r in reassignedLocalsVal(CoreVal.Node(declaration)) {
+				others.add(r);
+			}
+			for node in nodes {
+				ClosureInfo? cl = node.closure;
+				if (cl != null) {
+					for cap in cl.captures {
+						others.add(cap.source || cap);
+					}
+				}
+			}
+			Map<Local, string> kept = {};
+			for (i64 i = 0; i < self.places.length; i += 1) {
+				Local k = self.places.keyAt(i);
+				if (!others.has(k)) {
+					kept[k] = self.places.valueAt(i);
+				}
+			}
+			self.places = kept;
+			for pair in news {
+				var (loc, val) = pair;
+				if (!others.has(loc)) {
+					string what = self.whatOf(val);
+					if (!what.isEmpty) {
+						self.places[loc] = what;
+					}
+				}
+			}
+		}
+	}
+
+	public bool isOpen(string name) {
+		if (!self.types.has(name)) {
+			return false;
+		}
+		ResolvedType? rt = self.types.get(self.language.present(name));
+		return isAbstractHeap(rt);
+	}
+
+	public bool isConcrete(string name) {
+		ResolvedType? rt = self.types.get(name);
+		if (rt == null || rt.isTypeParam) {
+			return false;
+		}
+		for a in rt.allArgTypes() {
+			if (!self.isConcrete(a)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	public Vector<string> signsOf(Core node, CoreVal? on, Local? me, string ownerMod, string ownerWord) {
+		Vector<string> out = [];
+		string? onType = null;
+		if (on != null) {
+			Core? oc = asCore(on);
+			Local? ol = asLocal(on);
+			onType = oc != null ? oc.typeName : (ol != null ? ol.typeName : null);
+		}
+		Vector<ResolvedType> chain = onType != null ? self.types.chain(onType) : [];
+		bool inherits = false;
+		for (i64 i = 1; i < chain.length; i += 1) {
+			if (chain[i].module == ownerMod && chain[i].word == ownerWord) {
+				inherits = true;
+				break;
+			}
+		}
+		string selfWhat = inherits && !chain.isEmpty ? chain[0].name : (me != null ? (self.places[me] || "") : "");
+		if (!selfWhat.isEmpty) {
+			out.push(f"{SIGN_CLASS}{SIGN_ITSELF}{SIGN_CLASS}{selfWhat}");
+		}
+		if (node.feature.callable != "reference" && node.feature.callable != "bound") {
+			Vector<Core> args = getsArgs(node);
+			for (i64 at = 0; at < args.length; at += 1) {
+				string? tn = args[at].typeName;
+				if (tn != null && self.isOpen(tn)) {
+					string what = self.whatOf(args[at]);
+					if (!what.isEmpty) {
+						out.push(f"{SIGN_CLASS}{at}{SIGN_CLASS}{what}");
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	string whatOf(Core value) {
+		Core base = itselfExpr(self.language, value);
+		Local? v = variableOf(base);
+		if (v != null) {
+			string? p = self.places[v];
+			if (p != null) {
+				return p;
+			}
+		}
+		return self.knownOf(base);
+	}
+
+	string knownOf(Core value) {
+		if (value.values == null || (value.values || []).isEmpty || value.typeName == null) {
+			return "";
+		}
+		string name = self.language.present(value.typeName || "");
+		ResolvedType? rt = self.types.get(name);
+		if (rt != null && rt.isUser && rt.heap && !isAbstractHeap(rt) && self.isConcrete(name)) {
+			return rt.name;
+		}
+		return "";
+	}
+}

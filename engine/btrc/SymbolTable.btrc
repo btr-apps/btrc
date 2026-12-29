@@ -4,6 +4,7 @@ import Btrcc.BtrdModel;
 import Btrcc.CoreAst;
 import Btrcc.DerivedTypes;
 import Btrcc.Languages;
+import Btrcc.Parts;
 import Btrcc.Reader;
 import Btrcc.TypeTable;
 
@@ -13,21 +14,24 @@ public class SymbolTable {
 	public FnSig own;
 	public const string module;
 	public const bool isNative;
+	public const bool isGenerated;
 	public const Vector<string> generated;
 	public const Map<string, string> typeNames;
 	public const Map<string, (string, Vector<string>?)> annotations;
 	public const Map<string, Local> variables = {};
 	public const TypeTable types;
 	public const Vector<Map<string, Local>> scopes = [{}];
+	public Vector<TestDeclInfo> tests = [];
 	public bool hasRc = false;
 	public string? owner = null;
 
-	public SymbolTable(Language language, string module, FnSig own, string? rawOwner, Map<string, Vector<FnSig>> functions, Map<string, TypeShape> shapes, Map<string, string> typeNames, Map<string, Local> variables, bool isNative, Vector<string> generated = [], Map<string, (string, Vector<string>?)> annotations = {}) {
+	public SymbolTable(Language language, string module, FnSig own, string? rawOwner, Map<string, Vector<FnSig>> functions, Map<string, TypeShape> shapes, Map<string, string> typeNames, Map<string, Local> variables, bool isNative, Vector<string> generated = [], Map<string, (string, Vector<string>?)> annotations = {}, bool isGenerated = false) {
 		self.language = language;
 		self.module = module;
 		self.own = own;
 		self.functions = functions;
 		self.isNative = isNative;
+		self.isGenerated = isGenerated || !generated.isEmpty;
 		self.generated = generated;
 		self.typeNames = typeNames;
 		self.annotations = annotations;
@@ -256,7 +260,7 @@ public class SymbolTable {
 			string what = feat.declares.contains("Function") ? "declare a function with" : "use";
 			throw CheckError(word, "E0123", f"only a package with `native = true` can {what} '{feat.label}'");
 		}
-		if (feat.annotation("extern") != null && self.generated.isEmpty) {
+		if (feat.annotation("extern") != null && !self.isGenerated) {
 			throw CheckError(word, "E0123", f"only compiler-generated bindings can use '{feat.label}'");
 		}
 	}

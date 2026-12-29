@@ -1,0 +1,233 @@
+//! Typed effect-summary graph data structures (`restrictions.py`, `effects.py`, `effect_graph.py`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.ReleaseLasts;
+import Btrcc.TypeTable;
+
+public const i64 FLAG_CAUGHT = 1;
+public const i64 FLAG_OWN = 2;
+public const i64 FLAG_SELF = 4;
+public const i64 FLAG_UNDER = 8;
+public const i64 FLAG_CLOSED = 16;
+public const i64 FLAG_HAS = 32;
+public const i64 FLAG_SAME = 64;
+
+public const string CALLED_BY_C = "_tramp_";
+public const string VALUE_NODE_KEY = "\u{1}a function value#\u{1}0";
+public const string LEFT_NODE_KEY = "\u{1}what was left#\u{1}0";
+
+public string callKeyStr(Vector<string> row) {
+	return string.join(row, "\u{1}");
+}
+
+public class EffectCallRow {
+	public const string module;
+	public const string label;
+	public const i64 n;
+	public const i64 flags;
+	public const i64 token;
+	public const Vector<string> types;
+	public const Vector<(i64, string)> signs;
+
+	public EffectCallRow(string module, string label, i64 n, i64 flags = 0, i64 token = 0, Vector<string> types = [], Vector<(i64, string)> signs = []) {
+		self.module = module;
+		self.label = label;
+		self.n = n;
+		self.flags = flags;
+		self.token = token;
+		self.types = types;
+		self.signs = signs;
+	}
+
+	public EffectCallRow withFlags(i64 newFlags, i64 newToken = -1) {
+		return EffectCallRow(self.module, self.label, self.n, newFlags, newToken >= 0 ? newToken : self.token, self.types, self.signs);
+	}
+
+	public Vector<string> plainParts() {
+		Vector<string> out = [self.module, self.label, f"{self.n}"];
+		for t in self.types {
+			out.push(t);
+		}
+		return out;
+	}
+
+	public string keyStr() {
+		return callKeyStr(self.plainParts());
+	}
+
+	public string shortKey() {
+		return callKeyStr([self.module, self.label, f"{self.n}"]);
+	}
+}
+
+public class VCallRow {
+	public const string name;
+	public const Vector<string> forbids;
+	public const bool caught;
+	public const i64 token;
+	public const bool lent;
+
+	public VCallRow(string name, Vector<string> forbids, bool caught, i64 token, bool lent) {
+		self.name = name;
+		self.forbids = forbids;
+		self.caught = caught;
+		self.token = token;
+		self.lent = lent;
+	}
+}
+
+public class GivenSpec {
+	public const EffectCallRow call;
+	public const i64 at;
+	public const i64? paramIndex;
+	public const EffectCallRow? targetCall;
+	public const VCallRow? vcall;
+
+	public GivenSpec(EffectCallRow call, i64 at, i64? paramIndex = null, EffectCallRow? targetCall = null, VCallRow? vcall = null) {
+		self.call = call;
+		self.at = at;
+		self.paramIndex = paramIndex;
+		self.targetCall = targetCall;
+		self.vcall = vcall;
+	}
+}
+
+public class InnerCheck {
+	public const Vector<string> forbids;
+	public const Vector<EffectCallRow> calls;
+	public const string risk;
+	public const string who; // "" for closure, otherwise label
+	public const bool isClosure;
+
+	public InnerCheck(Vector<string> forbids, Vector<EffectCallRow> calls, string risk, bool isClosure, string who = "") {
+		self.forbids = forbids;
+		self.calls = calls;
+		self.risk = risk;
+		self.isClosure = isClosure;
+		self.who = who;
+	}
+}
+
+public class WhenCond {
+	public const EffectCallRow target;
+	public const string? fieldName;
+	public const i64? paramAt;
+	public const string? fact;
+
+	public WhenCond(EffectCallRow target, string? fieldName = null, i64? paramAt = null, string? fact = null) {
+		self.target = target;
+		self.fieldName = fieldName;
+		self.paramAt = paramAt;
+		self.fact = fact;
+	}
+}
+
+public class WhenCheck {
+	public const Vector<WhenCond> conds;
+	public const InnerCheck? inner;
+	public const i64 token;
+	public const string code;
+	public const string text;
+
+	public WhenCheck(Vector<WhenCond> conds, i64 token, string code, string text, InnerCheck? inner = null) {
+		self.conds = conds;
+		self.inner = inner;
+		self.token = token;
+		self.code = code;
+		self.text = text;
+	}
+}
+
+public class FieldFact {
+	public const EffectCallRow ownerKey;
+	public const string fieldName;
+	public const string kind; // SHARING_* constant, or "" when callee != null
+	public const EffectCallRow? callee;
+	public const Vector<string> objects; // serialized EffectCallRow keys or KEY_SENT/KEY_GIVEN/KEY_READS/KEY_ITEMS
+
+	public FieldFact(EffectCallRow ownerKey, string fieldName, string kind, Vector<string> objects, EffectCallRow? callee = null) {
+		self.ownerKey = ownerKey;
+		self.fieldName = fieldName;
+		self.kind = kind;
+		self.objects = objects;
+		self.callee = callee;
+	}
+}
+
+public class EffectNodeSummary {
+	public Vector<(string, i64)> direct = [];
+	public Vector<VCallRow> vcalls = [];
+	public Vector<(i64, bool)> runs = [];
+	public Vector<EffectCallRow> calls = [];
+	public Vector<EffectCallRow> references = [];
+	public Set<string> sets = Set<string>();
+	public GivenSpec? given = null;
+	public bool isLate = false;
+	public bool vouches = false;
+	public Vector<string> forbids = [];
+	public Vector<string> entry = [];
+	public Vector<(i64, Vector<(EffectCallRow, i64)>)> lends = [];
+
+	public EffectNodeSummary() {}
+}
+
+public class DeclEffectSummary {
+	public string path = "";
+	public const string module;
+	public const string label;
+	public const i64 n;
+	public const Vector<string> types;
+	public EffectNodeSummary root = EffectNodeSummary();
+	public Vector<(string, i64, EffectNodeSummary)> nodes = [];
+	public Vector<InnerCheck> inners = [];
+	public Vector<WhenCheck> whens = [];
+	public Vector<FieldFact> fields = [];
+	public Vector<(string, string, EffectCallRow?)> statics = []; // (mod, Owner.field, optionalCall)
+	public Vector<(string, i64, Vector<(string, string)>)> needs = [];
+	public Vector<(EffectCallRow, EffectCallRow)> under = [];
+	public Vector<(EffectCallRow, EffectCallRow)> kinds = [];
+	public Vector<(EffectCallRow, EffectCallRow)> held = [];
+	public Vector<(string, string, i64)> appFiles = [];
+
+	public DeclEffectSummary(string module, string label, i64 n, Vector<string> types = []) {
+		self.module = module;
+		self.label = label;
+		self.n = n;
+		self.types = types;
+	}
+
+	public bool hasWholeProgramWork() {
+		return !self.root.forbids.isEmpty || !self.inners.isEmpty || !self.whens.isEmpty || !self.under.isEmpty || !self.kinds.isEmpty || !self.held.isEmpty || !self.needs.isEmpty;
+	}
+}
+
+public bool isReleaseKeyStr(string key) {
+	Vector<string> parts = key.split("\u{1}");
+	if (parts.length < 2) {
+		return false;
+	}
+	return parts[1].endsWith("#") && !(!parts[0].isEmpty && parts[1].indexOf(".") >= 0);
+}
+
+public EffectCallRow makeTargetCallRow(TypeTable types, string module, string label, i64 n, Vector<string> args, i64 flags = 0, i64 token = 0, Vector<(i64, string)> signs = []) {
+	bool allKnown = true;
+	for a in args {
+		ResolvedType? rt = types.get(a);
+		if (rt == null || rt.isTypeParam) {
+			allKnown = false;
+			break;
+		}
+	}
+	return EffectCallRow(module, label, n, flags, token, allKnown ? args : [], signs);
+}
+
+public EffectCallRow makeReleaseCallRow(TypeTable types, string name) {
+	ResolvedType? rt = types.get(name);
+	if (rt != null && rt.isUser) {
+		return makeTargetCallRow(types, rt.module, f"{rt.word}#", 0, rt.allArgTypes());
+	}
+	return EffectCallRow("", f"{types.language.spell(name)}#", 0);
+}

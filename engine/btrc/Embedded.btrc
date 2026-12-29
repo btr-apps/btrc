@@ -1,0 +1,330 @@
+//! Embedded GPU/cross-target shader compilation, `tools/shader-writer` encoding, and generic growth check (`embedded.py`).
+
+import Library.Core.Text.UTF8;
+import Library.System.Path;
+import Btrcc.BtrdModel;
+import Btrcc.CoreAst;
+import Btrcc.EffectGraph;
+import Btrcc.Effects;
+import Btrcc.KeepsGraph;
+import Btrcc.LanguageLoader;
+import Btrcc.Languages;
+import Btrcc.Manifest;
+import Btrcc.ModuleParser;
+import Btrcc.Program;
+import Btrcc.Sections;
+import Btrcc.Templates;
+import Btrcc.Tools;
+import Btrcc.WriterBase;
+
+public class EmbeddedSpot {
+	public const i64 start;
+	public const i64 end;
+	public const string targetName;
+	public const string separator;
+	public const string emptyText;
+
+	public EmbeddedSpot(i64 start, i64 end, string targetName, string separator, string emptyText) {
+		self.start = start;
+		self.end = end;
+		self.targetName = targetName;
+		self.separator = separator;
+		self.emptyText = emptyText;
+	}
+}
+
+/// Finds all `\x00C<target>\x00<sep>\x00<empty>\x00` embedded-target markers in `text`.
+public Vector<EmbeddedSpot> findEmbeddedSpots(string text) {
+	Vector<EmbeddedSpot> out = [];
+	if (text.indexOf("\u{0}C") < 0) {
+		return out;
+	}
+	i64 pos = 0;
+	while (pos < text.length) {
+		i64 m = text.indexOf("\u{0}C", pos);
+		if (m < 0) {
+			break;
+		}
+		i64 s1 = text.indexOf("\u{0}", m + 2);
+		i64 s2 = s1 >= 0 ? text.indexOf("\u{0}", s1 + 1) : -1;
+		i64 s3 = s2 >= 0 ? text.indexOf("\u{0}", s2 + 1) : -1;
+		if (s1 >= 0 && s2 >= 0 && s3 >= 0) {
+			string tgt = text.slice(m + 2, s1);
+			string sep = text.slice(s1 + 1, s2);
+			string emp = text.slice(s2 + 1, s3);
+			out.push(EmbeddedSpot(m, s3 + 1, tgt, sep, emp));
+			pos = s3 + 1;
+		} else {
+			break;
+		}
+	}
+	return out;
+}
+
+/// Rejects unbounded recursive generic instantiation growth along one parent chain (`embedded.py:check_growth`, `E0132`).
+public void checkGenericGrowth(DeclUseKey use, Map<string, DeclUseKey> parents) {
+	if (use.types.isEmpty) {
+		return;
+	}
+	for (i64 at = 0; at < use.types.length; at += 1) {
+		string given = use.types[at];
+		DeclUseKey? prior = parents[use.keyString()];
+		i64 wraps = 0;
+		while (prior != null && !prior.types.isEmpty && given.contains("<")) {
+			if (prior.module == use.module && prior.label == use.label && prior.n == use.n && at < prior.types.length) {
+				string pt = prior.types[at];
+				bool wrapped = given.contains(f"<{pt},") || given.contains(f"<{pt}>") || given.contains(f",{pt},") || given.contains(f",{pt}>");
+				if (wrapped) {
+					given = pt;
+					wraps += 1;
+					if (wraps > use.types.length) {
+						throw BuildError("E0132", f"recursive use of '{use.label}' keeps growing its type arguments");
+					}
+				}
+			}
+			prior = parents[prior.keyString()];
+		}
+	}
+}
+
+/// Encodes target text via `tools/shader-writer` if the target declares a format annotation (`embedded.py:encoded`).
+public Map<string, MemoryRange<u8>> encodeTargetOutput(ToolSession tools, Target target, string text) {
+	Map<string, MemoryRange<u8>> out = {};
+	if (target.format.isEmpty) {
+		out[""] = text.toBytes();
+		return out;
+	}
+	Vector<MemoryRange<u8>> parts = [
+		target.format.toBytes(),
+		target.separator.toBytes(),
+		text.toBytes(),
+	];
+	Vector<MemoryRange<u8>> answer = tools.ask("shader-writer", parts);
+	i64 i = 0;
+	while (i + 1 < answer.length) {
+		out[UTF8.decodeLossy(answer[i])] = answer[i + 1];
+		i += 2;
+	}
+	return out;
+}
+
+/// Assembles a self-contained bundled file for a non-linked target (`program.py:bundled`), used for GPU shaders.
+public (string?, Vector<string>) assembleBundledForTarget(Compiler sub, string modName, string rootPath, string rootLabel, i64 rootN, Set<string> yesKeeps) {
+	CheckResult rootCr = sub.checkDecl(rootPath, rootLabel, rootN, []);
+	if (!rootCr.diagnostics.isEmpty) {
+		Vector<string> diags = [];
+		for diag in rootCr.diagnostics {
+			var (_, code, msg) = diag;
+			diags.push(f"{rootPath}:1:1: error {code}: {msg}");
+		}
+		return (null, diags);
+	}
+	Map<string, CheckResult> extra = {};
+	Map<string, Vector<string>> depsMap = {};
+	Vector<DeclUseKey> queue = [DeclUseKey(modName, rootLabel, rootN)];
+	Set<string> seen = Set<string>();
+	seen.add(queue[0].keyString());
+	i64 qi = 0;
+	while (qi < queue.length) {
+		DeclUseKey cur = queue[qi];
+		qi += 1;
+		string? p = sub.table.names[cur.module];
+		if (p == null) {
+			continue;
+		}
+		CheckResult cr = sub.checkDecl(p, cur.label, cur.n, cur.types);
+		if (!cr.diagnostics.isEmpty) {
+			Vector<string> diags = [];
+			for diag in cr.diagnostics {
+				var (_, code, msg) = diag;
+				diags.push(f"{p}:1:1: error {code}: {msg}");
+			}
+			return (null, diags);
+		}
+		string ck = cur.keyString();
+		extra[ck] = cr;
+		Vector<string> depKeys = [];
+		for u in cr.emitOut.uses {
+			string uk = u.keyString();
+			depKeys.push(uk);
+			if (!seen.has(uk)) {
+				seen.add(uk);
+				queue.push(u);
+			}
+		}
+		depsMap[ck] = depKeys;
+	}
+	// Topological order: dependencies before dependents
+	Vector<string> ordered = [];
+	Set<string> visited = Set<string>();
+	for (i64 i = queue.length - 1; i >= 0; i -= 1) {
+		visitBundleOrder(queue[i].keyString(), depsMap, extra, visited, ordered);
+	}
+	Vector<CheckResult> allMade = [];
+	Vector<ForwardOut> allForwards = [];
+	for k in ordered {
+		CheckResult? cr = extra[k];
+		if (cr != null) {
+			allMade.push(cr);
+			allForwards.push(cr.emitOut.forward);
+		}
+	}
+	// Render self-contained target module
+	Map<string, Vector<string>> sections = {};
+	for sec in sub.target.sections {
+		Vector<SectionEntry> entries = [];
+		for each in allMade {
+			for item in each.emitOut.needs[sec] || [] {
+				entries.push(item);
+			}
+		}
+		for f in allForwards {
+			for item in f.needs[sec] || [] {
+				entries.push(item);
+			}
+		}
+		for f in allForwards {
+			string? stxt = f.sections[sec];
+			if (stxt != null) {
+				var ld = f.layoutDep;
+				if (ld != null) {
+					var (sym, deps) = ld;
+					entries.push(SectionEntry(stxt, sym, deps));
+				} else {
+					entries.push(SectionEntry(stxt));
+				}
+			}
+		}
+		sections[sec] = orderSection(entries);
+	}
+	Set<string> headerSet = Set<string>();
+	for each in allMade {
+		for h in each.emitOut.includes {
+			headerSet.add(h);
+		}
+	}
+	for f in allForwards {
+		for h in f.includes {
+			headerSet.add(h);
+		}
+	}
+	Vector<string> headers = headerSet.toVector();
+	headers.sort();
+	Vector<string> defs = [];
+	for each in allMade {
+		if (!each.emitOut.definition.isEmpty) {
+			defs.push(each.emitOut.definition);
+		}
+	}
+	string raw = sub.target.renderModule(modName, headers, sections, defs);
+	return (answerQuestions(raw, yesKeeps), []);
+}
+
+void visitBundleOrder(string k, Map<string, Vector<string>> depsMap, Map<string, CheckResult> extra, Set<string> visited, Vector<string> ordered) {
+	if (visited.has(k) || !extra.has(k)) {
+		return;
+	}
+	visited.add(k);
+	for d in depsMap[k] || [] {
+		visitBundleOrder(d, depsMap, extra, visited, ordered);
+	}
+	ordered.push(k);
+}
+
+string formatBytesDecimal(const MemoryRange<u8> data, string sep) {
+	if (data.length == 0) {
+		return "";
+	}
+	StringBuilder sb = StringBuilder(data.length * 4);
+	for (i64 i = 0; i < data.length; i += 1) {
+		if (i > 0) {
+			sb.append(sep);
+		}
+		sb.appendNumber(i64(data[i]));
+	}
+	return sb.toString();
+}
+
+/// Replaces all `\x00C<target>\x00<sep>\x00<empty>\x00` markers in `definition` with compiled target bytes (`embedded.py:embedded`).
+public (string, Vector<string>) resolveEmbeddedText(Compiler host, string specDir, string rootPkgDir, string modName, string path, string label, i64 n, string definition, Set<string> yesKeeps, Map<string, string> encodedCache) {
+	Vector<EmbeddedSpot> spots = findEmbeddedSpots(definition);
+	if (spots.isEmpty) {
+		return (definition, []);
+	}
+	Vector<string> diagnostics = [];
+	StringBuilder out = StringBuilder(definition.length);
+	i64 cursor = 0;
+	for sp in spots {
+		out.append(definition.slice(cursor, sp.start));
+		cursor = sp.end;
+		string cacheKey = f"{sp.targetName}\u{1}{modName}\u{1}{label}\u{1}{n}\u{1}{sp.separator}";
+		string? cached = encodedCache[cacheKey];
+		if (cached != null) {
+			out.append(cached);
+			continue;
+		}
+		if (!host.language.targets.has(sp.targetName)) {
+			if (sp.emptyText.isEmpty) {
+				diagnostics.push(f"{path}:1:1: error E0143: unknown embedded target '{sp.targetName}'");
+			}
+			out.append(!sp.emptyText.isEmpty ? sp.emptyText : "0");
+			continue;
+		}
+		string? rendered = null;
+		Vector<string> diags = [];
+		string fmt = "";
+		string sepTgt = "";
+		Compiler sub = Compiler(specDir, rootPkgDir, sp.targetName, host.profile, host.store.root, host.processor);
+		try {
+			var (r, d) = assembleBundledForTarget(sub, modName, path, label, n, yesKeeps);
+			rendered = r;
+			diags = d;
+			fmt = sub.target.format;
+			sepTgt = sub.target.separator;
+		} finally {
+			sub.close();
+		}
+		if (rendered == null || !diags.isEmpty) {
+			if (sp.emptyText.isEmpty) {
+				for d in diags {
+					diagnostics.push(d);
+				}
+			}
+			out.append(!sp.emptyText.isEmpty ? sp.emptyText : "0");
+			continue;
+		}
+		try {
+			Target subTgt = loadTarget(host.language, sp.targetName);
+			Map<string, MemoryRange<u8>> encoded = encodeTargetOutput(host.tools, subTgt, rendered);
+			Vector<u8> combined = [];
+			Vector<string> keys = encoded.keys();
+			keys.sort();
+			for k in keys {
+				MemoryRange<u8>? part = encoded[k];
+				if (part != null) {
+					for (i64 bi = 0; bi < part.length; bi += 1) {
+						combined.push(part[bi]);
+					}
+				}
+			}
+			string formatted = !sp.emptyText.isEmpty ? sp.emptyText : "0";
+			if (!combined.isEmpty) {
+				MemoryRange<u8> buf = MemoryRange.allocate<u8>(combined.length);
+				for (i64 bi = 0; bi < combined.length; bi += 1) {
+					buf[bi] = combined[bi];
+				}
+				formatted = formatBytesDecimal(buf, sp.separator);
+			}
+			encodedCache[cacheKey] = formatted;
+			out.append(formatted);
+		} catch (ToolRefusal refErr) {
+			if (sp.emptyText.isEmpty) {
+				string what = refErr.words.length >= 2 ? refErr.words[1] : refErr.message();
+				diagnostics.push(f"{path}:1:1: error E0143: target '{sp.targetName}' doesn't support {what}");
+			}
+			out.append(!sp.emptyText.isEmpty ? sp.emptyText : "0");
+		}
+	}
+	out.append(definition.sliceFrom(cursor));
+	return (out.toString(), diagnostics);
+}

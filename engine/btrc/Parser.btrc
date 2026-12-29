@@ -195,7 +195,7 @@ public class SourceParser {
 		return (pk == TOK_NAME || pk == TOK_SYMBOL) && self.tokens.words[pos] == guard.marker;
 	}
 
-	private string expectedFor(TrieState state) {
+	public string expectedFor(TrieState state) {
 		string? k = state.kind;
 		if (k != null) {
 			return articleA(k);

@@ -1,0 +1,290 @@
+//! Data structures, state lattice, field helpers, and closure receiver tracing for `@closes` (`closes.py`, `releases.py:receivers`).
+
+import Btrcc.BtrdModel;
+import Btrcc.CheckerState;
+import Btrcc.CoreAst;
+import Btrcc.FlowHelpers;
+import Btrcc.Languages;
+import Btrcc.Layout;
+import Btrcc.Meta;
+import Btrcc.Reader;
+import Btrcc.Releases;
+import Btrcc.SymbolTable;
+import Btrcc.TypeTable;
+
+public const i32 CLOSES_CLOSED = 0;
+public const i32 CLOSES_STORED = 1;
+public const i32 CLOSES_ABSENT = 2;
+public const i32 CLOSES_OPEN = 3;
+public const i32 CLOSES_MAYBE = 4;
+public const i32 CLOSES_LENT = 5;
+
+public const string CLOSES_LOST = " before being overwritten";
+public const string CLOSES_FAILS = " if an error occurs";
+
+public class ClosesState {
+	public const i32 kind; // 0..5, or -1 when aliasing an owned field Local
+	public const Local? fieldRef;
+
+	public ClosesState(i32 kind, Local? fieldRef = null) {
+		self.kind = kind;
+		self.fieldRef = fieldRef;
+	}
+
+	public bool operator ==(ClosesState other) {
+		if (self.kind != other.kind) {
+			return false;
+		}
+		Local? a = self.fieldRef;
+		Local? b = other.fieldRef;
+		if (a == null && b == null) {
+			return true;
+		}
+		return a != null && b != null && a.uid == b.uid;
+	}
+
+	public bool isUnclosed() {
+		return self.kind == CLOSES_OPEN || self.kind == CLOSES_MAYBE;
+	}
+}
+
+public ClosesState joinClosesState(ClosesState a, ClosesState b, bool isOptional) {
+	if (a == b) {
+		return a;
+	}
+	if (a.kind < 0 || b.kind < 0) {
+		return ClosesState(CLOSES_CLOSED);
+	}
+	if (isOptional && ((a.kind == CLOSES_OPEN && b.kind == CLOSES_ABSENT) || (a.kind == CLOSES_ABSENT && b.kind == CLOSES_OPEN))) {
+		return ClosesState(CLOSES_OPEN);
+	}
+	bool aLentSet = a.kind == CLOSES_LENT || a.kind == CLOSES_ABSENT || a.kind == CLOSES_STORED;
+	bool bLentSet = b.kind == CLOSES_LENT || b.kind == CLOSES_ABSENT || b.kind == CLOSES_STORED;
+	if ((a.kind == CLOSES_LENT || b.kind == CLOSES_LENT) && aLentSet && bLentSet) {
+		return ClosesState(CLOSES_LENT);
+	}
+	bool aDone = a.kind == CLOSES_ABSENT || a.kind == CLOSES_STORED || a.kind == CLOSES_CLOSED;
+	bool bDone = b.kind == CLOSES_ABSENT || b.kind == CLOSES_STORED || b.kind == CLOSES_CLOSED;
+	if (aDone && bDone) {
+		return ClosesState((a.kind == CLOSES_CLOSED || b.kind == CLOSES_CLOSED) ? CLOSES_CLOSED : CLOSES_STORED);
+	}
+	return ClosesState(CLOSES_MAYBE);
+}
+
+/// Returns whether a type requires closing and whether it is optional (`ownership.py:closes_info`).
+public (bool, bool) closesTypeInfo(TypeTable types, string? name) {
+	if (name == null || name.isEmpty) {
+		return (false, false);
+	}
+	string pres = types.language.present(name);
+	bool isOpt = pres != name;
+	for t in types.chain(pres) {
+		for (i64 i = 0; i < t.functions.length; i += 1) {
+			for fn in t.functions.valueAt(i) {
+				if (fn.closes) {
+					return (true, isOpt);
+				}
+			}
+		}
+	}
+	return (false, isOpt);
+}
+
+/// Map of `@closes` field name -> field type for `typeName` (`closes.py:closing`).
+public Map<string, string> closingFieldsOf(TypeTable types, string? typeName) {
+	Map<string, string> out = {};
+	if (typeName == null || typeName.isEmpty) {
+		return out;
+	}
+	for each in types.chain(typeName) {
+		TypeShape? sh = each.shape;
+		if (sh == null) {
+			continue;
+		}
+		for f in sh.closing {
+			ShapeField? sf = each.fields[f];
+			out[f] = sf != null ? sf.typeName : "";
+		}
+	}
+	return out;
+}
+
+public Map<string, Local> ownClosingFields(Checker checker) {
+	Map<string, Local> out = {};
+	Local? obj = checker.objectLocal;
+	if (obj == null || checker.table.owner == null) {
+		return out;
+	}
+	Map<string, string> given = closingFieldsOf(checker.types, checker.table.owner);
+	for (i64 i = 0; i < given.length; i += 1) {
+		string nm = given.keyAt(i);
+		out[nm] = Local(f"{obj.text}.{nm}", given.valueAt(i), false, false, null, null, -1, null, true, null, -1000 - i);
+	}
+	return out;
+}
+
+public string unclosedMessage(Language lang, Core node, string tag, FnSig? getter, i64 at) {
+	string tname = node.typeName != null ? lang.spell(node.typeName || "") : "";
+	if (getter == null || at >= getter.parameters.length) {
+		return f"resource of type '{tname}' must be closed, stored, or returned";
+	}
+	string also = getter.isConstructor ? "and the field that keeps it " : "";
+	string then = getter.isConstructor ? "" : " and close it there";
+	string gshort = lastDotPart(getter.name);
+	return f"'{gshort}' doesn't close the '{tname}' that it gets here: mark its parameter {at + 1} {also}with '{tag}'{then}, or have the '{tname}' in a variable and close it";
+}
+
+public class ClosesHandlerFrame {
+	public Vector<(Map<Local, ClosesState>, Word)> errExits = [];
+	public Vector<(Map<Local, ClosesState>, Word)> retExits = [];
+	public Vector<(Map<Local, ClosesState>, Word)> brkExits = [];
+	public Vector<(Map<Local, ClosesState>, Word)> contExits = [];
+	public const bool hasFin;
+	public const i64 loopDepth;
+	public const Set<Local> outer;
+
+	public ClosesHandlerFrame(bool hasFin, i64 loopDepth, Set<Local> outer) {
+		self.hasFin = hasFin;
+		self.loopDepth = loopDepth;
+		self.outer = outer;
+	}
+}
+
+public class ClosesLoopFrame {
+	public const bool isLoop;
+	public const i64 depth;
+	public const Set<Local> outer;
+	public Vector<Map<Local, ClosesState>> brkExits = [];
+	public Vector<Map<Local, ClosesState>> contExits = [];
+
+	public ClosesLoopFrame(bool isLoop, i64 depth, Set<Local> outer) {
+		self.isLoop = isLoop;
+		self.depth = depth;
+		self.outer = outer;
+	}
+}
+
+public Map<Local, ClosesState> cloneClosesEnv(Map<Local, ClosesState> env) {
+	Map<Local, ClosesState> out = {};
+	for (i64 i = 0; i < env.length; i += 1) {
+		out[env.keyAt(i)] = env.valueAt(i);
+	}
+	return out;
+}
+
+public bool sameClosesEnv(Map<Local, ClosesState>? a, Map<Local, ClosesState>? b) {
+	if (a == null || b == null) {
+		return a == null && b == null;
+	}
+	if (a.length != b.length) {
+		return false;
+	}
+	for (i64 i = 0; i < a.length; i += 1) {
+		ClosesState? bv = b[a.keyAt(i)];
+		if (bv == null || !(a.valueAt(i) == bv)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+public Set<Local> envKeySet(Map<Local, ClosesState> env) {
+	Set<Local> out = Set<Local>();
+	for (i64 i = 0; i < env.length; i += 1) {
+		out.add(env.keyAt(i));
+	}
+	return out;
+}
+
+/// Traces which calls receive a closure (directly or via conversions/captures), or null if it escapes (`releases.py:receivers`).
+public class ClosureReceivers {
+	const Language language;
+	const Vector<Core> nodes;
+	Map<i64, Vector<(Core, Parameter, i64)>> aroundCore = {};
+	Map<Local, Vector<(Core, Parameter, i64)>> aroundLocal = {};
+
+	public ClosureReceivers(Language language, Core declaration) {
+		self.language = language;
+		self.nodes = everyNodesVal(CoreVal.Node(declaration));
+		for node in self.nodes {
+			Vector<CoreVal> vals = node.values || [];
+			for (i64 pi = 0; pi < node.feature.parameters.length && pi < vals.length; pi += 1) {
+				Parameter param = node.feature.parameters[pi];
+				if (param.has("declares")) {
+					continue;
+				}
+				Vector<CoreVal> items = asList(vals[pi]) || [vals[pi]];
+				for (i64 at = 0; at < items.length; at += 1) {
+					Core? ec = asCore(items[at]);
+					if (ec != null) {
+						Vector<(Core, Parameter, i64)>? lst = self.aroundCore[ec.id];
+						if (lst == null) {
+							self.aroundCore[ec.id] = [(node, param, at)];
+						} else {
+							lst.push((node, param, at));
+						}
+					} else {
+						Local? el = asLocal(items[at]);
+						if (el != null) {
+							Vector<(Core, Parameter, i64)>? lst = self.aroundLocal[el];
+							if (lst == null) {
+								self.aroundLocal[el] = [(node, param, at)];
+							} else {
+								lst.push((node, param, at));
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	public Vector<(Core, i64)>? findCore(Core closure) {
+		return self.findAround(self.aroundCore[closure.id] || [], null);
+	}
+
+	public Vector<(Core, i64)>? findLocal(Local closure) {
+		Vector<(Core, i64)>? found = self.findAround(self.aroundLocal[closure] || [], closure);
+		if (found == null) {
+			return null;
+		}
+		for node in self.nodes {
+			ClosureInfo? cl = node.closure;
+			if (cl != null && cl.captures.contains(closure)) {
+				Vector<(Core, i64)>? more = self.findCore(node);
+				if (more == null) {
+					return null;
+				}
+				for item in more {
+					found.push(item);
+				}
+			}
+		}
+		return found;
+	}
+
+	Vector<(Core, i64)>? findAround(Vector<(Core, Parameter, i64)> uses, Local? targetLocal) {
+		Vector<(Core, i64)> found = [];
+		for use in uses {
+			var (node, param, at) = use;
+			if (node.feature.callable == "apply" && param.takes == "value" && param.kind != (node.feature.variadic || "")) {
+				continue;
+			}
+			Local? v = variableOf(node, true);
+			bool isVarRead = targetLocal != null && v != null && v.uid == targetLocal.uid;
+			Vector<(Core, i64)>? more = null;
+			if (self.language.converts(node.feature) || isVarRead) {
+				more = self.findCore(node);
+			} else if (param.takes == "Arguments" && calledFn(node) != null) {
+				more = [(node, at)];
+			}
+			if (more == null) {
+				return null;
+			}
+			for item in more {
+				found.push(item);
+			}
+		}
+		return found;
+	}
+}

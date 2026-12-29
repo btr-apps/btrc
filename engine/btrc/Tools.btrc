@@ -1,0 +1,508 @@
+//! Built-in BTRC helper tools (`tools/*`) runner and persistent binary request client (`tools.py`).
+//!
+//! Speaks the `tools/tool-requests` LE32 framing protocol over stdin/stdout pipes to `tools/binder`,
+//! `tools/declaration-readers`, `tools/shader-writer`, `tools/packages`, `tools/declarations`,
+//! `tools/formatter`, and CLI tools (`tools/btrc-docs`, `tools/btrc-test`, `tools/btrc-editor`, `tools/btrc-dev`).
+
+import Library.Core.Bytes.{ByteReader, ByteWriter};
+import Library.Core.Data.{JSON, TOML};
+import Library.Core.Text.UTF8;
+import Library.Core.Time.Clock;
+import Library.Crypto.SHA256;
+import Library.System.{ChildPipe, Directory, Env, File, Path, Process};
+
+public class BuildError extends Error {
+	public const string code;
+
+	public BuildError(string code, string message) {
+		super(message);
+		self.code = code;
+	}
+}
+
+public class ToolRefusal extends Error {
+	public const Vector<string> words;
+
+	public ToolRefusal(Vector<string> words) {
+		super(string.join(words, ": "));
+		self.words = words;
+	}
+}
+
+void writeCompactJson(StringBuilder sb, JSONValue val) {
+	switch (val) {
+		case JSONValue.Null:
+			sb.append("null");
+		case JSONValue.Bool(b):
+			sb.append(b ? "true" : "false");
+		case JSONValue.Int(i):
+			sb.appendNumber(i);
+		case JSONValue.Number(_):
+			sb.append(JSON.stringify(val));
+		case JSONValue.Text(_):
+			sb.append(JSON.stringify(val));
+		case JSONValue.Array(items):
+			sb.appendByte('[');
+			for (i64 i = 0; i < items.length; i += 1) {
+				if (i > 0) {
+					sb.appendByte(',');
+				}
+				writeCompactJson(sb, items[i]);
+			}
+			sb.appendByte(']');
+		case JSONValue.Object(fields):
+			sb.appendByte('{');
+			Vector<string> keys = fields.keys();
+			keys.sort();
+			for (i64 i = 0; i < keys.length; i += 1) {
+				if (i > 0) {
+					sb.appendByte(',');
+				}
+				sb.append(JSON.stringify(JSONValue.Text(keys[i])));
+				sb.appendByte(':');
+				JSONValue? fv = fields[keys[i]];
+				if (fv != null) {
+					writeCompactJson(sb, fv);
+				} else {
+					sb.append("null");
+				}
+			}
+			sb.appendByte('}');
+	}
+}
+
+/// Canonical compact JSON serializer matching Python `json.dumps(val, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+public string compactJson(JSONValue val) {
+	StringBuilder sb = StringBuilder();
+	writeCompactJson(sb, val);
+	return sb.toString();
+}
+
+/// Canonical content hash of a JSON-serializable action key (matches `store.py` `key(*parts)`).
+public string actionKey(JSONValue parts) {
+	return SHA256.hashStringHex(compactJson(parts));
+}
+
+public string realPathOrNorm(string path) {
+	try {
+		return File.realPath(path);
+	} catch (Error err) {
+		return Path.normalize(path);
+	}
+}
+
+/// Returns the repo/installation root directory directly above `specDir`.
+public string repoRootOf(string specDir) {
+	return Path.parent(realPathOrNorm(specDir));
+}
+
+/// Store used for built tools: `BTRC_TOOL_STORE` if set, otherwise `store`.
+public string toolStoreOf(string store) {
+	string envStore = Env.get("BTRC_TOOL_STORE") || "";
+	return realPathOrNorm(!envStore.isEmpty ? envStore : store);
+}
+
+void collectToolSourceFiles(string dir, string root, Vector<string> out) {
+	if (!File.exists(dir)) {
+		return;
+	}
+	Vector<DirEntry> entries = Directory.list(dir);
+	entries.sortBy((DirEntry a, DirEntry b) => a.name < b.name ? -1 : (a.name == b.name ? 0 : 1));
+	for e in entries {
+		if (dir == root && e.name == "build") {
+			continue;
+		}
+		string full = Path.join(dir, e.name);
+		if (e.isDirectory && !e.isSymlink) {
+			collectToolSourceFiles(full, root, out);
+		} else if (e.isFile) {
+			out.push(full);
+		}
+	}
+}
+
+/// All files belonging to the named `tools/*` packages (or all tools when `names` is empty).
+public Vector<string> toolFiles(string repoRoot, Vector<string> names = []) {
+	string folder = Path.join(repoRoot, "tools");
+	if (!File.exists(folder)) {
+		return [];
+	}
+	Vector<DirEntry> entries = Directory.list(folder);
+	entries.sortBy((DirEntry a, DirEntry b) => a.name < b.name ? -1 : (a.name == b.name ? 0 : 1));
+	Vector<string> out = [];
+	for e in entries {
+		if (!e.isDirectory) {
+			continue;
+		}
+		if (!names.isEmpty && !names.contains(e.name)) {
+			continue;
+		}
+		string sub = Path.join(folder, e.name);
+		collectToolSourceFiles(sub, sub, out);
+	}
+	return out;
+}
+
+/// Atomically writes a directory of relative-path files into `place` if not already present.
+public void keepDirectory(string place, Map<string, MemoryRange<u8>> files) {
+	if (File.exists(place)) {
+		return;
+	}
+	string parent = Path.parent(place);
+	Directory.createAll(parent);
+	string staging = Path.join(parent, f".tool_stage_{Process.pid()}_{Clock.monotonicNanos()}");
+	Directory.createAll(staging);
+	try {
+		string made = Path.join(staging, "made");
+		Directory.createAll(made);
+		for (i64 i = 0; i < files.length; i += 1) {
+			string rel = files.keyAt(i);
+			MemoryRange<u8> data = files.valueAt(i);
+			for part in rel.split("/") {
+				if (part.isEmpty || part == "." || part == "..") {
+					throw Error(f"unsafe package path: {rel}");
+				}
+			}
+			string dest = Path.join(made, rel);
+			Directory.createAll(Path.parent(dest));
+			File.writeBytes(dest, data);
+		}
+		if (!File.exists(place)) {
+			try {
+				File.rename(made, place);
+			} catch (Error err) {
+				if (!File.exists(place)) {
+					throw err;
+				}
+			}
+		}
+	} finally {
+		if (File.exists(staging)) {
+			Directory.removeAll(staging);
+		}
+	}
+}
+
+/// Computes the tool directory key matching `tools.py`: `key("tools", sorted((rel, sha256) ...))`.
+public (string, Map<string, MemoryRange<u8>>) toolsSnapshot(string repoRoot) {
+	string folder = Path.join(repoRoot, "tools");
+	Vector<string> paths = toolFiles(repoRoot);
+	Map<string, MemoryRange<u8>> files = {};
+	Vector<(string, string)> digestPairs = [];
+	for p in paths {
+		string rel = Path.relativeTo(p, folder).replace("\\", "/");
+		MemoryRange<u8> data = File.readBytes(p);
+		files[rel] = data;
+		digestPairs.push((rel, SHA256.hashHex(data)));
+	}
+	digestPairs.sortBy((a, b) => {
+		var (pa, _) = a;
+		var (pb, _) = b;
+		return pa < pb ? -1 : (pa == pb ? 0 : 1);
+	});
+	Vector<JSONValue> pairArr = [];
+	for pair in digestPairs {
+		var (rel, dig) = pair;
+		pairArr.push(JSONValue.Array([JSONValue.Text(rel), JSONValue.Text(dig)]));
+	}
+	string k = actionKey(JSONValue.Array([JSONValue.Text("tools"), JSONValue.Array(pairArr)]));
+	return (k, files);
+}
+
+string hostOsFolder() {
+	string os = PlatformInfo.current().os;
+	if (os == "darwin") {
+		return "macos";
+	}
+	return os;
+}
+
+string toolPackageBinName(string toolPkgDir, string fallback) {
+	string manifestPath = Path.join(toolPkgDir, "btrc.toml");
+	if (File.exists(manifestPath)) {
+		try {
+			Map<string, TOMLValue> data = TOML.parse(File.readText(manifestPath));
+			TOMLValue? pkgVal = data["package"];
+			Map<string, TOMLValue>? pkgTbl = pkgVal != null ? TOML.asTable(pkgVal) : null;
+			TOMLValue? nameVal = pkgTbl != null ? pkgTbl["name"] : null;
+			string? nm = nameVal != null ? TOML.asString(nameVal) : null;
+			if (nm != null && !nm.isEmpty) {
+				return nm;
+			}
+		} catch (Error ignore) {}
+	}
+	return fallback;
+}
+
+string? findBuiltToolBin(string toolPkgDir, string name) {
+	string binName = toolPackageBinName(toolPkgDir, name);
+	string suffix = PlatformInfo.current().exeSuffix;
+	string os = hostOsFolder();
+	Vector<string> candidates = [
+		Path.joinAll([toolPkgDir, "build", "bin", f"{os}-release", f"{binName}{suffix}"]),
+		Path.joinAll([toolPkgDir, "build", "bin", os, f"{binName}{suffix}"]),
+		Path.joinAll([toolPkgDir, "build", "bin", f"{binName}{suffix}"]),
+		Path.joinAll([toolPkgDir, "build", f"{os}-release", "bin", f"{binName}{suffix}"]),
+		Path.joinAll([toolPkgDir, "build", os, "bin", f"{binName}{suffix}"]),
+	];
+	for c in candidates {
+		if (File.exists(c) && File.info(c).isFile) {
+			return c;
+		}
+	}
+	return null;
+}
+
+/// Resolves or builds `tools/<name>` for the host computer (mirrors `tools.py:tool`).
+public string resolveTool(string specDir, string store, string name) {
+	string root = repoRootOf(specDir);
+	string suffix = PlatformInfo.current().exeSuffix;
+	string prebuilt = Path.joinAll([root, "built", f"{name}{suffix}"]);
+	if (File.exists(prebuilt) && File.info(prebuilt).isFile) {
+		return prebuilt;
+	}
+	string tstore = toolStoreOf(store);
+	string envTool = Env.get("BTRC_TOOL") || "";
+	Vector<string> wants = [];
+	for w in envTool.split(" ") {
+		if (!w.isEmpty) {
+			wants.push(w);
+		}
+	}
+	if (wants.contains(name)) {
+		string last = wants[wants.length - 1];
+		throw BuildError("E0900", f"tools/{last} can't be built from a package that needs tools/{name}");
+	}
+	var (snapKey, files) = toolsSnapshot(root);
+	string home = Path.joinAll([tstore, "tools", snapKey]);
+	if (!File.exists(home)) {
+		keepDirectory(home, files);
+	}
+	string toolPkg = Path.join(home, name);
+	string? existing = findBuiltToolBin(toolPkg, name);
+	if (existing != null) {
+		return existing;
+	}
+	// Build `tools/<name>` in a child process of this `btrcc` binary with `BTRC_TOOL` set so
+	// `tools/tool-requests` uses its pre-generated `.binding` file and never recurses into `binder`.
+	Map<string, string> childEnv = Env.all();
+	childEnv.remove("SDKROOT");
+	if (Process.findExecutable("cc") != null) {
+		childEnv.remove("BTRC_CC");
+		childEnv.remove("BTRC_AR");
+	}
+	Vector<string> nextWants = wants.clone();
+	nextWants.push(name);
+	childEnv["BTRC_TOOL"] = string.join(nextWants, " ");
+	string selfExe = Process.executablePath();
+	Vector<string> buildArgs = [
+		"build",
+		toolPkg,
+		"--spec",
+		realPathOrNorm(specDir),
+		"--store",
+		tstore,
+		"--profile",
+		"release",
+	];
+	ProcessOutput made = Process.run(selfExe, buildArgs, env = childEnv, inheritEnv = false);
+	if (!made.isSuccess) {
+		throw BuildError("E0900", f"tools/{name} can't be built:\n{made.stderr.trim()}");
+	}
+	string? builtBin = findBuiltToolBin(toolPkg, name);
+	if (builtBin != null) {
+		return builtBin;
+	}
+	string printed = made.stdout.trim();
+	if (!printed.isEmpty && File.exists(printed)) {
+		return printed;
+	}
+	throw BuildError("E0900", f"tools/{name} built without producing an executable");
+}
+
+MemoryRange<u8> readExactPipe(ChildPipe pipe, i64 count) {
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(count);
+	i64 have = 0;
+	while (have < count) {
+		i64 got = pipe.read(buf.sliceFrom(have));
+		if (got <= 0) {
+			return buf.sliceTo(have);
+		}
+		have += got;
+	}
+	return buf;
+}
+
+i64? readU32Pipe(ChildPipe pipe) {
+	MemoryRange<u8> hdr = readExactPipe(pipe, 4);
+	if (hdr.length < 4) {
+		return null;
+	}
+	return i64(ByteReader(hdr).readU32LE());
+}
+
+MemoryRange<u8> encodeRequest(Vector<MemoryRange<u8>> parts) {
+	ByteWriter bw = ByteWriter();
+	bw.writeU32LE(u32(parts.length));
+	for p in parts {
+		bw.writeU32LE(u32(p.length));
+		bw.writeBytes(p);
+	}
+	return bw.toMemoryRange();
+}
+
+/// Manages persistent tool subprocesses for a build session (mirrors `tools.py:OPEN`/`ask`).
+public class ToolSession {
+	private const string specDir;
+	private const string storeDir;
+	private ChildProcess? binderProc = null;
+	private ChildProcess? readersProc = null;
+	private ChildProcess? shaderProc = null;
+	private ChildProcess? packagesProc = null;
+	private ChildProcess? declsProc = null;
+
+	public ToolSession(string specDir, string storeDir) {
+		self.specDir = specDir;
+		self.storeDir = storeDir;
+	}
+
+	private Vector<MemoryRange<u8>> exchangeOn(ChildProcess active, string name, Vector<MemoryRange<u8>> parts) {
+		Vector<MemoryRange<u8>> answer = [];
+		bool failed = false;
+		try {
+			active.input.writeAll(encodeRequest(parts));
+			i64? count = readU32Pipe(active.output);
+			if (count == null) {
+				failed = true;
+			} else {
+				for (i64 i = 0; i < count; i += 1) {
+					i64? sz = readU32Pipe(active.output);
+					if (sz == null) {
+						failed = true;
+						break;
+					}
+					MemoryRange<u8> part = readExactPipe(active.output, sz);
+					if (part.length < sz) {
+						failed = true;
+						break;
+					}
+					answer.push(part);
+				}
+			}
+		} catch (Error err) {
+			failed = true;
+		}
+		if (failed || answer.isEmpty) {
+			string stderrText = "";
+			try {
+				MemoryRange<u8> errBuf = MemoryRange.allocate<u8>(8192);
+				i64 n = active.errors.read(errBuf);
+				if (n > 0) {
+					stderrText = UTF8.decodeLossy(errBuf.sliceTo(n)).trim();
+				}
+			} catch (Error ignore) {}
+			throw BuildError("E0900", f"tools/{name} ended before it answered: {stderrText}");
+		}
+		if (answer[0].length > 0) {
+			Vector<string> words = [];
+			for part in answer {
+				words.push(UTF8.decodeLossy(part));
+			}
+			throw ToolRefusal(words);
+		}
+		Vector<MemoryRange<u8>> result = [];
+		for (i64 i = 1; i < answer.length; i += 1) {
+			result.push(answer[i]);
+		}
+		return result;
+	}
+
+	/// Sends one framed binary request to `tools/<name>` and returns its answer parts.
+	public Vector<MemoryRange<u8>> ask(string name, Vector<MemoryRange<u8>> parts) {
+		if (name == "binder") {
+			if (self.binderProc == null) {
+				self.binderProc = Process.spawn(resolveTool(self.specDir, self.storeDir, name), [], pipes = true, errors = ChildErrors.Piped);
+			}
+			ChildProcess? p = self.binderProc;
+			if (p != null) {
+				try {
+					return self.exchangeOn(p, name, parts);
+				} catch (BuildError err) {
+					self.binderProc?.close();
+					self.binderProc = null;
+					throw err;
+				}
+			}
+		} else if (name == "declaration-readers") {
+			if (self.readersProc == null) {
+				self.readersProc = Process.spawn(resolveTool(self.specDir, self.storeDir, name), [], pipes = true, errors = ChildErrors.Piped);
+			}
+			ChildProcess? p = self.readersProc;
+			if (p != null) {
+				try {
+					return self.exchangeOn(p, name, parts);
+				} catch (BuildError err) {
+					self.readersProc?.close();
+					self.readersProc = null;
+					throw err;
+				}
+			}
+		} else if (name == "shader-writer") {
+			if (self.shaderProc == null) {
+				self.shaderProc = Process.spawn(resolveTool(self.specDir, self.storeDir, name), [], pipes = true, errors = ChildErrors.Piped);
+			}
+			ChildProcess? p = self.shaderProc;
+			if (p != null) {
+				try {
+					return self.exchangeOn(p, name, parts);
+				} catch (BuildError err) {
+					self.shaderProc?.close();
+					self.shaderProc = null;
+					throw err;
+				}
+			}
+		} else if (name == "packages") {
+			if (self.packagesProc == null) {
+				self.packagesProc = Process.spawn(resolveTool(self.specDir, self.storeDir, name), [], pipes = true, errors = ChildErrors.Piped);
+			}
+			ChildProcess? p = self.packagesProc;
+			if (p != null) {
+				try {
+					return self.exchangeOn(p, name, parts);
+				} catch (BuildError err) {
+					self.packagesProc?.close();
+					self.packagesProc = null;
+					throw err;
+				}
+			}
+		} else if (name == "declarations") {
+			if (self.declsProc == null) {
+				self.declsProc = Process.spawn(resolveTool(self.specDir, self.storeDir, name), [], pipes = true, errors = ChildErrors.Piped);
+			}
+			ChildProcess? p = self.declsProc;
+			if (p != null) {
+				try {
+					return self.exchangeOn(p, name, parts);
+				} catch (BuildError err) {
+					self.declsProc?.close();
+					self.declsProc = null;
+					throw err;
+				}
+			}
+		}
+		ChildProcess oneShot = Process.spawn(resolveTool(self.specDir, self.storeDir, name), [], pipes = true, errors = ChildErrors.Piped);
+		try {
+			return self.exchangeOn(oneShot, name, parts);
+		} finally {
+			oneShot.close();
+		}
+	}
+
+	@closes @noThrow public void close() {
+		self.binderProc?.close();
+		self.readersProc?.close();
+		self.shaderProc?.close();
+		self.packagesProc?.close();
+		self.declsProc?.close();
+	}
+}
