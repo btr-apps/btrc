@@ -289,9 +289,9 @@ void drag(UISession session, DragPhase phase, f64 distance) {
 
 @test void panesOpenCloseAndFollowTheirDivider() {
 	Test.prints([
-		"list: 0 0 240 400", "stage: 245 0 470 400", "facts: 720 0 280 400", "stage alone: 0 0 1000 400",
-		"stage again: 245 0 470 400", "wider: 0 0 340 400", "as wide as the stage allows: 0 0 410 400",
-		"least stage: 415 0 300 400", "taken back: 0 0 240 400", "kept 300", "narrowest: 0 0 160 400",
+		"list: 0 0 240 400", "stage: 241 0 478 400", "facts: 720 0 280 400", "stage alone: 0 0 1000 400",
+		"stage again: 241 0 478 400", "wider: 0 0 340 400", "as wide as the stage allows: 0 0 418 400",
+		"least stage: 419 0 300 400", "taken back: 0 0 240 400", "kept 300", "narrowest: 0 0 160 400",
 		"no pane: refused", "nothing fills the rest: refused", "two directions: refused", "size below min: refused",
 	]);
 	UISession session = UISession.headless(1000, 400, 120.0);

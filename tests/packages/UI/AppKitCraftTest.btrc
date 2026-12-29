@@ -22,7 +22,7 @@ import Library.UI.Items.ItemLayout;
 import Library.UI.Layout.LayoutAlign;
 import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.Session;
+import Library.UI.Tree.{NodeExtras, Session};
 import Library.UI.View.{Axis, Pane, UI, View, Window};
 
 Image captureAppKit(UISession session) {
@@ -296,6 +296,195 @@ i64 countNonBackground(Image img, Color bg) {
 				ses.sync();
 				Image opaqueShot = captureAppKit(ses);
 				maybeSaveCapture(opaqueShot, "showcase-opaque-dark.png");
+			} finally {
+				ses.close();
+			}
+		} finally {
+			be.close();
+		}
+	} finally {
+		win.close();
+	}
+}
+
+f64 relativeLuminance(Color c) {
+	f64 r = f64(c.r) / 255.0;
+	f64 g = f64(c.g) / 255.0;
+	f64 b = f64(c.b) / 255.0;
+	f64 rl = r <= 0.03928 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+	f64 gl = g <= 0.03928 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+	f64 bl = b <= 0.03928 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+	return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+}
+
+f64 wcagContrast(Color a, Color b) {
+	f64 la = relativeLuminance(a);
+	f64 lb = relativeLuminance(b);
+	f64 hi = Math.max(la, lb);
+	f64 lo = Math.min(la, lb);
+	return (hi + 0.05) / (lo + 0.05);
+}
+
+bool isInkPixel(Color px, Color bg, i64 minDelta) {
+	i64 dr = Math.abs(i64(px.r) - i64(bg.r));
+	i64 dg = Math.abs(i64(px.g) - i64(bg.g));
+	i64 db = Math.abs(i64(px.b) - i64(bg.b));
+	return Math.max(dr, Math.max(dg, db)) >= minDelta;
+}
+
+/// Measures the largest horizontal interior ink-free gap (in points) between clusters inside a button rect,
+/// plus the left and right margins (in points) from button interior edges to the outer ink pixels.
+(f64, f64, f64) measureButtonIconTitleMetrics(Image shot, Rect r, f64 scale) {
+	i64 x0 = i64(Math.round((r.x + 6.0) * scale));
+	i64 x1 = i64(Math.round((r.right - 6.0) * scale));
+	i64 y0 = i64(Math.round((r.y + 5.0) * scale));
+	i64 y1 = i64(Math.round((r.bottom - 5.0) * scale));
+	// Sample button interior background at top-center just inside the bezel.
+	Color bg = shot.colorAt(x0 + 2, y0);
+	i64 firstInk = -1;
+	i64 lastInk = -1;
+	i64 maxGapPx = 0;
+	i64 curGapPx = 0;
+	bool sawInk = false;
+	for (i64 x = x0; x < x1; x += 1) {
+		bool colHasInk = false;
+		for (i64 y = y0; y < y1; y += 1) {
+			if (isInkPixel(shot.colorAt(x, y), bg, 45)) {
+				colHasInk = true;
+				break;
+			}
+		}
+		if (colHasInk) {
+			if (firstInk < 0) {
+				firstInk = x;
+			}
+			lastInk = x;
+			if (sawInk && curGapPx > maxGapPx) {
+				maxGapPx = curGapPx;
+			}
+			curGapPx = 0;
+			sawInk = true;
+		} else if (sawInk) {
+			curGapPx += 1;
+		}
+	}
+	f64 leftMarginPt = firstInk >= 0 ? f64(firstInk - i64(Math.round(r.x * scale))) / scale : -1.0;
+	f64 rightMarginPt = lastInk >= 0 ? f64(i64(Math.round(r.right * scale)) - lastInk) / scale : -1.0;
+	return (f64(maxGapPx) / scale, leftMarginPt, rightMarginPt);
+}
+
+/// Measures the maximum contrast ratio of rendered chevron pixels inside a disclosure rect against its background.
+(f64, Color, Color) measureDisclosureContrast(Image shot, Rect r, f64 scale) {
+	i64 x0 = i64(Math.round((r.x + 1.0) * scale));
+	i64 x1 = i64(Math.round((r.right - 1.0) * scale));
+	i64 y0 = i64(Math.round((r.y + 1.0) * scale));
+	i64 y1 = i64(Math.round((r.bottom - 1.0) * scale));
+	Color bg = shot.colorAt(Math.max(0, x0 - 2), y0);
+	f64 best = 1.0;
+	Color bestPx = bg;
+	for (i64 y = y0; y < y1; y += 1) {
+		for (i64 x = x0; x < x1; x += 1) {
+			Color px = shot.colorAt(x, y);
+			f64 ratio = wcagContrast(px, bg);
+			if (ratio > best) {
+				best = ratio;
+				bestPx = px;
+			}
+		}
+	}
+	return (best, bestPx, bg);
+}
+
+@test void liveAppKitButtonSplitAndDisclosureCraft() {
+	Test.needs(TestNeed.Window);
+	f64 w = 720.0;
+	f64 h = 400.0;
+	AppKitWindow win = AppKitWindow.create("CraftAudit", ThemeMode.Light);
+	try {
+		win.setContentSize(w, h);
+		win.show();
+		AppKitBackend be = AppKitBackend(ThemeMode.Light);
+		try {
+			be.attachWindow(win);
+			UISession ses = UISession.withBackend(be, w, h, 120.0, be, ThemeMode.Light, 2.0, 256, true);
+			try {
+				be.attachSession(ses);
+				Command enhanceCmd = ses.commands.action("photo.enhance", "Auto Enhance", () => {});
+				Command accentCmd = ses.commands.action("photo.apply", "Apply Look", () => {});
+				State<bool> secOpen = State(true);
+				Color darkCanvas = Color(30, 30, 34, 255);
+
+				View plainBtn = UI.button(enhanceCmd).icon(IconKind.Star).width(163.0).id("audit.btn.plain");
+				View accentBtn = UI.button(accentCmd).icon(IconKind.Star).width(163.0).background(Ink.Accent).color(Ink.AccentForeground).id("audit.btn.accent");
+				View discSection = UI.disclosure("Exposure", UI.label("Slider row"), secOpen).id("audit.disc");
+
+				View canvasPane = UI.column([UI.spacer()], gap = 0.0).ownBackground(darkCanvas).grow().id("audit.canvas");
+				View inspectorPane = UI.column([plainBtn, accentBtn, discSection], gap = 12.0).pad(16.0).id("audit.inspector");
+
+				View body = UI.split([
+					UI.pane(canvasPane, PaneRole.Content, min = 200.0),
+					UI.pane(inspectorPane, PaneRole.Inspector, size = 240.0, min = 200.0),
+				]);
+				UI.window("CraftAudit", w, h).body(body).mount(ses.host);
+				ses.sync();
+
+				Image lightShot = captureAppKit(ses);
+				maybeSaveCapture(lightShot, "audit-light.png");
+				f64 scale = f64(lightShot.width) / w;
+
+				// 1. Wide NSButton icon + title centering: gap between icon and title <= 10pt, balanced margins.
+				Rect plainRect = ses.host.layout.frame.rectOf(ses.tree, plainBtn.handle) || Rect();
+				var (plainGap, plainL, plainR) = measureButtonIconTitleMetrics(lightShot, plainRect, scale);
+				Rect accentRect = ses.host.layout.frame.rectOf(ses.tree, accentBtn.handle) || Rect();
+				var (accentGap, accentL, accentR) = measureButtonIconTitleMetrics(lightShot, accentRect, scale);
+
+				// 2. Flush Split divider: zero bright window-background bleed pixels between dark canvas and 1pt hairline.
+				Rect canvasRect = ses.host.layout.frame.rectOf(ses.tree, canvasPane.handle) || Rect();
+				Rect inspRect = ses.host.layout.frame.rectOf(ses.tree, inspectorPane.handle) || Rect();
+				Rect divRect = ses.host.layout.frame.rectOf(ses.tree, ses.tree.findByTag("audit.inspector.divider")) || Rect();
+				i64 midY = i64(Math.round((h * 0.5) * scale));
+				i64 seamStartPx = i64(Math.round((canvasRect.right - 2.0) * scale));
+				i64 seamEndPx = i64(Math.round((inspRect.x + 2.0) * scale));
+				i64 bleedCols = 0;
+				for (i64 x = seamStartPx; x < seamEndPx; x += 1) {
+					Color px = lightShot.colorAt(x, midY);
+					// A raw Light-mode window-background bleed stripe has high brightness (> 235) BEFORE the inspector pane.
+					if (x < i64(Math.round(divRect.right * scale)) && px.r > 235 && px.g > 235 && px.b > 235) {
+						bleedCols += 1;
+					}
+				}
+				// Hit-testing ±2pt around the 1pt hairline still hits the divider and exposes ResizeSideways cursor.
+				Handle<View> hitLeft = ses.host.hitTest(divRect.x - 1.5, h * 0.5);
+				Handle<View> hitRight = ses.host.hitTest(divRect.right + 1.5, h * 0.5);
+
+				// 3. Light-mode disclosure chevron contrast >= 4.5:1.
+				Handle<View> discOpener = Handle();
+				Handle<View> discRoot = ses.tree.findByTag("audit.disc");
+				Handle<View> firstRow = ses.tree.firstChildOf(discRoot);
+				if (!firstRow.isNone) {
+					discOpener = ses.tree.firstChildOf(firstRow);
+				}
+				Rect discRect = ses.host.layout.frame.rectOf(ses.tree, discOpener) || Rect();
+				var (lightContrast, lightPx, lightBg) = measureDisclosureContrast(lightShot, discRect, scale);
+
+				// Also measure Dark-mode disclosure chevron contrast.
+				ses.dispatchEvent(UISyntheticEvent.SetTheme(ThemeMode.Dark));
+				ses.sync();
+				Image darkShot = captureAppKit(ses);
+				maybeSaveCapture(darkShot, "audit-dark.png");
+				var (darkContrast, darkPx, darkBg) = measureDisclosureContrast(darkShot, discRect, scale);
+
+				string summary = f"plain(gap={plainGap} L={plainL} R={plainR}) accent(gap={accentGap} L={accentL} R={accentR}) div(w={divRect.width} bleed={bleedCols} canvasR={canvasRect.right} div={divRect.x}..{divRect.right} inspX={inspRect.x}) discLight({lightContrast}:1 px={lightPx} bg={lightBg}) discDark({darkContrast}:1 px={darkPx} bg={darkBg})";
+				Expect.isTrue(plainGap <= 10.0, f"plain button icon-title gap must be <= 10pt | {summary}");
+				Expect.isTrue(Math.abs(plainL - plainR) <= 8.0, f"plain button margins must be centered | {summary}");
+				Expect.isTrue(accentGap <= 10.0, f"accent button icon-title gap must be <= 10pt | {summary}");
+				Expect.isTrue(Math.abs(accentL - accentR) <= 8.0, f"accent button margins must be centered | {summary}");
+				Expect.equal(divRect.width, 1.0, f"split divider layout width must be 1pt flush | {summary}");
+				Expect.equal(bleedCols, 0, f"zero white bleed columns between dark canvas and split hairline | {summary}");
+				Expect.isTrue(cursorEquals(effectiveCursorOf(ses.tree, hitLeft), Cursor.ResizeSideways), f"hitTest 1.5pt left of hairline hits split divider | {summary}");
+				Expect.isTrue(cursorEquals(effectiveCursorOf(ses.tree, hitRight), Cursor.ResizeSideways), f"hitTest 1.5pt right of hairline hits split divider | {summary}");
+				Expect.isTrue(lightContrast >= 4.5, f"Light disclosure chevron contrast must be >= 4.5:1 | {summary}");
+				Expect.isTrue(darkContrast >= 4.5, f"Dark disclosure chevron contrast must be >= 4.5:1 | {summary}");
 			} finally {
 				ses.close();
 			}

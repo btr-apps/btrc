@@ -647,11 +647,13 @@ public class ControlHost {
 				Rect place = fr.rectAtSlot(slot);
 				Size size = self.motions.sizeNow(slot, Size(place.width, place.height));
 				self.backend.arrangeNode(h, place.x, place.y, size.width, size.height);
-				Canvas? drawing = self.tree.drawingOf(h);
-				if (drawing != null && drawing.size.peek() != size) {
-					drawing.size.value = size;
+				if (self.tree.isValid(h)) {
+					Canvas? drawing = self.tree.drawingOf(h);
+					if (drawing != null && drawing.size.peek() != size) {
+						drawing.size.value = size;
+					}
+					self.motions.showShift(self, slot, h);
 				}
-				self.motions.showShift(self, slot, h);
 			}
 		}
 	}

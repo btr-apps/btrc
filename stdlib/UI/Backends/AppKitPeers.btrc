@@ -210,7 +210,7 @@ void refreshPeerColors(HandleMap<View, NodePeer> peers, AppKitColors colors, Vie
 		} else if (peer.kind == ControlKind.SegmentedControl) {
 			tintControl(peer.kind, peer.view, colors.ownOf(Ink.Accent), colors.currentMode);
 		} else if (peer.kind == ControlKind.Disclosure) {
-			NSButton_setContentTintColor(peer.view, nsColorOf(colors.colorOf(Ink.TextSecondary)));
+			NSButton_setContentTintColor(peer.view, disclosureTintColor(colors));
 		} else if (peer.kind == ControlKind.Button && tree != null && tree.isValid(node) && tree.isChecked(node)) {
 			syncControlVisualProps(tree, node, peer.kind, peer.view, PROP_BIT_CHECKED | PROP_BIT_BACKGROUND | PROP_BIT_FOREGROUND, colors, peer.content, null, lessTransparency, moreContrast);
 		}

@@ -93,6 +93,9 @@ class NodeHandlers {
 	/// Minimum extent declared by a split pane on this node, and its split axis (for automatic window minimum size).
 	f64 paneMin = 0.0;
 	Axis? paneAxis = null;
+	/// Extra pointer hit-test slop around the node's layout rect (e.g. ±2pt grab zone on a 1pt flush split hairline).
+	f64 hitSlopX = 0.0;
+	f64 hitSlopY = 0.0;
 	/// Direct raw input handler installed by `View.input(...)`.
 	@ui Function<void(InputEvent)>? rawInput = null;
 

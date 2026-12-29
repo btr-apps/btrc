@@ -14,9 +14,9 @@ import Library.UI.Layout.LayoutAlign;
 import Library.UI.View.{Axis, PaneFit};
 import Library.UI.View.View;
 
-/// How wide the part of a divider is that a person can grab, and the empty part on each side of its line.
-const f64 DIVIDER_SIZE = 5.0;
-const f64 DIVIDER_MARGIN = 2.0;
+/// Width of the visible split hairline track (1pt flush between panes), and symmetric pointer grab slop (±2pt = 5pt hit target).
+const f64 DIVIDER_SIZE = 1.0;
+const f64 DIVIDER_GRAB_SLOP = 2.0;
 const f64 DIVIDER_KEY_STEP = 12.0;
 const f64 DIVIDER_KEY_LARGE_STEP = 48.0;
 
@@ -157,14 +157,15 @@ View divider(Pane pane, Pane filling, View fillingView, bool across, bool isAfte
 	}).id(pane.view.tag.isEmpty ? "" : f"{pane.view.tag}.divider.handle");
 	return View(ControlKind.Grid, [line]).with((host, node) => {
 		host.tree.setAlign(node, LayoutAlign.Stretch);
+		host.tree.setZIndex(node, 1);
 		setCursor(host.tree, node, shape);
-		if (across) {
-			f64 trail = DIVIDER_SIZE - 1.0;
-			host.tree.setPadding(node, isAfter ? trail : 0.0, 0.0, isAfter ? 0.0 : trail, 0.0);
-		} else {
-			f64 trail = DIVIDER_SIZE - 1.0;
-			host.tree.setPadding(node, 0.0, isAfter ? trail : 0.0, 0.0, isAfter ? 0.0 : trail);
-		}
+		NodeHandlers h = host.handlersFor(node);
+		h.hitSlopX = across ? DIVIDER_GRAB_SLOP : 0.0;
+		h.hitSlopY = across ? 0.0 : DIVIDER_GRAB_SLOP;
+		host.bind(node, (live) => {
+			f64 pad = Math.max(0.0, (pane.lineSize.value - 1.0) * 0.5);
+			live.tree.setPadding(node, across ? pad : 0.0, across ? 0.0 : pad, across ? pad : 0.0, across ? 0.0 : pad);
+		});
 		host.onDragged(node, (_node, drag) => {
 			ControlHost? live = @weak(host);
 			if (live == null) {

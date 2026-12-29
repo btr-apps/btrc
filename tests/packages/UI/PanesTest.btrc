@@ -36,9 +36,9 @@ void resizeTo(UISession session, i64 width) {
 
 @test void aNarrowWindowClosesTheInspectorAndThenTheSidebar() {
 	Test.prints([
-		"900: 0+240, 245+410, 660+240", "700: 0+240, 245+300, 550+150", "620: 0+165, 170+300, 475+145", "600: 0+240, 245+355, closed", "false",
+		"900: 0+240, 241+418, 660+240", "700: 0+240, 241+300, 542+158", "620: 0+173, 174+300, 475+145", "600: 0+240, 241+359, closed", "false",
 		"400: closed, 0+400, closed", "200: closed, 0+200, closed", "sidebar opened: 0+400, closed, closed", "closed again: closed, 0+400, closed",
-		"900 again: closed, 0+655, 660+240", "0 objects",
+		"900 again: closed, 0+659, 660+240", "0 objects",
 	]);
 	UISession session = UISession.headless(900, 400, 120.0);
 	try {

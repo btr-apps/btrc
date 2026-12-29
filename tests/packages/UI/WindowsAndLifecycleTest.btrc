@@ -182,7 +182,7 @@ class WindowTestApp implements IUIApplication, IUIStayAlive {
 }
 
 @test void splitPlacesDividerAtDisplayHinge() {
-	Test.prints(["folded: side=390 div=390..410 content=410..800", "flat: side=240 div=240..245"]);
+	Test.prints(["folded: side=390 div=390..410 content=410..800", "flat: side=240 div=240..241"]);
 	UISession session = UISession.headless(800, 600, 60.0);
 	try {
 		View side = UI.label("Left").id("side");
