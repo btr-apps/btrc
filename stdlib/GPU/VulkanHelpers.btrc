@@ -103,6 +103,7 @@ const i32 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER = 6;
 const i32 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7;
 const i32 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC = 8;
 const i32 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC = 9;
+const i32 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR = 1000150000;
 const u32 VK_COMMAND_POOL_CREATE_TRANSIENT_BIT = 1;
 const i32 VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0;
 const u32 VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 1;
@@ -281,9 +282,9 @@ struct VkUse {
 	return isDepth(fmt) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 }
 
-/// Bytes per texel in a buffer that a copy of `toVkSingleAspect(fmt)` reads or writes.
+/// Bytes per texel (or compression block) in a buffer that a copy of `toVkSingleAspect(fmt)` reads or writes.
 @inline @realtime i64 vkCopyTexelBytes(GPUFormat fmt) {
-	return isDepth(fmt) ? 4 : bytesPerPixel(fmt);
+	return isDepth(fmt) ? 4 : bytesPerBlock(fmt);
 }
 
 /// A `u32` device limit as a positive `i32`: "no limit" values become the largest `i32`.

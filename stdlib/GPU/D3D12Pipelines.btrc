@@ -175,6 +175,8 @@ i32 d3d12RangeType(DXILBinding b) {
 			return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		case ShaderBindingKind.Sampler:
 			return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+		case ShaderBindingKind.AccelerationStructure:
+			return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	}
 }
 
@@ -356,7 +358,11 @@ i32 d3d12AlphaBlendFactor(GPUBlendFactor factor) {
 			return d3d12BlendFactor(GPUBlendFactor.DstAlpha);
 		case GPUBlendFactor.OneMinusDstColor:
 			return d3d12BlendFactor(GPUBlendFactor.OneMinusDstAlpha);
-		case GPUBlendFactor.Zero, GPUBlendFactor.One, GPUBlendFactor.SrcAlpha, GPUBlendFactor.OneMinusSrcAlpha, GPUBlendFactor.DstAlpha, GPUBlendFactor.OneMinusDstAlpha, GPUBlendFactor.SrcAlphaSaturated, GPUBlendFactor.ConstantColor, GPUBlendFactor.OneMinusConstantColor:
+		case GPUBlendFactor.Src1Color:
+			return d3d12BlendFactor(GPUBlendFactor.Src1Alpha);
+		case GPUBlendFactor.OneMinusSrc1Color:
+			return d3d12BlendFactor(GPUBlendFactor.OneMinusSrc1Alpha);
+		case GPUBlendFactor.Zero, GPUBlendFactor.One, GPUBlendFactor.SrcAlpha, GPUBlendFactor.OneMinusSrcAlpha, GPUBlendFactor.DstAlpha, GPUBlendFactor.OneMinusDstAlpha, GPUBlendFactor.SrcAlphaSaturated, GPUBlendFactor.ConstantColor, GPUBlendFactor.OneMinusConstantColor, GPUBlendFactor.Src1Alpha, GPUBlendFactor.OneMinusSrc1Alpha:
 			return d3d12BlendFactor(factor);
 	}
 }

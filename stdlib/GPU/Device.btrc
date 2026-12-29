@@ -111,9 +111,20 @@ public struct GPULimits {
 	}
 }
 
+/// Weak reference to a buffer that has cached a `mappedBytes` view, so `GPUDevice.close()` can release those
+/// views before tearing down backend memory.
+class MappedBufferRef {
+	@weak GPUBuffer? buffer;
+
+	MappedBufferRef(GPUBuffer buffer) {
+		self.buffer = buffer;
+	}
+}
+
 /// Bytes in a device's memory.
 public class GPUBuffer {
 	IGPUBackend ownerBackend;
+	@weak GPUDevice? ownerDevice;
 	public const Handle<GPUBuffer> id;
 	@range(min = 0) public const i64 byteLength;
 	@range(min = 0) public const i64 alignedByteLength;
@@ -124,8 +135,9 @@ public class GPUBuffer {
 	bool mappedResolved = false;
 	MemoryRange<u8>? mappedCache = null;
 
-	GPUBuffer(IGPUBackend backend, Handle<GPUBuffer> id, @range(min = 0) i64 byteLength, @range(min = 0) i64 alignedByteLength, @range(min = 1) i64 alignment, u32 usage, string label) {
+	GPUBuffer(IGPUBackend backend, Handle<GPUBuffer> id, @range(min = 0) i64 byteLength, @range(min = 0) i64 alignedByteLength, @range(min = 1) i64 alignment, u32 usage, string label, GPUDevice? ownerDevice = null) {
 		self.ownerBackend = backend;
+		self.ownerDevice = ownerDevice;
 		self.id = id;
 		self.byteLength = byteLength;
 		self.alignedByteLength = alignedByteLength;
@@ -161,9 +173,17 @@ public class GPUBuffer {
 					throw loss.named(failure);
 				}
 				self.mappedResolved = true;
+				if (self.mappedCache != null) {
+					self.ownerDevice?.noteMappedBuffer(self);
+				}
 			}
 			return self.mappedCache;
 		}
+	}
+
+	@noThrow void releaseMappedCache() {
+		self.mappedCache = null;
+		self.mappedResolved = true;
 	}
 
 	/// Copies `src` into this buffer from byte `at` on. It doesn't wait for the GPU, so the caller makes sure that no
@@ -261,6 +281,7 @@ public class GPUBuffer {
 			self.closedFlag = true;
 			self.mappedCache = null;
 			self.mappedResolved = true;
+			self.ownerDevice?.forgetMappedBuffer(self.id);
 			self.ownerBackend.destroyBuffer(self.id);
 		}
 	}
@@ -474,6 +495,8 @@ public class GPUDevice {
 	public const GPUQueue queue;
 	// The backend's answers so far, by the code of the format.
 	Vector<GPUFormatSupport?> formats;
+	// Buffers that have cached a `mappedBytes` view, indexed by buffer handle slot.
+	const Vector<MappedBufferRef?> mappedBuffers = [];
 	bool closedFlag = false;
 
 	GPUDevice(IGPUBackend backend, GPULimits limits) {
@@ -612,7 +635,24 @@ public class GPUDevice {
 		}
 		reserveOne(self.gpuImpl.resources.bufferIds);
 		Handle<GPUBuffer> id = self.gpuImpl.resources.loss.asking(self.gpuImpl.createBuffer(byteLength, aligned, usage, label));
-		return GPUBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label);
+		return GPUBuffer(self.gpuImpl, id, byteLength, aligned, alignment, usage, label, self);
+	}
+
+	void noteMappedBuffer(GPUBuffer buffer) {
+		i64 slot = buffer.id.slot;
+		if (slot >= self.mappedBuffers.length) {
+			self.mappedBuffers.resize(slot + 1, null);
+		}
+		self.mappedBuffers[slot] = MappedBufferRef(buffer);
+	}
+
+	@noThrow void forgetMappedBuffer(Handle<GPUBuffer> id) {
+		try {
+			i64 slot = id.slot;
+			if (slot >= 0 && slot < self.mappedBuffers.length) {
+				self.mappedBuffers[slot] = null;
+			}
+		} catch (IError ignored) {}
 	}
 
 	/// Makes a texture for the `TEXTURE_USAGE_` flags in `usage`. All of its texels are zeros. The device fills it when commands
@@ -764,6 +804,12 @@ public class GPUDevice {
 	@closes @noThrow public void close() {
 		if (!self.closedFlag) {
 			self.closedFlag = true;
+			try {
+				for entry in self.mappedBuffers {
+					entry.buffer?.releaseMappedCache();
+				}
+				self.mappedBuffers.clear();
+			} catch (IError ignored) {}
 			self.gpuImpl.closeBackend();
 		}
 	}

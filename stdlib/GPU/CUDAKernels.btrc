@@ -152,6 +152,8 @@ Vector<GPUBindingNeed> parametersOf(CUfunction entry, ShaderReflection shader) {
 					throw InvalidArgumentError(f"{what}, and gets {passed} for a {passed == CUDA_TEXTURE_BYTES ? "texture" : "sampler"}");
 				}
 				needs.push(GPUBindingNeed(BindingStage.First, i, kind, true));
+			case SlotKind.AccelerationStructure:
+				{}
 		}
 	}
 	return needs;

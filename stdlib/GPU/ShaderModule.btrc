@@ -11,7 +11,7 @@ public enum ShaderFormat : u8 { MSL = 0, WGSL = 1, SPIRV = 2, DXIL = 3, CUDA = 4
 /// What a shader's binding is. `Buffer` and `Texture` are ones that the shader reads, where the compiled shader
 /// doesn't tell a uniform buffer from a storage buffer or a sampled texture from a storage texture, as in Metal's
 /// reflection.
-public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, SampledTexture = 2, StorageTexture = 3, Sampler = 4, Buffer = 5, Texture = 6 }
+public enum ShaderBindingKind : u8 { UniformBuffer = 0, StorageBuffer = 1, SampledTexture = 2, StorageTexture = 3, Sampler = 4, Buffer = 5, Texture = 6, AccelerationStructure = 7 }
 
 /// The type of a `@specialize` constant.
 public enum ShaderSpecKind : u8 { Bool = 0, Int32 = 1, Uint32 = 2, Float32 = 3 }

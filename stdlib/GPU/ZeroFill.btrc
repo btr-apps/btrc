@@ -63,8 +63,10 @@ class ZeroFill {
 	private void copyZeros(GPUCommandEncoder encoder, GPUTextureFacts facts, TextureBlank blank) {
 		i32 width = textureMipExtent(facts.width, blank.mipLevel);
 		i32 height = textureMipExtent(facts.height, blank.mipLevel);
-		i64 pitch = Math.alignUp(i64(width) * i64(bytesPerPixel(facts.format)), ZERO_ROW_ALIGNMENT);
-		i32 most = i32(Math.min(self.byteLength / pitch, i64(height)));
+		i64 bh = blockHeight(facts.format);
+		i64 pitch = Math.alignUp(blockCols(facts.format, i64(width)) * bytesPerBlock(facts.format), ZERO_ROW_ALIGNMENT);
+		i64 maxBlockRows = Math.max(self.byteLength / pitch, 1);
+		i32 most = i32(Math.min(maxBlockRows * bh, i64(height)));
 		for (i32 y = blank.row; y < height; y += most) {
 			i32 rows = Math.min(most, height - y);
 			encoder.copyBufferToTexture(BufferRows(self.source(), 0, pitch), TextureRegion(blank.id, 0, y, width, rows, blank.mipLevel, blank.layer));

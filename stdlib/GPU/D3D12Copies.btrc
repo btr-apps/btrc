@@ -104,7 +104,9 @@ class D3D12CopyEncoder {
 	/// copied row by row: each row is a texture of its own that starts some texels in.
 	private void copyRows(ID3D12GraphicsCommandList cl, bool toTexture, D3D12BufferEntry buf, BufferRows rows, D3D12TextureEntry tex, i64 plane, TextureRegion at) {
 		self.prepareRows(cl, toTexture, buf, tex, at);
-		i64 texel = d3d12CopyTexelBytes(tex.format, plane);
+		i64 unitBytes = d3d12CopyTexelBytes(tex.format, plane);
+		i64 bw = blockWidth(tex.format);
+		i64 bh = blockHeight(tex.format);
 		bool aligned = d3d12RowsAligned(rows);
 		D3D12_TEXTURE_COPY_LOCATION inBuffer = self.texelsInBuffer;
 		D3D12_TEXTURE_COPY_LOCATION image = toTexture ? self.dstTexture : self.srcTexture;
@@ -114,18 +116,23 @@ class D3D12CopyEncoder {
 		u32 format = d3d12CopyFormat(tex.format, plane);
 		// A depth texture is only copied whole, and then without a box.
 		bool whole = isDepth(tex.format);
-		i32 rowsAtOnce = aligned ? at.height : 1;
+		i32 rowsAtOnce = aligned ? at.height : i32(bh);
 		i32 z = tex.depthOf(at.layer);
+		i32 boxW = i32(blockCols(tex.format, i64(at.width)) * bw);
 		for (i32 y = 0; y < at.height; y += rowsAtOnce) {
-			i64 start = rows.offset + i64(y) * rows.rowPitch;
+			i32 stepH = Math.min(rowsAtOnce, at.height - y);
+			i64 start = rows.offset + (i64(y) / bh) * rows.rowPitch;
 			i64 placed = start - start % D3D12_PLACEMENT_ALIGNMENT;
-			i32 skipped = i32((start - placed) / texel);
-			i64 pitch = aligned ? rows.rowPitch : Math.alignUp(i64(skipped + at.width) * texel, D3D12_ROW_PITCH_ALIGNMENT);
-			inBuffer.PlacedFootprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT(u64(placed), D3D12_SUBRESOURCE_FOOTPRINT(format, u32(skipped + at.width), u32(rowsAtOnce), 1, u32(pitch)));
+			i32 skippedBlocks = i32((start - placed) / unitBytes);
+			i32 skippedTexels = skippedBlocks * i32(bw);
+			i32 footW = skippedTexels + boxW;
+			i32 footH = i32(blockRows(tex.format, i64(stepH)) * bh);
+			i64 pitch = aligned ? rows.rowPitch : Math.alignUp((i64(skippedBlocks) + blockCols(tex.format, i64(at.width))) * unitBytes, D3D12_ROW_PITCH_ALIGNMENT);
+			inBuffer.PlacedFootprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT(u64(placed), D3D12_SUBRESOURCE_FOOTPRINT(format, u32(footW), u32(footH), 1, u32(pitch)));
 			if (toTexture) {
-				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : self.boxOf(skipped, 0, 0, at.width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, image, u32(at.x), u32(at.y + y), u32(z), inBuffer, whole ? null : self.boxOf(skippedTexels, 0, 0, boxW, footH));
 			} else {
-				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skipped), 0, 0, image, whole ? null : self.boxOf(at.x, at.y + y, z, at.width, rowsAtOnce));
+				ID3D12GraphicsCommandList_CopyTextureRegion(cl, inBuffer, u32(skippedTexels), 0, 0, image, whole ? null : self.boxOf(at.x, at.y + y, z, boxW, footH));
 			}
 		}
 		self.forget();
@@ -206,8 +213,8 @@ class D3D12CopyEncoder {
 	void textureToTexture(ID3D12GraphicsCommandList cl, D3D12TextureEntry src, TextureRegion from, D3D12TextureEntry dst, TextureRegion to) {
 		if (src === dst && src.subresource(from.mipLevel, from.layer) == dst.subresource(to.mipLevel, to.layer)) {
 			// Two slices of a 3D texture share a subresource, which can't be the source and the target of a copy.
-			i64 pitch = Math.alignUp(i64(from.width) * bytesPerPixel(src.format), D3D12_ROW_PITCH_ALIGNMENT);
-			D3D12BufferEntry room = self.roomFor(pitch * i64(from.height));
+			i64 pitch = Math.alignUp(blockCols(src.format, i64(from.width)) * bytesPerBlock(src.format), D3D12_ROW_PITCH_ALIGNMENT);
+			D3D12BufferEntry room = self.roomFor(pitch * blockRows(src.format, i64(from.height)));
 			self.copyRows(cl, false, room, ownRows(pitch), src, 0, from);
 			self.sync.nextCommand();
 			self.copyRows(cl, true, room, ownRows(pitch), dst, 0, to);
@@ -218,7 +225,9 @@ class D3D12CopyEncoder {
 		self.sync.flush(cl);
 		self.srcTexture.pResource = src.live();
 		self.dstTexture.pResource = dst.live();
-		MemoryRange<D3D12_BOX>? box = isDepth(src.format) || src.sampleCount > 1 ? null : self.boxOf(from.x, from.y, src.depthOf(from.layer), from.width, from.height);
+		i32 boxW = i32(blockCols(src.format, i64(from.width)) * blockWidth(src.format));
+		i32 boxH = i32(blockRows(src.format, i64(from.height)) * blockHeight(src.format));
+		MemoryRange<D3D12_BOX>? box = isDepth(src.format) || src.sampleCount > 1 ? null : self.boxOf(from.x, from.y, src.depthOf(from.layer), boxW, boxH);
 		for (i64 plane = 0; plane < src.planes; plane += 1) {
 			self.srcTexture.SubresourceIndex = u32(src.subresource(from.mipLevel, from.layer) + plane * src.planeStride);
 			self.dstTexture.SubresourceIndex = u32(dst.subresource(to.mipLevel, to.layer) + plane * dst.planeStride);

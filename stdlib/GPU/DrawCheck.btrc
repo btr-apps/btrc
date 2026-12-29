@@ -6,6 +6,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Collections.Handle;
+import Library.GPU.BindingSets;
 import Library.GPU.Bindless;
 import Library.GPU.Device;
 import Library.GPU.Format;
@@ -474,6 +475,12 @@ class GPUDrawCheck {
 		for (i64 i = 0; i < count; i += 1) {
 			GPUBindingNeed need = needs[i];
 			SlotKind kind = slotKindOf(need.kind);
+			if (kind == SlotKind.AccelerationStructure) {
+				if (i64(need.slot) >= GPU_BINDING_COUNT) {
+					throw StateError(f"the shader names slot {need.slot}, and this device has {GPU_BINDING_COUNT}");
+				}
+				continue;
+			}
 			i64 maxForKind = kind == SlotKind.Texture ? self.textureSlots : self.slots;
 			if (i64(need.slot) >= maxForKind) {
 				throw StateError(f"the shader names slot {need.slot}, and this device has {maxForKind}");
@@ -493,6 +500,8 @@ class GPUDrawCheck {
 					if ((self.newSamplers & bit) != 0) {
 						self.checkSampler(need);
 					}
+				case SlotKind.AccelerationStructure:
+					{}
 			}
 		}
 		if (samples) {

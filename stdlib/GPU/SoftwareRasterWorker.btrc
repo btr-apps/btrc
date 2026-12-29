@@ -58,6 +58,7 @@ class SoftwareColorSlot {
 	bool integers = false;
 	bool isSigned = false;
 	bool blends = false;
+	bool dualSource = false;
 	bool masked = false;
 	bool unit = false;
 
@@ -74,19 +75,21 @@ class SoftwareColorSlot {
 		self.integers = texture.integers;
 		self.isSigned = isSignedInteger(texture.format);
 		self.blends = state.blendEnabled && !texture.integers;
+		self.dualSource = self.blends && usesDualSourceBlend(state);
 		self.masked = state.writeMask != COLOR_WRITE_ALL;
 		self.unit = holdsUnitColors(texture.format);
 		self.constant = self.unit ? clampColor(constant) : constant;
 	}
 
 	/// Stores a pixel in the samples of `cover`.
-	@send void store(i32 x, i32 y, u32 cover, f32x4 color, u32x4 bits) {
+	@send void store(i32 x, i32 y, u32 cover, f32x4 color, u32x4 bits, f32x4 src1 = f32x4(0.0)) {
 		SoftwareTextureData? tex = self.texture;
 		if (tex == null) {
 			return;
 		}
 		i64 at = self.first + i64(y) * self.pitch + i64(x) * tex.texelBytes;
 		f32x4 source = self.blends && self.unit ? clampColor(color) : color;
+		f32x4 source1 = self.dualSource && self.unit ? clampColor(src1) : src1;
 		u32 rest = cover;
 		while (rest != 0) {
 			if ((rest & 1) != 0) {
@@ -94,7 +97,7 @@ class SoftwareColorSlot {
 					writeIntegerPixel(tex.bytes, at, tex.format, self.masked ? applyIntegerWriteMask(self.state.writeMask, bits, readIntegerPixel(tex.bytes, at, tex.format)) : bits);
 				} else if (self.blends || self.masked) {
 					f32x4 old = tex.read(at);
-					f32x4 mixed = self.blends ? applyColorTargetBlend(self.state, source, old, self.constant) : source;
+					f32x4 mixed = self.blends ? applyColorTargetBlend(self.state, source, old, self.constant, source1) : source;
 					tex.write(at, applyColorWriteMask(self.state.writeMask, mixed, old));
 				} else {
 					tex.write(at, source);
@@ -341,9 +344,10 @@ class SoftwareRasterWorker {
 				continue;
 			}
 			i64 first = t * self.room;
+			bool dual = t == 0 && slot.dualSource && draw.colorCount == 1;
 			for (i64 i = 0; i < count; i += 1) {
 				if (self.covers[i] != 0) {
-					slot.store(self.columns[i], y, self.covers[i], self.colors[first + i], self.bits[first + i]);
+					slot.store(self.columns[i], y, self.covers[i], self.colors[first + i], self.bits[first + i], dual ? self.colors[self.room + i] : f32x4(0.0));
 				}
 			}
 		}
@@ -451,6 +455,9 @@ class SoftwareRasterWorker {
 		}
 		self.place(shape, x, y, self.covers[i]);
 		input.beginPixel(0);
+		if (self.draw.colorCount == 1 && self.draw.colors[0].dualSource) {
+			input.colors[1] = f32x4(0.0, 0.0, 0.0, 0.0);
+		}
 		pixel(input);
 		if (input.textures.levelCount > 0 && !self.usesLevels) {
 			// The first pixel of the draw that needs a level of detail: it's drawn again once that is known.
@@ -465,6 +472,9 @@ class SoftwareRasterWorker {
 		for (i64 t = 0; t < self.draw.colorCount; t += 1) {
 			self.colors[t * self.room + i] = input.colors[t];
 			self.bits[t * self.room + i] = input.bitsAt(t, self.draw.colors[t].isSigned);
+		}
+		if (self.draw.colorCount == 1 && self.draw.colors[0].dualSource) {
+			self.colors[self.room + i] = input.colors[1];
 		}
 	}
 

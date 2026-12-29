@@ -118,7 +118,7 @@ module = "Library.Interop.Posix.RawDynamicLibrary"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
 sdk-header = ["dlfcn.h"]
-symbols = ["dlopen", "dlsym", "dlclose", "dlerror", "RTLD_LAZY", "RTLD_NOW", "RTLD_LOCAL", "RTLD_GLOBAL"]
+symbols = ["dlopen", "dlsym", "dlclose", "dlerror", "RTLD_LAZY", "RTLD_NOW", "RTLD_LOCAL", "RTLD_GLOBAL", "RTLD_NOLOAD", "RTLD_NODELETE"]
 infallible = ["dlclose"]
 
 [native.bindings.resources]

@@ -14,6 +14,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
+import Library.GPU.BlockDecode;
 import Library.GPU.CommandEncoder;
 import Library.GPU.FormatMath;
 import Library.GPU.Format;
@@ -176,6 +177,15 @@ class SoftwareTextureData {
 		return self.sliceBaseOffset(mipLevel, layer) + i64(y) * self.mips[i64(mipLevel)].rowPitch + i64(x) * self.texelBytes;
 	}
 
+	/// Reads the color of texel `(x, y)` in `mipLevel` and `layer`, decoding compressed blocks on the fly.
+	@inline @send f32x4 readTexel(i32 x, i32 y, i32 mipLevel, i32 layer) {
+		if (isCompressed(self.format)) {
+			i64 blockOff = self.sliceBaseOffset(mipLevel, layer) + i64(y >> 2) * self.mips[i64(mipLevel)].rowPitch + i64(x >> 2) * self.texelBytes;
+			return decodeBlockTexel(self.bytes, blockOff, x & 3, y & 3, self.format, self.srgb);
+		}
+		return self.read(self.texelOffset(x, y, mipLevel, layer));
+	}
+
 	/// Writes a color at a byte offset. An integer format takes the whole numbers towards zero from it, and a depth
 	/// format its first channel, without changing the stencil value.
 	@send void write(i64 off, f32x4 rgba) {
@@ -239,6 +249,8 @@ class SoftwareTextureData {
 				writeStoredDepth(dst, off, GPUFormat.D24PlusStencil8, depthToStored(rgba.x, GPUFormat.D24PlusStencil8));
 			case GPUFormat.D32FloatStencil8:
 				writeStoredDepth(dst, off, GPUFormat.D32FloatStencil8, depthToStored(rgba.x, GPUFormat.D32FloatStencil8));
+			case GPUFormat.BC1RgbaUnorm, GPUFormat.BC1RgbaSrgb, GPUFormat.BC3RgbaUnorm, GPUFormat.BC3RgbaSrgb, GPUFormat.BC4RUnorm, GPUFormat.BC5RgUnorm, GPUFormat.BC7RgbaUnorm, GPUFormat.BC7RgbaSrgb:
+				{}
 		}
 	}
 
@@ -302,6 +314,8 @@ class SoftwareTextureData {
 				return f32x4(readStoredDepth(src, off, GPUFormat.D24PlusStencil8) / f32(SW_D24_MAX), 0.0, 0.0, 1.0);
 			case GPUFormat.D32FloatStencil8:
 				return f32x4(readStoredDepth(src, off, GPUFormat.D32FloatStencil8), 0.0, 0.0, 1.0);
+			case GPUFormat.BC1RgbaUnorm, GPUFormat.BC1RgbaSrgb, GPUFormat.BC3RgbaUnorm, GPUFormat.BC3RgbaSrgb, GPUFormat.BC4RUnorm, GPUFormat.BC5RgUnorm, GPUFormat.BC7RgbaUnorm, GPUFormat.BC7RgbaSrgb:
+				return decodeBlockTexel(src, off, 0, 0, self.format, self.srgb);
 		}
 	}
 
@@ -321,10 +335,14 @@ class SoftwareTextureData {
 		}
 	}
 
+	/// Whether `(x, y)` lies inside `mip` and `layer`.
+	@inline @send bool isInside(i32 x, i32 y, i32 mip, i32 layer) {
+		return x >= 0 && y >= 0 && x < textureMipExtent(self.width, mip) && y < textureMipExtent(self.height, mip) && layer >= 0 && layer < self.sliceCountForMip(mip);
+	}
+
 	/// Where a texel of a level that the texture has lies, or null if the level has no such texel.
 	@send i64? offsetInside(i32 x, i32 y, i32 mip, i32 layer) {
-		bool isInside = x >= 0 && y >= 0 && x < textureMipExtent(self.width, mip) && y < textureMipExtent(self.height, mip) && layer >= 0 && layer < self.sliceCountForMip(mip);
-		return isInside ? self.texelOffset(x, y, mip, layer) : null;
+		return self.isInside(x, y, mip, layer) ? self.texelOffset(x, y, mip, layer) : null;
 	}
 
 	/// What a load outside of the texture gives for an alpha: 0, or 1 as always if the format has none.

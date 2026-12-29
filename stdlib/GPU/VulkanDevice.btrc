@@ -12,6 +12,7 @@ import Library.GPU.RawVulkan;
 import Library.GPU.SPIRVReflect;
 import Library.GPU.VulkanHelpers;
 import Library.GPU.VulkanMemory;
+import Library.System.DynamicLibrary;
 
 @inline string vkDivisorExtension() {
 	return "VK_EXT_vertex_attribute_divisor";
@@ -40,13 +41,16 @@ struct VkDeviceLimits {
 	bool descriptorIndexing;
 	bool geometryShader;
 	bool tessellationShader;
+	bool textureCompressionBC;
+	bool dualSrcBlend;
+	bool rayQuery;
 	// The ways of computing with floats that a shader can ask for, one bit for each `floatModeBit`.
 	u32 floatModes;
 	// For which widths of floats it has the modes for small numbers, and those for rounding, apart: see `requireOneWay`.
 	i32 denormsApart;
 	i32 roundingApart;
 
-	VkDeviceLimits(VkPhysicalDeviceLimits told, VkPhysicalDeviceVulkan12Properties props12, VkPhysicalDeviceVulkan13Properties props13, i32 maxVertexDivisor, VkPhysicalDeviceFeatures enabled, VkPhysicalDeviceVulkan12Features enabled12) {
+	VkDeviceLimits(VkPhysicalDeviceLimits told, VkPhysicalDeviceVulkan12Properties props12, VkPhysicalDeviceVulkan13Properties props13, i32 maxVertexDivisor, VkPhysicalDeviceFeatures enabled, VkPhysicalDeviceVulkan12Features enabled12, bool rayQuery = false) {
 		self.maxBufferBytes = clampVkLimit64(props13.maxBufferSize);
 		self.maxUniformRange = i64(told.maxUniformBufferRange);
 		self.maxStorageRange = i64(told.maxStorageBufferRange);
@@ -66,6 +70,9 @@ struct VkDeviceLimits {
 		self.descriptorIndexing = enabled12.descriptorIndexing != 0 && enabled12.descriptorBindingPartiallyBound != 0 && enabled12.descriptorBindingSampledImageUpdateAfterBind != 0;
 		self.geometryShader = enabled.geometryShader != 0;
 		self.tessellationShader = enabled.tessellationShader != 0;
+		self.textureCompressionBC = enabled.textureCompressionBC != 0;
+		self.dualSrcBlend = enabled.dualSrcBlend != 0;
+		self.rayQuery = rayQuery;
 		self.floatModes = vkFloatModes(props12);
 		self.denormsApart = props12.denormBehaviorIndependence;
 		self.roundingApart = props12.roundingModeIndependence;
@@ -222,13 +229,26 @@ class VkFeatureChain {
 	VkPhysicalDeviceVulkan12Features v12;
 	VkPhysicalDeviceVulkan13Features v13;
 	VkPhysicalDeviceVertexAttributeDivisorFeatures divisor;
+	VkPhysicalDeviceAccelerationStructureFeaturesKHR accel;
+	VkPhysicalDeviceRayQueryFeaturesKHR rayQuery;
+	bool hasRayQueryExts;
 
-	/// `withDivisor` is whether the device has `VK_EXT_vertex_attribute_divisor`.
-	VkFeatureChain(bool withDivisor) {
+	/// `withDivisor` is whether the device has `VK_EXT_vertex_attribute_divisor`; `withRayQuery` is whether it has the KHR ray-query extensions.
+	VkFeatureChain(bool withDivisor, bool withRayQuery = false) {
+		VkPhysicalDeviceRayQueryFeaturesKHR fRayQuery = VkPhysicalDeviceRayQueryFeaturesKHR();
+		VkPhysicalDeviceAccelerationStructureFeaturesKHR fAccel = VkPhysicalDeviceAccelerationStructureFeaturesKHR();
+		if (withRayQuery) {
+			fAccel.pNext = fRayQuery;
+		}
 		VkPhysicalDeviceVertexAttributeDivisorFeatures fDivisor = VkPhysicalDeviceVertexAttributeDivisorFeatures();
 		VkPhysicalDeviceVulkan13Features f13 = VkPhysicalDeviceVulkan13Features();
 		if (withDivisor) {
+			if (withRayQuery) {
+				fDivisor.pNext = fAccel;
+			}
 			f13.pNext = fDivisor;
+		} else if (withRayQuery) {
+			f13.pNext = fAccel;
 		}
 		VkPhysicalDeviceVulkan12Features f12 = VkPhysicalDeviceVulkan12Features();
 		f12.pNext = f13;
@@ -241,13 +261,18 @@ class VkFeatureChain {
 		self.v12 = f12;
 		self.v13 = f13;
 		self.divisor = fDivisor;
+		self.accel = fAccel;
+		self.rayQuery = fRayQuery;
+		self.hasRayQueryExts = withRayQuery;
 	}
 
 	@inline bool canDivide { get => self.divisor.vertexAttributeInstanceRateDivisor != 0; }
+	@inline bool canRayQuery { get => self.hasRayQueryExts && self.v12.bufferDeviceAddress != 0 && self.accel.accelerationStructure != 0 && self.rayQuery.rayQuery != 0; }
 
 	/// The features btrc uses, each enabled only where `has` supports it.
 	static VkFeatureChain enabledFrom(VkFeatureChain has) {
-		VkFeatureChain on = VkFeatureChain(has.canDivide);
+		bool enableRayQuery = has.canRayQuery;
+		VkFeatureChain on = VkFeatureChain(has.canDivide, enableRayQuery);
 		VkPhysicalDeviceFeatures can = has.core.features;
 		VkPhysicalDeviceFeatures core = VkPhysicalDeviceFeatures();
 		on.divisor.vertexAttributeInstanceRateDivisor = has.divisor.vertexAttributeInstanceRateDivisor;
@@ -256,6 +281,8 @@ class VkFeatureChain {
 		core.robustBufferAccess = can.robustBufferAccess;
 		core.fullDrawIndexUint32 = can.fullDrawIndexUint32;
 		core.independentBlend = can.independentBlend;
+		core.dualSrcBlend = can.dualSrcBlend;
+		core.textureCompressionBC = can.textureCompressionBC;
 		core.depthBiasClamp = can.depthBiasClamp;
 		core.samplerAnisotropy = can.samplerAnisotropy;
 		core.vertexPipelineStoresAndAtomics = can.vertexPipelineStoresAndAtomics;
@@ -290,6 +317,11 @@ class VkFeatureChain {
 		on.v12.shaderInt8 = has.v12.shaderInt8;
 		on.v12.scalarBlockLayout = has.v12.scalarBlockLayout;
 		on.v12.uniformBufferStandardLayout = has.v12.uniformBufferStandardLayout;
+		if (enableRayQuery) {
+			on.v12.bufferDeviceAddress = 1;
+			on.accel.accelerationStructure = 1;
+			on.rayQuery.rayQuery = 1;
+		}
 		// The same for a texel outside of a texture, which gives zeros. Every device with Vulkan 1.3 has it.
 		on.v13.robustImageAccess = has.v13.robustImageAccess;
 		on.v13.dynamicRendering = 1;
@@ -308,6 +340,12 @@ VkInstance createVkInstance(Vector<string> extensions) {
 	try {
 		VkInstance? inst = vkCreateInstance(ici);
 		if (inst != null) {
+			// On glibc Linux, NVIDIA's Vulkan ICD (`libGLX_nvidia.so.0`) loads `libnvidia-tls.so` with
+			// static TLS. Repeated `vkCreateInstance`/`vkDestroyInstance` cycles cause the Vulkan loader to
+			// `dlclose` and re-`dlopen` the ICD until glibc exhausts its static TLS surplus (~19 cycles) and
+			// fails with `VK_ERROR_INCOMPATIBLE_DRIVER`. Pinning the already-loaded ICD keeps TLS intact
+			// while still allowing deterministic `vkDestroyInstance` teardown on every device close.
+			DynamicLibrary.pinLoaded("libGLX_nvidia.so.0");
 			return inst;
 		}
 	} catch (PlatformError err) {
@@ -335,6 +373,7 @@ struct VkCandidate {
 /// What `physical` says of itself, or null if it lacks Vulkan 1.3, dynamic rendering, or a queue for graphics and compute.
 VkCandidate? vkCandidate(VkPhysicalDevice physical) {
 	bool withDivisor = hasVkDeviceExtension(physical, vkDivisorExtension());
+	bool withRayQuery = hasVkDeviceExtension(physical, "VK_KHR_deferred_host_operations") && hasVkDeviceExtension(physical, "VK_KHR_acceleration_structure") && hasVkDeviceExtension(physical, "VK_KHR_ray_query");
 	VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT divisorProps = VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT();
 	VkPhysicalDeviceVulkan13Properties props13 = VkPhysicalDeviceVulkan13Properties();
 	if (withDivisor) {
@@ -350,7 +389,7 @@ VkCandidate? vkCandidate(VkPhysicalDevice physical) {
 	if (props.apiVersion < VK_API_VERSION_1_3 || queue == null) {
 		return null;
 	}
-	VkFeatureChain has = VkFeatureChain(withDivisor);
+	VkFeatureChain has = VkFeatureChain(withDivisor, withRayQuery);
 	vkGetPhysicalDeviceFeatures2(physical, has.core);
 	if (has.v13.dynamicRendering == 0) {
 		return null;
@@ -405,6 +444,11 @@ VkOpenDevice openVkDevice() {
 		if (enabled.canDivide) {
 			extensions.push(vkDivisorExtension());
 		}
+		if (enabled.canRayQuery) {
+			extensions.push("VK_KHR_deferred_host_operations");
+			extensions.push("VK_KHR_acceleration_structure");
+			extensions.push("VK_KHR_ray_query");
+		}
 		dci.ppEnabledExtensionNames = extensions;
 		dev = vkCreateDevice(best.physical, dci);
 		if (dev == null) {
@@ -415,7 +459,7 @@ VkOpenDevice openVkDevice() {
 			throw StateError("vkGetDeviceQueue returned null");
 		}
 		VkPhysicalDeviceProperties props = best.props;
-		VkDeviceLimits limits = VkDeviceLimits(props.limits, best.props12, best.props13, best.maxDivisor, enabled.core.features, enabled.v12);
+		VkDeviceLimits limits = VkDeviceLimits(props.limits, best.props12, best.props13, best.maxDivisor, enabled.core.features, enabled.v12, enabled.canRayQuery);
 		bool isSoftware = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 		bool unified = isSoftware || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
 		GPUAdapterInfo info = GPUAdapterInfo(vkText(props.deviceName), gpuVendorName(props.vendorID), GPUBackendKind.Vulkan, isSoftware, unified, clampVkLimit(props.limits.subPixelPrecisionBits));

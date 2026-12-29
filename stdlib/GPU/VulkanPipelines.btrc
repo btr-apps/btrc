@@ -60,7 +60,7 @@ struct VkStageSource {
 	void addNeeds(Vector<GPUBindingNeed> found, BindingStage stage) {
 		for b in self.declared.bindings {
 			i64 at = i64(b.slot);
-			i32 logical = isTextureBinding(at) ? i32(textureSlotOf(at)) : i32(at - bindingNumber(b.kind, 0));
+			i32 logical = b.kind == ShaderBindingKind.AccelerationStructure ? b.slot : (isTextureBinding(at) ? i32(textureSlotOf(at)) : i32(at - bindingNumber(b.kind, 0)));
 			found.push(GPUBindingNeed(stage, logical, b.kind, b.readOnly, b.byteSize, texture = b.texture, samplers = b.samplers, compares = b.compares));
 		}
 	}
@@ -125,6 +125,8 @@ i32 vkDescriptorType(ShaderBindingKind kind) {
 			return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 		case ShaderBindingKind.Sampler:
 			return VK_DESCRIPTOR_TYPE_SAMPLER;
+		case ShaderBindingKind.AccelerationStructure:
+			return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
 	}
 }
 
@@ -148,7 +150,7 @@ struct VkLayoutCache {
 			i32? pushSlot = source.declared.pushSlot;
 			for b in source.declared.bindings {
 				i64 at = i64(b.slot);
-				bool ok = (b.kind == ShaderBindingKind.Texture || b.kind == ShaderBindingKind.SampledTexture || b.kind == ShaderBindingKind.StorageTexture) ? isTextureBinding(at) : (at >= bindingNumber(b.kind, 0) && at < bindingNumber(b.kind, 0) + GPU_BIND_SLOTS);
+				bool ok = b.kind == ShaderBindingKind.AccelerationStructure ? (at >= 0 && at < GPU_BINDING_COUNT) : ((b.kind == ShaderBindingKind.Texture || b.kind == ShaderBindingKind.SampledTexture || b.kind == ShaderBindingKind.StorageTexture) ? isTextureBinding(at) : (at >= bindingNumber(b.kind, 0) && at < bindingNumber(b.kind, 0) + GPU_BIND_SLOTS));
 				if (!ok) {
 					throw InvalidArgumentError(f"SPIR-V entry point '{source.name}' uses binding {b.slot}: buffers belong at 0..15, textures at 16..31 or 48..63, and samplers at 32..47");
 				}
@@ -177,7 +179,7 @@ struct VkLayoutCache {
 				bindings.push(b);
 			}
 		}
-		VkStageLayout made = VkStageLayout(createVkSetLayout(gpu.device, types, bindings), types, sizes, bindings);
+		VkStageLayout made = VkStageLayout(createVkSetLayout(gpu, types, bindings), types, sizes, bindings);
 		self.stages.push(made);
 		return made;
 	}
@@ -209,20 +211,33 @@ struct VkLayoutCache {
 	}
 }
 
-VkDescriptorSetLayout createVkSetLayout(VkDevice dev, i32[GPU_BINDING_COUNT] types, Vector<i64> bindings) {
+VkDescriptorSetLayout createVkSetLayout(VkOpenDevice gpu, i32[GPU_BINDING_COUNT] types, Vector<i64> bindings) {
 	VkDescriptorSetLayoutCreateInfo ci = VkDescriptorSetLayoutCreateInfo();
+	VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo = VkDescriptorSetLayoutBindingFlagsCreateInfo();
 	if (!bindings.isEmpty) {
 		VkDescriptorSetLayoutBinding all = VkDescriptorSetLayoutBinding(bindings.length);
+		bool hasAccel = false;
 		for (i64 i = 0; i < bindings.length; i += 1) {
 			VkDescriptorSetLayoutBinding b = all[i];
 			b.binding = u32(bindings[i]);
 			b.descriptorType = types[bindings[i]];
 			b.descriptorCount = 1;
 			b.stageFlags = VK_SHADER_STAGES_USED;
+			if (types[bindings[i]] == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR) {
+				hasAccel = true;
+			}
 		}
 		ci.pBindings = all;
+		if (hasAccel && gpu.limits.descriptorIndexing) {
+			MemoryRange<u32> flags = MemoryRange.allocate<u32>(bindings.length);
+			for (i64 i = 0; i < bindings.length; i += 1) {
+				flags[i] = types[bindings[i]] == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR ? VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT : 0;
+			}
+			flagsInfo.pBindingFlags = flags;
+			ci.pNext = flagsInfo;
+		}
 	}
-	VkDescriptorSetLayout? made = vkCreateDescriptorSetLayout(dev, ci);
+	VkDescriptorSetLayout? made = vkCreateDescriptorSetLayout(gpu.device, ci);
 	if (made == null) {
 		throw StateError("vkCreateDescriptorSetLayout returned null");
 	}

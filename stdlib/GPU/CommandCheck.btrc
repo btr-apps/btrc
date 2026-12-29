@@ -370,19 +370,21 @@ class GPUCommandCheck {
 		if (isDepth(facts.format) && hasStencil(facts.format)) {
 			throw InvalidArgumentError("a texture with depth and stencil can't be copied to or from a buffer: use readMipBytes");
 		}
-		i64 texel = i64(bytesPerPixel(facts.format));
-		i64 row = i64(region.width) * texel;
+		requireBlockAligned(facts, region);
+		i64 blockBytes = bytesPerBlock(facts.format);
+		i64 row = blockCols(facts.format, i64(region.width)) * blockBytes;
+		i64 rowCount = blockRows(facts.format, i64(region.height));
 		i64 pitch = rows.rowPitch;
 		if (pitch < row) {
 			throw InvalidArgumentError(f"the copy's row pitch is {pitch}, and a row has {row} bytes");
 		}
-		if (pitch % texel != 0 || rows.offset % texel != 0) {
-			throw InvalidArgumentError(f"the copy's row pitch and offset need multiples of the texel's {texel} bytes");
+		if (pitch % blockBytes != 0 || rows.offset % blockBytes != 0) {
+			throw InvalidArgumentError(f"the copy's row pitch and offset need multiples of the texel's {blockBytes} bytes");
 		}
 		if (pitch > MAX_ROW_PITCH) {
 			throw InvalidArgumentError(f"the copy's row pitch is {pitch}, and can be up to {MAX_ROW_PITCH}");
 		}
-		requireElements(rows.offset, i64(region.height) - 1, pitch, row, bytes.byteLength);
+		requireElements(rows.offset, rowCount - 1, pitch, row, bytes.byteLength);
 		if (upload) {
 			self.table.contents.writeRegion(facts, region, what);
 		} else {
@@ -397,6 +399,8 @@ class GPUCommandCheck {
 		requireSubresource(target, to.mipLevel, to.layer);
 		from.requireInside(source.width, source.height);
 		to.requireInside(target.width, target.height);
+		requireBlockAligned(source, from);
+		requireBlockAligned(target, to);
 		if (linearFormat(source.format) != linearFormat(target.format)) {
 			throw InvalidArgumentError("a texture copy needs equal formats, or a format and its sRGB form");
 		}
@@ -457,8 +461,8 @@ class GPUCommandCheck {
 	private void generateMipmaps(Handle<GPUTexture> id) {
 		string what = "the texture for mipmaps";
 		GPUTextureFacts facts = self.table.textureFacts(id, what);
-		if (isDepth(facts.format) || !facts.canFilter || facts.sampleCount != 1 || facts.dimension == GPUTextureDimension.D1) {
-			throw InvalidArgumentError("mipmaps need a color format that the device can filter, one sample, and more than one dimension");
+		if (isDepth(facts.format) || isCompressed(facts.format) || !facts.canFilter || facts.sampleCount != 1 || facts.dimension == GPUTextureDimension.D1) {
+			throw InvalidArgumentError("mipmaps need an uncompressed color format that the device can filter, one sample, and more than one dimension");
 		}
 		self.table.contents.makeMipmaps(id, facts, what);
 	}
@@ -494,5 +498,21 @@ void requireReadable(GPUResourceTable table, Handle<GPUTexture> id, i32 mipLevel
 void requireWhole(GPUTextureFacts facts, TextureRegion region) {
 	if (region.x != 0 || region.y != 0 || region.width != textureMipExtent(facts.width, region.mipLevel) || region.height != textureMipExtent(facts.height, region.mipLevel)) {
 		throw InvalidArgumentError("textures with a depth format or several samples are copied as whole mip levels");
+	}
+}
+
+void requireBlockAligned(GPUTextureFacts facts, TextureRegion region) {
+	i64 bw = blockWidth(facts.format);
+	i64 bh = blockHeight(facts.format);
+	if (bw <= 1 && bh <= 1) {
+		return;
+	}
+	i32 mipW = textureMipExtent(facts.width, region.mipLevel);
+	i32 mipH = textureMipExtent(facts.height, region.mipLevel);
+	if (i64(region.x) % bw != 0 || i64(region.y) % bh != 0) {
+		throw InvalidArgumentError(f"a compressed texture copy's origin ({region.x}, {region.y}) needs multiples of {bw}x{bh}");
+	}
+	if ((i64(region.width) % bw != 0 && region.x + region.width != mipW) || (i64(region.height) % bh != 0 && region.y + region.height != mipH)) {
+		throw InvalidArgumentError(f"a compressed texture copy's size {region.width}x{region.height} needs multiples of {bw}x{bh} or to reach the mip edge");
 	}
 }

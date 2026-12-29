@@ -155,7 +155,7 @@ struct SoftwareTexelBlock {
 }
 
 @inline @send f32x4 wrappedTexel(SoftwareTextureData tex, SamplerDesc sampler, i32 mip, i32 slice, i64? x, i64? y) {
-	return x == null || y == null ? borderTexel(sampler.borderColor, tex.format) : tex.read(tex.texelOffset(i32(x), i32(y), mip, slice));
+	return x == null || y == null ? borderTexel(sampler.borderColor, tex.format) : tex.readTexel(i32(x), i32(y), mip, slice);
 }
 
 /// One filtered color of one level's slice.
@@ -250,7 +250,7 @@ enum CubeFace : u8 { PlusX = 0, MinusX = 1, PlusY = 2, MinusY = 3, PlusZ = 4, Mi
 
 /// The texel of a face that a place in texels is in, or the last one before it on the face's edge.
 @inline @send f32x4 texelOnFace(SoftwareTextureData tex, i32 mip, CubeFace face, f64 x, f64 y, i64 size) {
-	return tex.read(tex.texelOffset(i32(Math.clamp(floorToI64(x), 0, size - 1)), i32(Math.clamp(floorToI64(y), 0, size - 1)), mip, i32(face)));
+	return tex.readTexel(i32(Math.clamp(floorToI64(x), 0, size - 1)), i32(Math.clamp(floorToI64(y), 0, size - 1)), mip, i32(face));
 }
 
 /// The texel of a cube at (x, y) of a face, where one of the two may be one step outside of it. The neighbor is found

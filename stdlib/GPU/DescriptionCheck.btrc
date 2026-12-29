@@ -78,8 +78,8 @@ void requireDimension(GPUTextureDesc desc) {
 			if (desc.height != 1 || desc.depthOrArrayLayers != 1 || desc.mipLevels != 1) {
 				throw InvalidArgumentError("a D1 texture has a height of 1, one layer and one mip level");
 			}
-			if (isDepth(desc.format) || (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
-				throw InvalidArgumentError("a D1 texture can't be drawn to, and has no depth format");
+			if (isDepth(desc.format) || isCompressed(desc.format) || (desc.usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
+				throw InvalidArgumentError("a D1 texture can't be drawn to, compressed, or have a depth format");
 			}
 		case GPUTextureDimension.D2:
 			if (desc.depthOrArrayLayers != 1) {

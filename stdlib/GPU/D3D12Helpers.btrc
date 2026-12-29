@@ -231,10 +231,10 @@ i32 toD3D12ResourceFlags(u32 usage, GPUFormat format, i32 sampleCount) {
 	return plane == 0 ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8_TYPELESS;
 }
 
-/// The size of a texel in a buffer, for the same plane.
+/// The size of a texel or compression block in a buffer, for the same plane.
 @inline @realtime i64 d3d12CopyTexelBytes(GPUFormat format, i64 plane) {
 	if (!isDepth(format)) {
-		return bytesPerPixel(format);
+		return bytesPerBlock(format);
 	}
 	return plane == 0 ? 4 : 1;
 }

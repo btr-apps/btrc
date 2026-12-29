@@ -70,6 +70,7 @@ class WebGPUState {
 	const WGPUQueue rawQueue;
 	const bool hasFloat32Filterable;
 	const bool hasDepth32Stencil8;
+	const bool hasCompressionBC;
 	const i32 maxTextureDimension2D;
 	const i64 maxBufferBytes;
 	const HandleMap<GPUTexture, WebGPUTextureData> textures = HandleMap<GPUTexture, WebGPUTextureData>();
@@ -78,17 +79,18 @@ class WebGPUState {
 	i64 completedTicket = 0;
 	bool isClosed = false;
 
-	WebGPUState(WGPUDevice rawDevice, WGPUQueue rawQueue, bool float32Filterable, bool depth32Stencil8, i32 maxTex2D, i64 maxBufBytes) {
+	WebGPUState(WGPUDevice rawDevice, WGPUQueue rawQueue, bool float32Filterable, bool depth32Stencil8, bool compressionBC, i32 maxTex2D, i64 maxBufBytes) {
 		self.rawDevice = rawDevice;
 		self.rawQueue = rawQueue;
 		self.hasFloat32Filterable = float32Filterable;
 		self.hasDepth32Stencil8 = depth32Stencil8;
+		self.hasCompressionBC = compressionBC;
 		self.maxTextureDimension2D = maxTex2D;
 		self.maxBufferBytes = maxBufBytes;
 	}
 
 	GPUFormatSupport formatSupport(GPUFormat format) {
-		return webgpuFormatSupport(format, self.hasFloat32Filterable, self.hasDepth32Stencil8);
+		return webgpuFormatSupport(format, self.hasFloat32Filterable, self.hasDepth32Stencil8, self.hasCompressionBC);
 	}
 
 	WebGPUTextureData allocateTexture(GPUTextureDesc desc, i64 rowPitchAlignment, i64 maxMemoryBytes) {

@@ -334,6 +334,10 @@ f64 factorOf(GPUBlendFactor factor, i64 k, Vector<f64> source, Vector<f64> targe
 			return constant[k];
 		case GPUBlendFactor.OneMinusConstantColor:
 			return 1.0 - constant[k];
+		case GPUBlendFactor.Src1Color, GPUBlendFactor.Src1Alpha:
+			return 0.0;
+		case GPUBlendFactor.OneMinusSrc1Color, GPUBlendFactor.OneMinusSrc1Alpha:
+			return 1.0;
 	}
 }
 

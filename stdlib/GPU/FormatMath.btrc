@@ -7,10 +7,20 @@ import Library.GPU.Settings;
 
 /// The format with the same channels that stores colors without the sRGB curve.
 @realtime GPUFormat linearFormat(GPUFormat format) {
-	if (format == GPUFormat.RGBA8UnormSRGB) {
-		return GPUFormat.RGBA8Unorm;
+	switch (format) {
+		case GPUFormat.RGBA8UnormSRGB:
+			return GPUFormat.RGBA8Unorm;
+		case GPUFormat.BGRA8UnormSRGB:
+			return GPUFormat.BGRA8Unorm;
+		case GPUFormat.BC1RgbaSrgb:
+			return GPUFormat.BC1RgbaUnorm;
+		case GPUFormat.BC3RgbaSrgb:
+			return GPUFormat.BC3RgbaUnorm;
+		case GPUFormat.BC7RgbaSrgb:
+			return GPUFormat.BC7RgbaUnorm;
+		default:
+			return format;
 	}
-	return format == GPUFormat.BGRA8UnormSRGB ? GPUFormat.BGRA8Unorm : format;
 }
 
 /// Whether a display can show frames of this format. The driver of a window's surface may still refuse one of them.
@@ -150,7 +160,7 @@ struct MipLevelLayout {
 			throw InvalidArgumentError("texture rowPitch overflow");
 		}
 		i64 pitch = pitchOpt;
-		i64 sliceBytes = checkedMulPositive(pitch, i64(mh), "texture mip slice");
+		i64 sliceBytes = checkedMulPositive(pitch, blockRows(format, i64(mh)), "texture mip slice");
 		mips.push(MipLevelLayout(total, pitch, sliceBytes));
 		i64 mipTotal = checkedMulPositive(sliceBytes, i64(slices), "texture mip total");
 		if (total > I64_MAX - mipTotal) {

@@ -11,11 +11,14 @@ import Library.GPU.SoftwareTexOps;
 
 /// Copies a rectangle between a buffer and one mip level and layer of a texture.
 void copySoftwareRows(bool bufToTex, MemoryRange<u8> buf, BufferRows rows, SoftwareTextureData td, TextureRegion at) {
-	i64 bpp = bytesPerPixel(td.format);
-	i64 rowBytes = i64(at.width) * bpp;
+	i64 blockB = bytesPerBlock(td.format);
+	i64 bw = blockWidth(td.format);
+	i64 bh = blockHeight(td.format);
+	i64 rowBytes = blockCols(td.format, i64(at.width)) * blockB;
+	i64 rowCount = blockRows(td.format, i64(at.height));
 	i64 pitch = td.mips[i64(at.mipLevel)].rowPitch;
-	i64 first = td.sliceBaseOffset(at.mipLevel, at.layer) + i64(at.y) * pitch + i64(at.x) * bpp;
-	for (i64 row = 0; row < i64(at.height); row += 1) {
+	i64 first = td.sliceBaseOffset(at.mipLevel, at.layer) + (i64(at.y) / bh) * pitch + (i64(at.x) / bw) * blockB;
+	for (i64 row = 0; row < rowCount; row += 1) {
 		i64 bOff = rows.offset + row * rows.rowPitch;
 		i64 tOff = first + row * pitch;
 		if (bufToTex) {
@@ -33,14 +36,18 @@ void copySoftwareTexture(SoftwareTextureData src, TextureRegion from, SoftwareTe
 		resolveSoftwareSamples(src, from, dst, to);
 		return;
 	}
-	i64 bpp = bytesPerPixel(src.format);
+	i64 blockB = bytesPerBlock(src.format);
+	i64 bw = blockWidth(src.format);
+	i64 bh = blockHeight(src.format);
+	i64 rowBytes = blockCols(src.format, i64(from.width)) * blockB;
+	i64 rowCount = blockRows(src.format, i64(from.height));
 	i64 srcPitch = src.mips[i64(from.mipLevel)].rowPitch;
 	i64 dstPitch = dst.mips[i64(to.mipLevel)].rowPitch;
-	i64 srcFirst = src.sliceBaseOffset(from.mipLevel, from.layer) + i64(from.y) * srcPitch + i64(from.x) * bpp;
-	i64 dstFirst = dst.sliceBaseOffset(to.mipLevel, to.layer) + i64(to.y) * dstPitch + i64(to.x) * bpp;
+	i64 srcFirst = src.sliceBaseOffset(from.mipLevel, from.layer) + (i64(from.y) / bh) * srcPitch + (i64(from.x) / bw) * blockB;
+	i64 dstFirst = dst.sliceBaseOffset(to.mipLevel, to.layer) + (i64(to.y) / bh) * dstPitch + (i64(to.x) / bw) * blockB;
 	for (i64 s = 0; s < i64(src.sampleCount); s += 1) {
-		for (i64 row = 0; row < i64(from.height); row += 1) {
-			dst.bytes.copyRange(dstFirst + s * dst.sampleStrideBytes + row * dstPitch, src.bytes, srcFirst + s * src.sampleStrideBytes + row * srcPitch, i64(from.width) * bpp);
+		for (i64 row = 0; row < rowCount; row += 1) {
+			dst.bytes.copyRange(dstFirst + s * dst.sampleStrideBytes + row * dstPitch, src.bytes, srcFirst + s * src.sampleStrideBytes + row * srcPitch, rowBytes);
 		}
 	}
 }

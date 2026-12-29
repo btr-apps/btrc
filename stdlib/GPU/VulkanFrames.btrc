@@ -618,6 +618,9 @@ class VkSubmitQueue implements IGPULossReader {
 
 	/// Destroys everything. The device must be idle.
 	void destroyAll() {
+		self.staged.clear();
+		self.stagedBytes = 0;
+		self.next = null;
 		self.retired.destroyAll(self.gpu.memory);
 		for s in self.slots {
 			s.destroy(self.gpu.memory);

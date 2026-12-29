@@ -267,7 +267,7 @@ MemoryRange<u8> readContents(IGPUBackend backend, Handle<GPUTexture> id, i32 mip
 	MemoryRange<u8> bytes = backend.readTextureMipBytes(id, mipLevel, layer);
 	i64 pitch = backend.textureMipRowPitch(id, mipLevel);
 	if (rows != WHOLE && facts.planes == 1) {
-		bytes.sliceFrom(i64(rows) * pitch).fill(0);
+		bytes.sliceFrom(blockRows(facts.format, i64(rows)) * pitch).fill(0);
 	}
 	if (facts.planes > 1 && (rows != WHOLE || !hasStencilValues)) {
 		i64 texel = i64(bytesPerPixel(facts.format));

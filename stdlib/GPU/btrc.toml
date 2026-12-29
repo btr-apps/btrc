@@ -74,7 +74,7 @@ os = ["macos", "ios", "ipados"]
 sdk-header = [
 	"objc/NSObject.h", "objc/runtime.h", "CoreFoundation/CFString.h", "CoreGraphics/CGColorSpace.h", "Foundation/NSRange.h", "Foundation/NSString.h", "Foundation/NSArray.h", "Foundation/NSURL.h", "Foundation/NSError.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSMethodSignature.h", "Foundation/NSInvocation.h",
 	"Metal/MTLArgument.h", "Metal/MTLDevice.h", "Metal/MTLBuffer.h", "Metal/MTLCommandQueue.h", "Metal/MTLCommandBuffer.h", "Metal/MTLCommandEncoder.h", "Metal/MTLComputeCommandEncoder.h", "Metal/MTLComputePass.h", "Metal/MTLComputePipeline.h", "Metal/MTLBlitCommandEncoder.h", "Metal/MTLBlitPass.h",
-	"Metal/MTLEvent.h", "Metal/MTLCounters.h", "Metal/MTLFunctionConstantValues.h", "Metal/MTLLibrary.h", "Metal/MTLTexture.h", "Metal/MTLResource.h", "Metal/MTLVertexDescriptor.h", "Metal/MTLDepthStencil.h", "Metal/MTLSampler.h", "Metal/MTLRenderPipeline.h", "Metal/MTLRenderPass.h", "Metal/MTLRenderCommandEncoder.h", "Metal/MTLDrawable.h",
+	"Metal/MTLEvent.h", "Metal/MTLFence.h", "Metal/MTLCounters.h", "Metal/MTLFunctionConstantValues.h", "Metal/MTLLibrary.h", "Metal/MTLTexture.h", "Metal/MTLResource.h", "Metal/MTLVertexDescriptor.h", "Metal/MTLDepthStencil.h", "Metal/MTLSampler.h", "Metal/MTLRenderPipeline.h", "Metal/MTLRenderPass.h", "Metal/MTLRenderCommandEncoder.h", "Metal/MTLDrawable.h",
 	"QuartzCore/CALayer.h", "QuartzCore/CAMetalLayer.h",
 ]
 symbols = [
@@ -115,7 +115,7 @@ symbols = [
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
 	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
 	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.setPresentsWithTransaction:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture",
-	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.isDepthTexture", "MTLTextureBinding.arrayLength",
+	"MTLDevice.supportsFamily:", "MTLDevice.supports32BitFloatFiltering", "MTLDevice.supports32BitMSAA", "MTLDevice.supportsBCTextureCompression", "MTLDevice.newFence", "MTLTextureBinding.textureType", "MTLTextureBinding.textureDataType", "MTLTextureBinding.isDepthTexture", "MTLTextureBinding.arrayLength",
 	"MTLFunction.vertexAttributes", "MTLVertexAttribute.isActive", "MTLVertexAttribute.attributeIndex", "MTLVertexAttribute.attributeType",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 	"MTLRenderCommandEncoder.drawPrimitives:indirectBuffer:indirectBufferOffset:",
@@ -127,8 +127,11 @@ symbols = [
 	"MTLRenderCommandEncoder.setMeshBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setMeshBufferOffset:atIndex:",
 	"MTLRenderCommandEncoder.setMeshBytes:length:atIndex:", "MTLRenderCommandEncoder.setMeshTexture:atIndex:", "MTLRenderCommandEncoder.setMeshSamplerState:atIndex:",
 	"MTLRenderCommandEncoder.useResource:usage:stages:", "MTLRenderCommandEncoder.sampleCountersInBuffer:atSampleIndex:withBarrier:",
+	"MTLRenderCommandEncoder.updateFence:afterStages:", "MTLRenderCommandEncoder.waitForFence:beforeStages:",
 	"MTLComputeCommandEncoder.dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:",
+	"MTLComputeCommandEncoder.memoryBarrierWithScope:", "MTLComputeCommandEncoder.updateFence:", "MTLComputeCommandEncoder.waitForFence:",
 	"MTLComputeCommandEncoder.useResource:usage:", "MTLComputeCommandEncoder.sampleCountersInBuffer:atSampleIndex:withBarrier:",
+	"MTLBlitCommandEncoder.updateFence:", "MTLBlitCommandEncoder.waitForFence:",
 	"MTLBlitCommandEncoder.sampleCountersInBuffer:atSampleIndex:withBarrier:",
 	"MTLBlitCommandEncoder.resolveCounters:inRange:destinationBuffer:destinationOffset:",
 	"MTLDevice.counterSets", "MTLDevice.supportsCounterSampling:", "MTLDevice.newCounterSampleBufferWithDescriptor:error:", "MTLDevice.sampleTimestamps:gpuTimestamp:",
@@ -205,6 +208,7 @@ symbols = [
 	"vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkQueuePresentKHR",
 	# what pNext goes to
 	"VkPhysicalDeviceVulkan11Features", "VkPhysicalDeviceVulkan12Features", "VkPhysicalDeviceVulkan13Features", "VkPhysicalDeviceVertexAttributeDivisorFeatures",
+	"VkPhysicalDeviceAccelerationStructureFeaturesKHR", "VkPhysicalDeviceRayQueryFeaturesKHR",
 	"VkPhysicalDeviceVulkan12Properties", "VkPhysicalDeviceVulkan13Properties", "VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT",
 	"VkMemoryDedicatedRequirements", "VkMemoryDedicatedAllocateInfo", "VkPipelineRenderingCreateInfo", "VkPipelineVertexInputDivisorStateCreateInfo",
 	"VkSemaphoreTypeCreateInfo", "VkTimelineSemaphoreSubmitInfo", "VkDescriptorSetLayoutBindingFlagsCreateInfo",

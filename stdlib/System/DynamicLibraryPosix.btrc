@@ -135,3 +135,12 @@ IDynamicLibraryBacking platformOpenCurrentProcess() {
 	}
 	return PosixDynamicLibraryBacking(handle);
 }
+
+bool platformPinLoadedDynamicLibrary(string name) {
+	PosixLibraryHandle? handle = dlopen(name, i32(RTLD_LAZY() | RTLD_NOLOAD() | RTLD_NODELETE()));
+	if (handle == null) {
+		return false;
+	}
+	dlclose(handle);
+	return true;
+}

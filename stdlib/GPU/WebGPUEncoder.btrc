@@ -131,6 +131,8 @@ class WebGPUEncoder {
 						WGPUSampler samp = self.requireSampler(Handle<GPUSampler>(stage.ids[GPU_BIND_SAMPLERS + i64(b.binding)]));
 						entries.push(GPUBindGroupEntry(u32(b.binding), GPUBindingResource.WGPUSampler(samp)));
 					}
+				case SlotKind.AccelerationStructure:
+					{}
 			}
 		}
 		return GPUDevice_createBindGroup(self.device, GPUBindGroupDescriptor(layout, entries));
@@ -445,27 +447,35 @@ class WebGPUEncoder {
 					{
 						WebGPUBufferData src = self.requireBuffer(source.buffer);
 						WebGPUTextureData dst = self.requireTexture(target.texture);
-						GPUTexelCopyBufferInfo bufInfo = GPUTexelCopyBufferInfo(src.raw, u64(source.offset), u32(source.rowPitch), u32(target.height));
+						i64 rows = blockRows(dst.desc.format, i64(target.height));
+						u32 copyW = u32(blockCols(dst.desc.format, i64(target.width)) * blockWidth(dst.desc.format));
+						u32 copyH = u32(rows * blockHeight(dst.desc.format));
+						GPUTexelCopyBufferInfo bufInfo = GPUTexelCopyBufferInfo(src.raw, u64(source.offset), u32(source.rowPitch), u32(rows));
 						GPUTexelCopyTextureInfo texInfo = GPUTexelCopyTextureInfo(dst.raw, u32(target.mipLevel), GPUOrigin3DDict(u32(target.x), u32(target.y), u32(target.layer)));
-						GPUCommandEncoder_copyBufferToTexture(enc, bufInfo, texInfo, GPUExtent3DDict(u32(target.width), u32(target.height), 1));
+						GPUCommandEncoder_copyBufferToTexture(enc, bufInfo, texInfo, GPUExtent3DDict(copyW, copyH, 1));
 						counts.copies += 1;
 					}
 				case GPUCommand.CopyTextureToBuffer(source, target):
 					{
 						WebGPUTextureData src = self.requireTexture(source.texture);
 						WebGPUBufferData dst = self.requireBuffer(target.buffer);
+						i64 rows = blockRows(src.desc.format, i64(source.height));
+						u32 copyW = u32(blockCols(src.desc.format, i64(source.width)) * blockWidth(src.desc.format));
+						u32 copyH = u32(rows * blockHeight(src.desc.format));
 						GPUTexelCopyTextureInfo texInfo = GPUTexelCopyTextureInfo(src.raw, u32(source.mipLevel), GPUOrigin3DDict(u32(source.x), u32(source.y), u32(source.layer)));
-						GPUTexelCopyBufferInfo bufInfo = GPUTexelCopyBufferInfo(dst.raw, u64(target.offset), u32(target.rowPitch), u32(source.height));
-						GPUCommandEncoder_copyTextureToBuffer(enc, texInfo, bufInfo, GPUExtent3DDict(u32(source.width), u32(source.height), 1));
+						GPUTexelCopyBufferInfo bufInfo = GPUTexelCopyBufferInfo(dst.raw, u64(target.offset), u32(target.rowPitch), u32(rows));
+						GPUCommandEncoder_copyTextureToBuffer(enc, texInfo, bufInfo, GPUExtent3DDict(copyW, copyH, 1));
 						counts.copies += 1;
 					}
 				case GPUCommand.CopyTextureToTexture(source, target):
 					{
 						WebGPUTextureData src = self.requireTexture(source.texture);
 						WebGPUTextureData dst = self.requireTexture(target.texture);
+						u32 copyW = u32(blockCols(src.desc.format, i64(source.width)) * blockWidth(src.desc.format));
+						u32 copyH = u32(blockRows(src.desc.format, i64(source.height)) * blockHeight(src.desc.format));
 						GPUTexelCopyTextureInfo srcInfo = GPUTexelCopyTextureInfo(src.raw, u32(source.mipLevel), GPUOrigin3DDict(u32(source.x), u32(source.y), u32(source.layer)));
 						GPUTexelCopyTextureInfo dstInfo = GPUTexelCopyTextureInfo(dst.raw, u32(target.mipLevel), GPUOrigin3DDict(u32(target.x), u32(target.y), u32(target.layer)));
-						GPUCommandEncoder_copyTextureToTexture(enc, srcInfo, dstInfo, GPUExtent3DDict(u32(source.width), u32(source.height), 1));
+						GPUCommandEncoder_copyTextureToTexture(enc, srcInfo, dstInfo, GPUExtent3DDict(copyW, copyH, 1));
 						counts.copies += 1;
 					}
 				case GPUCommand.GenerateMipmaps(id):

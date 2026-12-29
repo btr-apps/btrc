@@ -545,6 +545,9 @@ class VkEncoder {
 		i64 n = 0;
 		for b in stage.bindings {
 			i32 type = stage.types[b];
+			if (type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR) {
+				continue;
+			}
 			VkWriteDescriptorSet w = self.writes[n];
 			w.dstSet = set;
 			w.dstBinding = u32(b);
@@ -563,8 +566,10 @@ class VkEncoder {
 			}
 			n += 1;
 		}
-		self.writes.length = n;
-		vkUpdateDescriptorSets(self.gpu.device, self.writes, 0);
+		if (n > 0) {
+			self.writes.length = n;
+			vkUpdateDescriptorSets(self.gpu.device, self.writes, 0);
+		}
 	}
 
 	private void describeBuffer(VkSubmitSlot slot, VkDescriptorBufferInfo info, GPUStageBinds binds, VkStageLayout stage, i64 at) {

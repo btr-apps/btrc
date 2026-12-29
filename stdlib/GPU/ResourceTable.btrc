@@ -101,6 +101,8 @@ struct GPUTextureFacts {
 			return textureBindingNumber(slot);
 		case SlotKind.Sampler:
 			return GPU_BIND_SAMPLERS + i64(slot);
+		case SlotKind.AccelerationStructure:
+			return i64(slot);
 	}
 }
 
@@ -272,7 +274,7 @@ ShaderTextureShape? mergedShape(ShaderTextureShape? found, ShaderTextureShape? d
 }
 
 /// Buffers, textures and samplers each have slots of their own: slot 0 can hold one of each.
-enum SlotKind { Buffer, Texture, Sampler }
+enum SlotKind { Buffer, Texture, Sampler, AccelerationStructure }
 
 @inline @realtime SlotKind slotKindOf(ShaderBindingKind kind) {
 	switch (kind) {
@@ -282,6 +284,8 @@ enum SlotKind { Buffer, Texture, Sampler }
 			return SlotKind.Texture;
 		case ShaderBindingKind.Sampler:
 			return SlotKind.Sampler;
+		case ShaderBindingKind.AccelerationStructure:
+			return SlotKind.AccelerationStructure;
 	}
 }
 

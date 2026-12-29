@@ -52,7 +52,7 @@ i32? cudaChannelKind(GPUFormat format) {
 			return CUDA_HALF;
 		case GPUFormat.R32Float, GPUFormat.RG32Float, GPUFormat.RGBA32Float:
 			return CUDA_FLOAT;
-		case GPUFormat.BGRA8Unorm, GPUFormat.BGRA8UnormSRGB, GPUFormat.RGB10A2Unorm, GPUFormat.D32Float, GPUFormat.D24PlusStencil8, GPUFormat.D32FloatStencil8:
+		case GPUFormat.BGRA8Unorm, GPUFormat.BGRA8UnormSRGB, GPUFormat.RGB10A2Unorm, GPUFormat.D32Float, GPUFormat.D24PlusStencil8, GPUFormat.D32FloatStencil8, GPUFormat.BC1RgbaUnorm, GPUFormat.BC1RgbaSrgb, GPUFormat.BC3RgbaUnorm, GPUFormat.BC3RgbaSrgb, GPUFormat.BC4RUnorm, GPUFormat.BC5RgUnorm, GPUFormat.BC7RgbaUnorm, GPUFormat.BC7RgbaSrgb:
 			return null;
 	}
 }

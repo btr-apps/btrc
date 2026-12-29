@@ -306,6 +306,8 @@ GPUBindGroupLayout buildBindGroupLayout(WGPUDevice device, Vector<WGSLBinding> b
 				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, storageTexture = GPUStorageTextureBindingLayout(b.storageFormat, access = b.storageAccess, viewDimension = b.viewDim)));
 			case ShaderBindingKind.Sampler:
 				entries.push(GPUBindGroupLayoutEntry(u32(b.binding), visibility, sampler = GPUSamplerBindingLayout(type = b.samplerType)));
+			case ShaderBindingKind.AccelerationStructure:
+				{}
 		}
 	}
 	return GPUDevice_createBindGroupLayout(device, GPUBindGroupLayoutDescriptor(entries));

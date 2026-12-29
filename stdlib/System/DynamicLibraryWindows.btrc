@@ -123,3 +123,7 @@ IDynamicLibraryBacking platformOpenCurrentProcess() {
 	WinLibraryHandle handle = GetModuleHandleW(null);
 	return WinDynamicLibraryBacking(handle, false);
 }
+
+bool platformPinLoadedDynamicLibrary(string _name) {
+	return false;
+}

@@ -284,15 +284,26 @@ class VkMemory {
 	/// Frees the blocks, the device and the instance, or leaves them to the last range that is open. Every resource has been
 	/// destroyed.
 	void close(VkInstance instance) {
-		VkLeftMemory left = self.left || VkLeftMemory(self.device);
-		self.left = null;
-		left.instance = instance;
 		self.allocator.trim();
+		VkLeftMemory? left = self.left;
+		self.left = null;
+		if (left != null) {
+			left.instance = instance;
+			for block in self.blocks.blocks {
+				if (block != null) {
+					left.blocks.push(block.memory);
+				}
+			}
+			self.blocks.blocks.clear();
+			return;
+		}
 		for block in self.blocks.blocks {
 			if (block != null) {
-				left.blocks.push(block.memory);
+				vkFreeMemory(self.device, block.memory);
 			}
 		}
 		self.blocks.blocks.clear();
+		vkDestroyDevice(self.device);
+		vkDestroyInstance(instance);
 	}
 }

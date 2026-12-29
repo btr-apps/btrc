@@ -14,3 +14,7 @@ IDynamicLibraryBacking platformOpenDynamicLibrary(string path, DynamicLibraryMod
 IDynamicLibraryBacking platformOpenCurrentProcess() {
 	throw PlatformError("DynamicLibrary.openCurrentProcess", kind = ErrorKind.Unsupported, detail = "dynamic shared libraries are unsupported on WebAssembly");
 }
+
+bool platformPinLoadedDynamicLibrary(string _name) {
+	return false;
+}

@@ -290,6 +290,9 @@ VkImageView createVkImageView(VkDevice dev, VkImage image, GPUTextureDimension d
 
 /// What the device can do with images of `format`.
 GPUFormatSupport vkFormatSupport(VkOpenDevice gpu, GPUFormat format) {
+	if (isCompressed(format) && !gpu.limits.textureCompressionBC) {
+		return GPUFormatSupport(0, 0, false, false, false);
+	}
 	VkPhysicalDevice physical = gpu.physical;
 	i32 vkFormat = gpu.formatOf(format);
 	u32 features = vkGetPhysicalDeviceFormatProperties(physical, vkFormat).optimalTilingFeatures;
@@ -393,7 +396,9 @@ class VkStageLayout {
 		u64 reads = 0;
 		u64 dynamic = 0;
 		for b in bindings {
-			reads |= u64(1) << u64(b);
+			if (types[b] != VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR) {
+				reads |= u64(1) << u64(b);
+			}
 			if (sizes[b] > 0) {
 				dynamic |= u64(1) << u64(b);
 				movable.push(b);
@@ -565,6 +570,7 @@ class VkObjects {
 		self.samplers.clear();
 		self.textures.clear();
 		self.buffers.clear();
+		self.swapchains.clear();
 	}
 }
 

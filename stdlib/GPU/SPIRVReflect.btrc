@@ -52,6 +52,9 @@ const u32 SPV_OP_ATOMIC_STORE = 228;
 const u32 SPV_OP_ATOMIC_XOR = 242;
 const u32 SPV_OP_PHI = 245;
 const u32 SPV_OP_RETURN_VALUE = 254;
+const u32 SPV_OP_TYPE_RAY_QUERY = 4472;
+const u32 SPV_OP_RAY_QUERY_INITIALIZE = 4473;
+const u32 SPV_OP_TYPE_ACCELERATION_STRUCTURE = 5341;
 const u32 SPV_OP_ATOMIC_FMIN = 5614;
 const u32 SPV_OP_ATOMIC_FMAX = 5615;
 const u32 SPV_OP_ATOMIC_FADD = 6035;
@@ -563,7 +566,7 @@ GPUFormat? spirvFormat(u32 code) {
 			return (5, words);
 		case SPV_OP_STORE, SPV_OP_ATOMIC_STORE, SPV_OP_RETURN_VALUE:
 			return (1, Math.min(words, 2));
-		case SPV_OP_COPY_MEMORY, SPV_OP_COPY_MEMORY_SIZED:
+		case SPV_OP_COPY_MEMORY, SPV_OP_COPY_MEMORY_SIZED, SPV_OP_RAY_QUERY_INITIALIZE:
 			return (1, Math.min(words, 3));
 		case SPV_OP_ACCESS_CHAIN, SPV_OP_IN_BOUNDS_ACCESS_CHAIN, SPV_OP_PTR_ACCESS_CHAIN, SPV_OP_IN_BOUNDS_PTR_ACCESS_CHAIN, SPV_OP_LOAD, SPV_OP_IMAGE_TEXEL_POINTER, SPV_OP_ARRAY_LENGTH, SPV_OP_COPY_OBJECT, SPV_OP_ATOMIC_FMIN, SPV_OP_ATOMIC_FMAX, SPV_OP_ATOMIC_FADD:
 			return (3, Math.min(words, 4));
@@ -708,7 +711,7 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint, strin
 						ids.facts[id].detail = words[7];
 						ids.facts[id].image = at;
 					}
-				case SPV_OP_TYPE_SAMPLER, SPV_OP_TYPE_SAMPLED_IMAGE:
+				case SPV_OP_TYPE_SAMPLER, SPV_OP_TYPE_SAMPLED_IMAGE, SPV_OP_TYPE_ACCELERATION_STRUCTURE, SPV_OP_TYPE_RAY_QUERY:
 					if (words.length >= 2) {
 						ids.facts[ids.id(words[1])].op = op;
 					}
@@ -769,6 +772,8 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint, strin
 			// `Sampled` is 1 for a sampled image and 2 for a storage image.
 			bool sampled = held.detail == 1;
 			out.bindings.push(ShaderBindingInfo(variable.binding, sampled ? ShaderBindingKind.SampledTexture : ShaderBindingKind.StorageTexture, readOnly = sampled || readOnly, texture = ids.shape(code, pointee, name), samplers = samplersOf(ids, pairs, v)));
+		} else if (storage == SPV_UNIFORM_CONSTANT && held.op == SPV_OP_TYPE_ACCELERATION_STRUCTURE) {
+			out.bindings.push(ShaderBindingInfo(variable.binding, ShaderBindingKind.AccelerationStructure, readOnly = true));
 		} else {
 			throw InvalidArgumentError(f"SPIR-V entry point '{name}' uses an unsupported resource at binding {variable.binding}: combined image samplers and descriptor arrays are not bound");
 		}
@@ -779,6 +784,11 @@ SPIRVInterface reflectSPIRV(const MemoryRange<u8> code, string entryPoint, strin
 		out.bindings.push(ShaderBindingInfo(slot, ShaderBindingKind.StorageBuffer, readOnly = true, byteSize = ids.facts[pushed].bytes));
 	}
 	return out;
+}
+
+/// Returns the descriptor-set-0 resource bindings used by `entryPoint` in SPIR-V binary `code`.
+public Vector<ShaderBindingInfo> reflectSPIRVBindings(const MemoryRange<u8> code, string entryPoint, string name = "") {
+	return reflectSPIRV(code, entryPoint, name.isEmpty ? entryPoint : name).bindings;
 }
 
 /// One bit for each sampler slot whose sampler `pairs` has with the variable `texture`.

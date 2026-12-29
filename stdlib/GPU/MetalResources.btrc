@@ -21,6 +21,8 @@ import Library.GPU.ShaderModule;
 const i64 MTL_BINDING_BUFFER = 0;
 const i64 MTL_BINDING_TEXTURE = 2;
 const i64 MTL_BINDING_SAMPLER = 3;
+const i64 MTL_BINDING_PRIMITIVE_ACCELERATION_STRUCTURE = 25;
+const i64 MTL_BINDING_INSTANCE_ACCELERATION_STRUCTURE = 26;
 const i64 MTL_BINDING_OBJECT_PAYLOAD = 34;
 const u64 MTL_BINDING_READ_ONLY = 0;
 // `MTLTextureType`, of which btrc has these.
@@ -85,6 +87,8 @@ const i32 NO_FAMILY = 1000;
 			return (2, 2, NO_FAMILY, NO_FAMILY);
 		case GPUFormat.R32Sint:
 			return (2, ASK_SAMPLES, NO_FAMILY, NO_FAMILY);
+		case GPUFormat.BC1RgbaUnorm, GPUFormat.BC1RgbaSrgb, GPUFormat.BC3RgbaUnorm, GPUFormat.BC3RgbaSrgb, GPUFormat.BC4RUnorm, GPUFormat.BC5RgUnorm, GPUFormat.BC7RgbaUnorm, GPUFormat.BC7RgbaSrgb:
+			return (NO_FAMILY, NO_FAMILY, 2, NO_FAMILY);
 	}
 }
 
@@ -93,6 +97,7 @@ struct MetalFacts {
 	const i32 family;
 	const bool filtersFloats;
 	const bool samples32Bits;
+	const bool supportsBC;
 	const u32 sampleCounts;
 	const i32 argumentBuffersTier;
 	const bool hasTimestamps;
@@ -117,6 +122,7 @@ struct MetalFacts {
 		self.family = family;
 		self.filtersFloats = MTLDevice_supports32BitFloatFiltering(device);
 		self.samples32Bits = MTLDevice_supports32BitMSAA(device);
+		self.supportsBC = MTLDevice_supportsBCTextureCompression(device);
 		self.sampleCounts = counts;
 		self.argumentBuffersTier = i32(MTLDevice_argumentBuffersSupport(device));
 		self.hasTimestamps = hasTimestamps;
@@ -164,6 +170,9 @@ struct MetalFacts {
 	@inline bool hasTextureAtomics { get => self.family >= 6; }
 
 	GPUFormatSupport of(GPUFormat format) {
+		if (isCompressed(format)) {
+			return self.supportsBC ? GPUFormatSupport(COPY_USAGES | TEXTURE_USAGE_SAMPLED, 1, canFilter = true, canBlend = false, canResolve = false) : GPUFormatSupport(0, 0, false, false, false);
+		}
 		var (stores, samples, filters, resolves) = metalFormatFamilies(format);
 		u32 without = self.can(stores) ? 0 : TEXTURE_USAGE_STORAGE;
 		if (!self.hasTextureAtomics) {
@@ -241,6 +250,9 @@ class MetalTextureEntry {
 u64 metalReads(GPUPipelineFacts facts, BindingStage stage) {
 	u64 reads = 0;
 	for need in facts.needs {
+		if (need.kind == ShaderBindingKind.AccelerationStructure) {
+			continue;
+		}
 		i64 cap = (need.kind == ShaderBindingKind.Texture || need.kind == ShaderBindingKind.StorageTexture) ? GPU_BIND_TEXTURE_SLOTS : GPU_BIND_SLOTS;
 		if (need.stage == stage && i64(need.slot) < cap) {
 			reads |= bindingBit(bindingNumber(need.kind, need.slot));
@@ -414,6 +426,8 @@ bool addMetalNeeds(Vector<GPUBindingNeed> found, MTLObject? bindings, BindingSta
 			}
 		} else if (type == MTL_BINDING_SAMPLER) {
 			found.push(GPUBindingNeed(stage, i32(index), ShaderBindingKind.Sampler, true));
+		} else if (type == MTL_BINDING_PRIMITIVE_ACCELERATION_STRUCTURE || type == MTL_BINDING_INSTANCE_ACCELERATION_STRUCTURE) {
+			found.push(GPUBindingNeed(stage, i32(index), ShaderBindingKind.AccelerationStructure, true));
 		} else if (type == MTL_BINDING_OBJECT_PAYLOAD) {
 			// Object-to-mesh payload memory is internal stage IO managed by Metal, not a host-bound slot.
 		} else {

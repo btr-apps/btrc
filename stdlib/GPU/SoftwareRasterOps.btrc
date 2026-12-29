@@ -51,8 +51,18 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 	}
 }
 
+/// Whether `factor` references the second fragment color output (dual-source blending).
+@inline @realtime bool isDualSourceBlendFactor(GPUBlendFactor factor) {
+	return factor == GPUBlendFactor.Src1Color || factor == GPUBlendFactor.OneMinusSrc1Color || factor == GPUBlendFactor.Src1Alpha || factor == GPUBlendFactor.OneMinusSrc1Alpha;
+}
+
+/// Whether `target` uses any dual-source blend factor.
+@inline @realtime bool usesDualSourceBlend(ColorTargetState target) {
+	return target.blendEnabled && (isDualSourceBlendFactor(target.srcColorBlend) || isDualSourceBlendFactor(target.dstColorBlend) || isDualSourceBlendFactor(target.srcAlphaBlend) || isDualSourceBlendFactor(target.dstAlphaBlend));
+}
+
 /// One blend factor for red, green and blue.
-@inline @realtime f32x4 evalBlendFactorRGB(GPUBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
+@inline @realtime f32x4 evalBlendFactorRGB(GPUBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor, f32x4 src1 = f32x4(0.0)) {
 	switch (factor) {
 		case GPUBlendFactor.Zero:
 			return f32x4(0.0);
@@ -80,12 +90,20 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 			return blendColor;
 		case GPUBlendFactor.OneMinusConstantColor:
 			return f32x4(1.0) - blendColor;
+		case GPUBlendFactor.Src1Color:
+			return src1;
+		case GPUBlendFactor.OneMinusSrc1Color:
+			return f32x4(1.0) - src1;
+		case GPUBlendFactor.Src1Alpha:
+			return f32x4(src1.w);
+		case GPUBlendFactor.OneMinusSrc1Alpha:
+			return f32x4(1.0 - src1.w);
 	}
 }
 
 /// One blend factor for alpha: the fourth channel of the factor for the colors, but 1 for `SrcAlphaSaturated`.
-@inline @realtime f32 evalBlendFactorAlpha(GPUBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor) {
-	return factor == GPUBlendFactor.SrcAlphaSaturated ? 1.0 : evalBlendFactorRGB(factor, src, dst, blendColor).w;
+@inline @realtime f32 evalBlendFactorAlpha(GPUBlendFactor factor, f32x4 src, f32x4 dst, f32x4 blendColor, f32x4 src1 = f32x4(0.0)) {
+	return factor == GPUBlendFactor.SrcAlphaSaturated ? 1.0 : evalBlendFactorRGB(factor, src, dst, blendColor, src1).w;
 }
 
 /// The smaller number, or the only number if the other is NaN.
@@ -123,9 +141,9 @@ const i32 SW_STENCIL_BYTE_MAX = 255;
 }
 
 /// Blends a color over the one in the target. The caller has brought `src` and `blendColor` into the format's range.
-@inline @realtime f32x4 applyColorTargetBlend(ColorTargetState target, f32x4 src, f32x4 dst, f32x4 blendColor) {
-	f32x4 rgb = applyBlendOp(target.colorBlendOp, src, dst, evalBlendFactorRGB(target.srcColorBlend, src, dst, blendColor), evalBlendFactorRGB(target.dstColorBlend, src, dst, blendColor));
-	f32x4 alpha = applyBlendOp(target.alphaBlendOp, src, dst, f32x4(evalBlendFactorAlpha(target.srcAlphaBlend, src, dst, blendColor)), f32x4(evalBlendFactorAlpha(target.dstAlphaBlend, src, dst, blendColor)));
+@inline @realtime f32x4 applyColorTargetBlend(ColorTargetState target, f32x4 src, f32x4 dst, f32x4 blendColor, f32x4 src1 = f32x4(0.0)) {
+	f32x4 rgb = applyBlendOp(target.colorBlendOp, src, dst, evalBlendFactorRGB(target.srcColorBlend, src, dst, blendColor, src1), evalBlendFactorRGB(target.dstColorBlend, src, dst, blendColor, src1));
+	f32x4 alpha = applyBlendOp(target.alphaBlendOp, src, dst, f32x4(evalBlendFactorAlpha(target.srcAlphaBlend, src, dst, blendColor, src1)), f32x4(evalBlendFactorAlpha(target.dstAlphaBlend, src, dst, blendColor, src1)));
 	return f32x4(rgb.x, rgb.y, rgb.z, alpha.w);
 }
 

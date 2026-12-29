@@ -362,7 +362,7 @@ void createD3D12SampledView(ID3D12Device dev, ID3D12Resource r, GPUTextureDesc d
 /// Whether a texture can start at any multiple of 4 KB in a heap: its largest mip level has to fit in sixteen pieces of
 /// that size, which are square, or twice as wide as high.
 bool isSmallD3D12Texture(GPUTextureDesc desc) {
-	if (desc.sampleCount > 1 || desc.dimension == GPUTextureDimension.D1 || desc.dimension == GPUTextureDimension.D3) {
+	if (desc.sampleCount > 1 || isCompressed(desc.format) || desc.dimension == GPUTextureDimension.D1 || desc.dimension == GPUTextureDimension.D3) {
 		return false;
 	}
 	i64 texels = D3D12_SMALL_PLACE_BYTES / bytesPerPixel(desc.format);

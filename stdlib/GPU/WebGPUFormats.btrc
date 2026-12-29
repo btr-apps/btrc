@@ -59,6 +59,14 @@ string webgpuBlendFactor(GPUBlendFactor value) {
 			return "constant";
 		case GPUBlendFactor.OneMinusConstantColor:
 			return "one-minus-constant";
+		case GPUBlendFactor.Src1Color:
+			return "src1";
+		case GPUBlendFactor.OneMinusSrc1Color:
+			return "one-minus-src1";
+		case GPUBlendFactor.Src1Alpha:
+			return "src1-alpha";
+		case GPUBlendFactor.OneMinusSrc1Alpha:
+			return "one-minus-src1-alpha";
 	}
 }
 
@@ -344,7 +352,10 @@ u32 webgpuTextureUsage(u32 usage, bool needsMipRender) {
 }
 
 /// Format support table for a WebGPU device with optional features.
-GPUFormatSupport webgpuFormatSupport(GPUFormat format, bool float32Filterable, bool depth32Stencil8) {
+GPUFormatSupport webgpuFormatSupport(GPUFormat format, bool float32Filterable, bool depth32Stencil8, bool compressionBC = false) {
+	if (compressionBC && isCompressed(format)) {
+		return GPUFormatSupport(COPY_USAGES | TEXTURE_USAGE_SAMPLED, 1, canFilter = true, canBlend = false, canResolve = false);
+	}
 	GPUFormatSupport base = promisedFormatSupport(format);
 	if (float32Filterable && (format == GPUFormat.R32Float || format == GPUFormat.RG32Float || format == GPUFormat.RGBA32Float)) {
 		return GPUFormatSupport(base.usages, base.sampleCounts, canFilter = true, canBlend = base.canBlend, canResolve = base.canResolve);

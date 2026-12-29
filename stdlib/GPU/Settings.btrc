@@ -11,7 +11,7 @@ struct GPUNumbers {
 }
 
 /// What a color is multiplied with before the two are blended.
-public enum GPUBlendFactor : u8 { Zero = 0, One = 1, SrcColor = 2, OneMinusSrcColor = 3, SrcAlpha = 4, OneMinusSrcAlpha = 5, DstColor = 6, OneMinusDstColor = 7, DstAlpha = 8, OneMinusDstAlpha = 9, SrcAlphaSaturated = 10, ConstantColor = 11, OneMinusConstantColor = 12 }
+public enum GPUBlendFactor : u8 { Zero = 0, One = 1, SrcColor = 2, OneMinusSrcColor = 3, SrcAlpha = 4, OneMinusSrcAlpha = 5, DstColor = 6, OneMinusDstColor = 7, DstAlpha = 8, OneMinusDstAlpha = 9, SrcAlphaSaturated = 10, ConstantColor = 11, OneMinusConstantColor = 12, Src1Color = 13, OneMinusSrc1Color = 14, Src1Alpha = 15, OneMinusSrc1Alpha = 16 }
 
 /// `MTLBlendFactor`, `VkBlendFactor` and `D3D12_BLEND`.
 @inline @realtime GPUNumbers blendFactorNumbers(GPUBlendFactor value) {
@@ -42,6 +42,14 @@ public enum GPUBlendFactor : u8 { Zero = 0, One = 1, SrcColor = 2, OneMinusSrcCo
 			return GPUNumbers(metal = 11, vulkan = 10, d3d12 = 14);
 		case GPUBlendFactor.OneMinusConstantColor:
 			return GPUNumbers(metal = 12, vulkan = 11, d3d12 = 15);
+		case GPUBlendFactor.Src1Color:
+			return GPUNumbers(metal = 15, vulkan = 15, d3d12 = 16);
+		case GPUBlendFactor.OneMinusSrc1Color:
+			return GPUNumbers(metal = 16, vulkan = 16, d3d12 = 17);
+		case GPUBlendFactor.Src1Alpha:
+			return GPUNumbers(metal = 17, vulkan = 17, d3d12 = 18);
+		case GPUBlendFactor.OneMinusSrc1Alpha:
+			return GPUNumbers(metal = 18, vulkan = 18, d3d12 = 19);
 	}
 }
 

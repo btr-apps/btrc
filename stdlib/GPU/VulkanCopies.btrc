@@ -45,8 +45,12 @@ class VkCopyEncoder {
 
 	/// Fills in the region of a copy between a buffer and one aspect of `tex`.
 	private void placeBufferImage(BufferRows rows, VkTextureEntry tex, u32 aspect, TextureRegion at) {
-		i64 texelBytes = aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : vkCopyTexelBytes(tex.format);
-		self.bufferImage[0] = VkBufferImageCopy(bufferOffset = u64(rows.offset), bufferRowLength = u32(rows.rowPitch / texelBytes), bufferImageHeight = u32(at.height), imageSubresource = self.layerAt(tex, aspect, at), imageOffset = self.offsetAt(tex, at), imageExtent = VkExtent3D(width = u32(at.width), height = u32(at.height), depth = 1));
+		i64 unitBytes = aspect == VK_IMAGE_ASPECT_STENCIL_BIT ? 1 : vkCopyTexelBytes(tex.format);
+		i64 bw = blockWidth(tex.format);
+		i64 bh = blockHeight(tex.format);
+		u32 rowLength = u32((rows.rowPitch / unitBytes) * bw);
+		u32 imageHeight = u32(blockRows(tex.format, i64(at.height)) * bh);
+		self.bufferImage[0] = VkBufferImageCopy(bufferOffset = u64(rows.offset), bufferRowLength = rowLength, bufferImageHeight = imageHeight, imageSubresource = self.layerAt(tex, aspect, at), imageOffset = self.offsetAt(tex, at), imageExtent = VkExtent3D(width = u32(at.width), height = u32(at.height), depth = 1));
 	}
 
 	void bufferToTexture(VkCommandBuffer cb, VkBufferEntry src, BufferRows rows, VkTextureEntry dst, TextureRegion at) {

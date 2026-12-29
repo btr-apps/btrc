@@ -3,13 +3,13 @@
 import Library.Core.Math;
 
 /// How the pixels of a texture or a render target are stored.
-public enum GPUFormat : u8 { R8Unorm = 1, RG8Unorm = 2, RGBA8Unorm = 3, RGBA8UnormSRGB = 4, BGRA8Unorm = 5, BGRA8UnormSRGB = 6, R16Float = 7, RG16Float = 8, RGBA16Float = 9, R32Float = 10, RG32Float = 11, RGBA32Float = 12, R32Uint = 13, RG32Uint = 14, RGBA32Uint = 15, RGB10A2Unorm = 16, D32Float = 17, D24PlusStencil8 = 18, D32FloatStencil8 = 19, R16Unorm = 20, RGBA16Unorm = 21, R16Uint = 22, R32Sint = 23 }
+public enum GPUFormat : u8 { R8Unorm = 1, RG8Unorm = 2, RGBA8Unorm = 3, RGBA8UnormSRGB = 4, BGRA8Unorm = 5, BGRA8UnormSRGB = 6, R16Float = 7, RG16Float = 8, RGBA16Float = 9, R32Float = 10, RG32Float = 11, RGBA32Float = 12, R32Uint = 13, RG32Uint = 14, RGBA32Uint = 15, RGB10A2Unorm = 16, D32Float = 17, D24PlusStencil8 = 18, D32FloatStencil8 = 19, R16Unorm = 20, RGBA16Unorm = 21, R16Uint = 22, R32Sint = 23, BC1RgbaUnorm = 24, BC1RgbaSrgb = 25, BC3RgbaUnorm = 26, BC3RgbaSrgb = 27, BC4RUnorm = 28, BC5RgUnorm = 29, BC7RgbaUnorm = 30, BC7RgbaSrgb = 31 }
 
-/// What a pixel of a format is made of, and the number of the format in each interface.
+/// What a pixel or compression block of a format is made of, and the number of the format in each interface.
 struct FormatFacts {
 	/// `GPUTextureFormat` of WebGPU.
 	string webgpu;
-	/// How many bytes a pixel takes. No format here is compressed, so a pixel is also the smallest block.
+	/// How many bytes a pixel (or one compressed block) takes.
 	i64 bytes;
 	i32 channels;
 	/// `MTLPixelFormat`.
@@ -24,6 +24,9 @@ struct FormatFacts {
 	bool isSRGB = false;
 	bool isDepth = false;
 	bool hasStencil = false;
+	/// Texels covered by one storage unit (1x1 for uncompressed formats, 4x4 for BC1..BC7).
+	i64 blockWidth = 1;
+	i64 blockHeight = 1;
 }
 
 @inline @realtime FormatFacts formatFacts(GPUFormat fmt) {
@@ -75,12 +78,66 @@ struct FormatFacts {
 			return FormatFacts("r16uint", 2, 1, metal = 23, vulkan = 74, dxgi = 57, isInteger = true);
 		case GPUFormat.R32Sint:
 			return FormatFacts("r32sint", 4, 1, metal = 54, vulkan = 99, dxgi = 43, isInteger = true, isSigned = true);
+		case GPUFormat.BC1RgbaUnorm:
+			return FormatFacts("bc1-rgba-unorm", 8, 4, metal = 130, vulkan = 133, dxgi = 71, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC1RgbaSrgb:
+			return FormatFacts("bc1-rgba-unorm-srgb", 8, 4, metal = 131, vulkan = 134, dxgi = 72, isSRGB = true, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC3RgbaUnorm:
+			return FormatFacts("bc3-rgba-unorm", 16, 4, metal = 134, vulkan = 137, dxgi = 77, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC3RgbaSrgb:
+			return FormatFacts("bc3-rgba-unorm-srgb", 16, 4, metal = 135, vulkan = 138, dxgi = 78, isSRGB = true, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC4RUnorm:
+			return FormatFacts("bc4-r-unorm", 8, 1, metal = 140, vulkan = 139, dxgi = 80, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC5RgUnorm:
+			return FormatFacts("bc5-rg-unorm", 16, 2, metal = 142, vulkan = 141, dxgi = 83, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC7RgbaUnorm:
+			return FormatFacts("bc7-rgba-unorm", 16, 4, metal = 152, vulkan = 145, dxgi = 98, blockWidth = 4, blockHeight = 4);
+		case GPUFormat.BC7RgbaSrgb:
+			return FormatFacts("bc7-rgba-unorm-srgb", 16, 4, metal = 153, vulkan = 146, dxgi = 99, isSRGB = true, blockWidth = 4, blockHeight = 4);
 	}
 }
 
-/// How many bytes a pixel of `fmt` takes.
+/// How many bytes a pixel (or compressed block) of `fmt` takes.
 @inline @realtime public i64 bytesPerPixel(GPUFormat fmt) {
 	return formatFacts(fmt).bytes;
+}
+
+/// Whether `fmt` stores compressed blocks (such as BC1..BC7) rather than individual texels.
+@inline @realtime public bool isCompressed(GPUFormat fmt) {
+	return formatFacts(fmt).blockWidth > 1;
+}
+
+/// Width of one compression block in texels (1 for uncompressed formats, 4 for BC1..BC7).
+@inline @realtime public i64 blockWidth(GPUFormat fmt) {
+	return formatFacts(fmt).blockWidth;
+}
+
+/// Height of one compression block in texels (1 for uncompressed formats, 4 for BC1..BC7).
+@inline @realtime public i64 blockHeight(GPUFormat fmt) {
+	return formatFacts(fmt).blockHeight;
+}
+
+/// Bytes per compression block (equals `bytesPerPixel` for uncompressed formats).
+@inline @realtime public i64 bytesPerBlock(GPUFormat fmt) {
+	return formatFacts(fmt).bytes;
+}
+
+/// Number of block columns required to cover `width` texels.
+@inline @realtime public i64 blockCols(GPUFormat fmt, i64 width) {
+	if (width <= 0) {
+		return 0;
+	}
+	i64 bw = blockWidth(fmt);
+	return bw <= 1 ? width : (width - 1) / bw + 1;
+}
+
+/// Number of block rows required to cover `height` texels.
+@inline @realtime public i64 blockRows(GPUFormat fmt, i64 height) {
+	if (height <= 0) {
+		return 0;
+	}
+	i64 bh = blockHeight(fmt);
+	return bh <= 1 ? height : (height - 1) / bh + 1;
 }
 
 /// How many channels `fmt` has, 1 to 4.
@@ -118,17 +175,18 @@ struct FormatFacts {
 	return formatFacts(fmt).isSigned;
 }
 
-/// How many bytes lie between two rows of `width` pixels when each row starts at a multiple of `align`: `null` when
-/// `align <= 0` or when the number is larger than an `i64`, and `0` when `width <= 0`.
+/// How many bytes lie between two rows (or block rows for compressed formats) of `width` pixels when each row starts
+/// at a multiple of `align`: `null` when `align <= 0` or when the number is larger than an `i64`, and `0` when `width <= 0`.
 @inline @realtime public i64? rowPitch(GPUFormat fmt, i64 width, i64 align = 256) {
-	i64 pixel = bytesPerPixel(fmt);
-	if (align <= 0 || pixel <= 0) {
+	i64 block = bytesPerBlock(fmt);
+	if (align <= 0 || block <= 0) {
 		return null;
 	}
-	if (width > (I64_MAX - (align - 1)) / pixel) {
+	i64 cols = blockCols(fmt, width);
+	if (cols > (I64_MAX - (align - 1)) / block) {
 		return null;
 	}
-	return (Math.max(width, 0) * pixel + align - 1) / align * align;
+	return (cols * block + align - 1) / align * align;
 }
 
 /// The `MTLPixelFormat` of `fmt`.

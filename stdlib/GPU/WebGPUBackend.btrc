@@ -48,8 +48,8 @@ public class WebGPUBackend implements IGPUBackend {
 	@realtime public GPUCounts executed { get; private set; } = GPUCounts();
 	@realtime public GPUCounts added { get; private set; } = GPUCounts();
 
-	private WebGPUBackend(WGPUDevice device, WGPUQueue queue, GPUAdapterInfo info, GPULimits limits, bool float32Filterable, bool depth32Stencil8, bool timestampQuery) {
-		WebGPUState state = WebGPUState(device, queue, float32Filterable, depth32Stencil8, limits.maxTextureDimension2D, limits.maxBufferBytes);
+	private WebGPUBackend(WGPUDevice device, WGPUQueue queue, GPUAdapterInfo info, GPULimits limits, bool float32Filterable, bool depth32Stencil8, bool timestampQuery, bool compressionBC) {
+		WebGPUState state = WebGPUState(device, queue, float32Filterable, depth32Stencil8, compressionBC, limits.maxTextureDimension2D, limits.maxBufferBytes);
 		HandleMap<GPUBuffer, WebGPUBufferData> buffers = HandleMap<GPUBuffer, WebGPUBufferData>();
 		HandleMap<GPUSampler, WGPUSampler> samplers = HandleMap<GPUSampler, WGPUSampler>();
 		HandleMap<GPUComputePipeline, WebGPUComputePipelineData> computePipelines = HandleMap<GPUComputePipeline, WebGPUComputePipelineData>();
@@ -101,6 +101,12 @@ public class WebGPUBackend implements IGPUBackend {
 		if (GPUSupportedFeatures_has(adapterFeats, "timestamp-query")) {
 			wantFeats.push("timestamp-query");
 		}
+		if (GPUSupportedFeatures_has(adapterFeats, "texture-compression-bc")) {
+			wantFeats.push("texture-compression-bc");
+		}
+		if (GPUSupportedFeatures_has(adapterFeats, "dual-source-blending")) {
+			wantFeats.push("dual-source-blending");
+		}
 		WGPUDevice? device = null;
 		try {
 			device = GPUAdapter_requestDevice(adapter, GPUDeviceDescriptor(label = "btrc", requiredFeatures = wantFeats));
@@ -115,9 +121,10 @@ public class WebGPUBackend implements IGPUBackend {
 		bool f32Filt = GPUSupportedFeatures_has(devFeats, "float32-filterable");
 		bool d32s8 = GPUSupportedFeatures_has(devFeats, "depth32float-stencil8");
 		bool tsQuery = GPUSupportedFeatures_has(devFeats, "timestamp-query");
+		bool bcTex = GPUSupportedFeatures_has(devFeats, "texture-compression-bc");
 		GPUAdapterInfo info = readAdapterInfo(adapter);
 		GPULimits limits = readDeviceLimits(GPUDevice_limits(device));
-		return WebGPUBackend(device, queue, info, limits, f32Filt, d32s8, tsQuery);
+		return WebGPUBackend(device, queue, info, limits, f32Filt, d32s8, tsQuery, bcTex);
 	}
 
 	/// Opens real WebGPU if available, otherwise cleanly falls back to the CPU software GPU backend.
@@ -258,15 +265,19 @@ public class WebGPUBackend implements IGPUBackend {
 		WebGPUTextureData tex = self.requireTexture(textureId);
 		i32 mw = textureMipExtent(tex.desc.width, mipLevel);
 		i32 mh = textureMipExtent(tex.desc.height, mipLevel);
-		i64 pitch = tex.mips[i64(mipLevel)].rowPitch;
-		i64 total = pitch * i64(mh);
+		MipLevelLayout mip = tex.mips[i64(mipLevel)];
+		i64 pitch = mip.rowPitch;
+		i64 rows = blockRows(tex.desc.format, i64(mh));
+		i64 total = mip.byteSize;
+		u32 copyW = u32(blockCols(tex.desc.format, i64(mw)) * blockWidth(tex.desc.format));
+		u32 copyH = u32(rows * blockHeight(tex.desc.format));
 		WGPUBuffer staging = GPUDevice_createBuffer(self.state.rawDevice, GPUBufferDescriptor(u64(total), WGPU_BUF_MAP_READ | WGPU_BUF_COPY_DST, label = "btrc_tex_readback"));
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(total);
 		try {
 			WGPUCommandEncoder enc = GPUDevice_createCommandEncoder(self.state.rawDevice);
 			GPUTexelCopyTextureInfo srcInfo = GPUTexelCopyTextureInfo(tex.raw, u32(mipLevel), GPUOrigin3DDict(0, 0, u32(layer)));
-			GPUTexelCopyBufferInfo dstInfo = GPUTexelCopyBufferInfo(staging, 0, u32(pitch), u32(mh));
-			GPUCommandEncoder_copyTextureToBuffer(enc, srcInfo, dstInfo, GPUExtent3DDict(u32(mw), u32(mh), 1));
+			GPUTexelCopyBufferInfo dstInfo = GPUTexelCopyBufferInfo(staging, 0, u32(pitch), u32(rows));
+			GPUCommandEncoder_copyTextureToBuffer(enc, srcInfo, dstInfo, GPUExtent3DDict(copyW, copyH, 1));
 			GPUQueue_submit(self.state.rawQueue, [GPUCommandEncoder_finish(enc)]);
 			GPUBuffer_mapAsync(staging, WGPU_MAP_READ, 0, u64(total));
 			try {

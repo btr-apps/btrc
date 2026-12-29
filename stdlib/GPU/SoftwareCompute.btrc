@@ -273,8 +273,10 @@ class SoftwareResourceTable implements ICPUTextures {
 	/// numbers gives the floats nearest to them.
 	@send public f32x4 loadTexel2D(i32 slot, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireTexture(slot);
-		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
-		return at == null ? f32x4(0.0, 0.0, 0.0, f32(tex.outsideAlpha)) : tex.read(at);
+		if (mipLevel < 0 || mipLevel >= tex.mipLevels) {
+			throw SoftwareShaderError("a software shader asked for mip level #, which the texture doesn't have", mipLevel);
+		}
+		return tex.isInside(x, y, mipLevel, layer) ? tex.readTexel(x, y, mipLevel, layer) : f32x4(0.0, 0.0, 0.0, f32(tex.outsideAlpha));
 	}
 
 	@send public u32x4 texel(i32 slot, CPUTexel kind, u32x3 at, u32 level) {
@@ -384,8 +386,10 @@ class SoftwareResourceTable implements ICPUTextures {
 
 	@send public f32x4 loadBindlessTexel2D(i32 tableSlot, i32 index, i32 x, i32 y, i32 mipLevel = 0, i32 layer = 0) {
 		SoftwareTextureData tex = self.requireBindlessTexture(tableSlot, index);
-		i64? at = self.texelAt(tex, x, y, mipLevel, layer);
-		return at == null ? f32x4(0.0, 0.0, 0.0, f32(tex.outsideAlpha)) : tex.read(at);
+		if (mipLevel < 0 || mipLevel >= tex.mipLevels) {
+			throw SoftwareShaderError("a software shader asked for mip level #, which the texture doesn't have", mipLevel);
+		}
+		return tex.isInside(x, y, mipLevel, layer) ? tex.readTexel(x, y, mipLevel, layer) : f32x4(0.0, 0.0, 0.0, f32(tex.outsideAlpha));
 	}
 
 	@send public void storeBindlessTexel2D(i32 tableSlot, i32 index, i32 x, i32 y, f32x4 rgba, i32 mipLevel = 0, i32 layer = 0) {

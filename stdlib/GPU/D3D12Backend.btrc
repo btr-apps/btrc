@@ -226,11 +226,12 @@ public class D3D12Backend implements IGPUBackend {
 		i64 height = i64(textureMipExtent(tex.height, mipLevel));
 		// The stencil is a plane of its own. It goes behind the depth, at an offset that Direct3D 12 can copy to.
 		bool both = tex.planes > 1;
-		i64 rowBytes = width * d3d12CopyTexelBytes(tex.format, 0);
+		i64 rows = blockRows(tex.format, height);
+		i64 rowBytes = blockCols(tex.format, width) * d3d12CopyTexelBytes(tex.format, 0);
 		i64 pitch = Math.alignUp(rowBytes, D3D12_ROW_PITCH_ALIGNMENT);
 		i64 stencilPitch = Math.alignUp(width, D3D12_ROW_PITCH_ALIGNMENT);
-		i64 stencilAt = Math.alignUp(pitch * height, D3D12_PLACEMENT_ALIGNMENT);
-		D3D12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * height);
+		i64 stencilAt = Math.alignUp(pitch * rows, D3D12_PLACEMENT_ALIGNMENT);
+		D3D12BufferEntry staging = self.readbackOf(d3d, both ? stencilAt + stencilPitch * height : pitch * rows);
 		TextureRegion whole = TextureRegion(textureId, 0, 0, i32(width), i32(height), mipLevel, layer);
 		D3D12SubmitSlot slot = d3d.submits.begin();
 		try {
@@ -251,7 +252,7 @@ public class D3D12Backend implements IGPUBackend {
 		// Row padding is not part of the texture, so it reads as zero.
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
 		if (!both) {
-			for (i64 row = 0; row < height; row += 1) {
+			for (i64 row = 0; row < rows; row += 1) {
 				texels.copyBytesRangeAt(row * pitch, out, row * mip.rowPitch, rowBytes);
 			}
 			return out;

@@ -37,6 +37,9 @@ const u32 EVERY_SAMPLE_COUNT = 15;
 
 /// What btrc allows with `format` on any device. The software device can do all of it.
 GPUFormatSupport everyFormatSupport(GPUFormat format) {
+	if (isCompressed(format)) {
+		return GPUFormatSupport(COPY_USAGES | TEXTURE_USAGE_SAMPLED, 1, canFilter = true, canBlend = false, canResolve = false);
+	}
 	u32 usages = COPY_USAGES | TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET;
 	if (!isDepth(format) && !isSRGB(format)) {
 		usages |= TEXTURE_USAGE_STORAGE;
@@ -65,7 +68,7 @@ GPUFormatSupport promisedFormatSupport(GPUFormat format) {
 			return GPUFormatSupport(stored, 1, canFilter = false, canBlend = false, canResolve = false);
 		case GPUFormat.R16Uint, GPUFormat.D32Float, GPUFormat.D24PlusStencil8:
 			return GPUFormatSupport(drawn, oneOrFour, canFilter = false, canBlend = false, canResolve = false);
-		case GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm, GPUFormat.D32FloatStencil8:
+		case GPUFormat.R16Unorm, GPUFormat.RGBA16Unorm, GPUFormat.D32FloatStencil8, GPUFormat.BC1RgbaUnorm, GPUFormat.BC1RgbaSrgb, GPUFormat.BC3RgbaUnorm, GPUFormat.BC3RgbaSrgb, GPUFormat.BC4RUnorm, GPUFormat.BC5RgUnorm, GPUFormat.BC7RgbaUnorm, GPUFormat.BC7RgbaSrgb:
 			return GPUFormatSupport(0, 0, canFilter = false, canBlend = false, canResolve = false);
 	}
 }

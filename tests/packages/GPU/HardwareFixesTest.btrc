@@ -1,0 +1,703 @@
+//! Hardware verification for multi-device teardown (no VkInstance leak), SPIR-V OpTypeAccelerationStructureKHR
+//! reflection and Vulkan ray-query pipelines, Apple Silicon Metal atomic-texture-to-blit synchronization,
+//! BC1..BC7 hardware compressed textures, and dual-source blending.
+
+import Library.Core.Bytes.Bytes;
+import Library.GPU.{Backend, CommandEncoder, Device, Features, Format, FormatMath, FormatSupport, NativeDevice, PipelineDesc, Queue, RenderPassDesc, Settings, ShaderCalls, ShaderModule, SoftwareBackend, SoftwareRaster, SPIRVReflect};
+import Library.Testing.{Expect, Test};
+
+// --- Minimal SPIR-V binary emitter helpers ---
+
+void emitSpv(Vector<u32> words, u32 op, Vector<u32> args) {
+	words.push((u32(args.length + 1) << 16) | op);
+	for a in args {
+		words.push(a);
+	}
+}
+
+void pushSpvString(Vector<u32> args, string text) {
+	i64 n = text.length;
+	i64 wordCount = n / 4 + 1;
+	for (i64 w = 0; w < wordCount; w += 1) {
+		u32 word = 0;
+		for (i64 b = 0; b < 4; b += 1) {
+			i64 idx = w * 4 + b;
+			u32 ch = idx < n ? u32(text.byteAt(idx)) : 0;
+			word |= ch << u32(b * 8);
+		}
+		args.push(word);
+	}
+}
+
+MemoryRange<u8> finishSpv(Vector<u32> words, u32 version, u32 bound) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>((words.length + 5) * 4);
+	Bytes.writeU32LE(out, 0, 0x07230203);
+	Bytes.writeU32LE(out, 4, version);
+	Bytes.writeU32LE(out, 8, 0);
+	Bytes.writeU32LE(out, 12, bound);
+	Bytes.writeU32LE(out, 16, 0);
+	for (i64 i = 0; i < words.length; i += 1) {
+		Bytes.writeU32LE(out, (i + 5) * 4, words[i]);
+	}
+	return out;
+}
+
+/// Builds a valid SPIR-V 1.4 compute shader declaring `OpTypeAccelerationStructureKHR` (5341) at set 0 binding 25,
+/// `OpTypeRayQueryKHR` (4472), and `OpRayQueryInitializeKHR` (4473), plus a storage buffer at binding 0.
+MemoryRange<u8> buildRayQueryComputeSpv() {
+	Vector<u32> w = [];
+	// Capabilities & extension
+	emitSpv(w, 17, [1]); // OpCapability Shader
+	emitSpv(w, 17, [4478]); // OpCapability RayQueryKHR
+	Vector<u32> extArgs = [];
+	pushSpvString(extArgs, "SPV_KHR_ray_query");
+	emitSpv(w, 10, extArgs); // OpExtension "SPV_KHR_ray_query"
+	emitSpv(w, 14, [0, 1]); // OpMemoryModel Logical GLSL450
+	// OpEntryPoint GLCompute %4 "main" %18 %19
+	Vector<u32> epArgs = [5, 4];
+	pushSpvString(epArgs, "main");
+	epArgs.push(18);
+	epArgs.push(19);
+	emitSpv(w, 15, epArgs);
+	emitSpv(w, 16, [4, 17, 1, 1, 1]); // OpExecutionMode %4 LocalSize 1 1 1
+	// Decorations
+	emitSpv(w, 71, [12, 6, 4]); // OpDecorate %arr ArrayStride 4
+	emitSpv(w, 72, [13, 0, 35, 0]); // OpMemberDecorate %bufStruct 0 Offset 0
+	emitSpv(w, 71, [13, 2]); // OpDecorate %bufStruct Block
+	emitSpv(w, 71, [18, 34, 0]); // OpDecorate %outVar DescriptorSet 0
+	emitSpv(w, 71, [18, 33, 0]); // OpDecorate %outVar Binding 0
+	emitSpv(w, 71, [19, 34, 0]); // OpDecorate %tlasVar DescriptorSet 0
+	emitSpv(w, 71, [19, 33, 25]); // OpDecorate %tlasVar Binding 25
+	// Types & constants
+	emitSpv(w, 19, [1]); // %1 = OpTypeVoid
+	emitSpv(w, 33, [2, 1]); // %2 = OpTypeFunction %1
+	emitSpv(w, 20, [3]); // %3 = OpTypeBool
+	emitSpv(w, 21, [6, 32, 0]); // %6 = OpTypeInt 32 0 (u32)
+	emitSpv(w, 22, [7, 32]); // %7 = OpTypeFloat 32
+	emitSpv(w, 23, [8, 7, 3]); // %8 = OpTypeVector %7 3 (vec3)
+	emitSpv(w, 5341, [9]); // %9 = OpTypeAccelerationStructureKHR
+	emitSpv(w, 32, [10, 0, 9]); // %10 = OpTypePointer UniformConstant %9
+	emitSpv(w, 4472, [11]); // %11 = OpTypeRayQueryKHR
+	emitSpv(w, 29, [12, 6]); // %12 = OpTypeRuntimeArray %6
+	emitSpv(w, 30, [13, 12]); // %13 = OpTypeStruct %12
+	emitSpv(w, 32, [14, 12, 13]); // %14 = OpTypePointer StorageBuffer %13
+	emitSpv(w, 32, [15, 7, 11]); // %15 = OpTypePointer Function %11
+	emitSpv(w, 32, [16, 12, 6]); // %16 = OpTypePointer StorageBuffer %6
+	emitSpv(w, 21, [17, 32, 1]); // %17 = OpTypeInt 32 1 (i32)
+	// Global variables
+	emitSpv(w, 59, [14, 18, 12]); // %18 = OpVariable %14 StorageBuffer
+	emitSpv(w, 59, [10, 19, 0]); // %19 = OpVariable %10 UniformConstant
+	// Constants
+	emitSpv(w, 42, [3, 20]); // %20 = OpConstantFalse %3
+	emitSpv(w, 43, [6, 21, 0]); // %21 = OpConstant %6 0
+	emitSpv(w, 43, [6, 22, 255]); // %22 = OpConstant %6 255
+	emitSpv(w, 43, [7, 23, 0]); // %23 = OpConstant %7 0.0
+	emitSpv(w, 43, [7, 24, 0x3F800000]); // %24 = OpConstant %7 1.0
+	emitSpv(w, 44, [8, 25, 23, 23, 23]); // %25 = OpConstantComposite vec3(0,0,0)
+	emitSpv(w, 44, [8, 26, 23, 23, 24]); // %26 = OpConstantComposite vec3(0,0,1)
+	emitSpv(w, 43, [17, 27, 0]); // %27 = OpConstant %17 0
+	emitSpv(w, 43, [6, 28, 42]); // %28 = OpConstant %6 42
+	// Function %4 = main()
+	emitSpv(w, 54, [1, 4, 0, 2]); // OpFunction
+	emitSpv(w, 248, [30]); // OpLabel %30
+	emitSpv(w, 59, [15, 31, 7]); // %31 = OpVariable %15 Function (rayQuery)
+	emitSpv(w, 65, [16, 32, 18, 27, 27]); // %32 = OpAccessChain %16 %18 0 0
+	emitSpv(w, 62, [32, 28]); // OpStore %32 42
+	emitSpv(w, 247, [34, 0]); // OpSelectionMerge %34 None
+	emitSpv(w, 250, [20, 33, 34]); // OpBranchConditional %false %33 %34
+	emitSpv(w, 248, [33]); // OpLabel %33 (unreachable ray query init)
+	emitSpv(w, 61, [9, 35, 19]); // %35 = OpLoad %9 %19
+	emitSpv(w, 4473, [31, 35, 21, 22, 25, 23, 26, 24]); // OpRayQueryInitializeKHR
+	emitSpv(w, 249, [34]); // OpBranch %34
+	emitSpv(w, 248, [34]); // OpLabel %34
+	emitSpv(w, 253, []); // OpReturn
+	emitSpv(w, 56, []); // OpFunctionEnd
+	return finishSpv(w, 0x00010400, 40);
+}
+
+/// Builds a fullscreen triangle SPIR-V vertex shader (`VertexIndex` builtin -> NDC clip positions).
+MemoryRange<u8> buildFullscreenVertSpv() {
+	Vector<u32> w = [];
+	emitSpv(w, 17, [1]); // OpCapability Shader
+	emitSpv(w, 14, [0, 1]); // OpMemoryModel Logical GLSL450
+	Vector<u32> epArgs = [0, 4];
+	pushSpvString(epArgs, "main");
+	epArgs.push(14);
+	epArgs.push(15);
+	emitSpv(w, 15, epArgs);
+	emitSpv(w, 71, [14, 11, 0]); // OpDecorate %gl_Position BuiltIn Position
+	emitSpv(w, 71, [15, 11, 42]); // OpDecorate %gl_VertexIndex BuiltIn VertexIndex
+	emitSpv(w, 19, [1]); // %1 = void
+	emitSpv(w, 33, [2, 1]); // %2 = fn() -> void
+	emitSpv(w, 22, [5, 32]); // %5 = f32
+	emitSpv(w, 23, [6, 5, 4]); // %6 = vec4
+	emitSpv(w, 21, [7, 32, 1]); // %7 = i32
+	emitSpv(w, 21, [8, 32, 0]); // %8 = u32
+	emitSpv(w, 43, [8, 9, 3]); // %9 = 3u
+	emitSpv(w, 28, [10, 6, 9]); // %10 = vec4[3]
+	emitSpv(w, 32, [11, 3, 6]); // %11 = ptr Output vec4
+	emitSpv(w, 32, [12, 1, 7]); // %12 = ptr Input i32
+	emitSpv(w, 32, [13, 7, 10]); // %13 = ptr Function vec4[3]
+	emitSpv(w, 32, [16, 7, 6]); // %16 = ptr Function vec4
+	emitSpv(w, 59, [11, 14, 3]); // %14 = gl_Position
+	emitSpv(w, 59, [12, 15, 1]); // %15 = gl_VertexIndex
+	// Fullscreen triangle vertices: (-1,-1,0,1), (3,-1,0,1), (-1,3,0,1)
+	emitSpv(w, 43, [5, 20, Math.f32ToBits(-1.0)]);
+	emitSpv(w, 43, [5, 21, Math.f32ToBits(3.0)]);
+	emitSpv(w, 43, [5, 22, Math.f32ToBits(0.0)]);
+	emitSpv(w, 43, [5, 23, Math.f32ToBits(1.0)]);
+	emitSpv(w, 44, [6, 24, 20, 20, 22, 23]);
+	emitSpv(w, 44, [6, 25, 21, 20, 22, 23]);
+	emitSpv(w, 44, [6, 26, 20, 21, 22, 23]);
+	emitSpv(w, 44, [10, 27, 24, 25, 26]);
+	// main()
+	emitSpv(w, 54, [1, 4, 0, 2]);
+	emitSpv(w, 248, [30]);
+	emitSpv(w, 59, [13, 31, 7]);
+	emitSpv(w, 62, [31, 27]);
+	emitSpv(w, 61, [7, 32, 15]);
+	emitSpv(w, 65, [16, 33, 31, 32]);
+	emitSpv(w, 61, [6, 34, 33]);
+	emitSpv(w, 62, [14, 34]);
+	emitSpv(w, 253, []);
+	emitSpv(w, 56, []);
+	return finishSpv(w, 0x00010300, 40);
+}
+
+/// Builds a SPIR-V dual-source fragment shader emitting `c0` at `(location=0, index=0)` and `c1` at `(location=0, index=1)`.
+MemoryRange<u8> buildDualSourceFragSpv(f32x4 c0, f32x4 c1) {
+	Vector<u32> w = [];
+	emitSpv(w, 17, [1]); // OpCapability Shader
+	emitSpv(w, 14, [0, 1]); // OpMemoryModel Logical GLSL450
+	Vector<u32> epArgs = [4, 4];
+	pushSpvString(epArgs, "main");
+	epArgs.push(10);
+	epArgs.push(11);
+	emitSpv(w, 15, epArgs);
+	emitSpv(w, 16, [4, 7]); // OpExecutionMode %4 OriginUpperLeft
+	emitSpv(w, 71, [10, 30, 0]); // Location 0
+	emitSpv(w, 71, [10, 32, 0]); // Index 0
+	emitSpv(w, 71, [11, 30, 0]); // Location 0
+	emitSpv(w, 71, [11, 32, 1]); // Index 1
+	emitSpv(w, 19, [1]);
+	emitSpv(w, 33, [2, 1]);
+	emitSpv(w, 22, [5, 32]);
+	emitSpv(w, 23, [6, 5, 4]);
+	emitSpv(w, 32, [7, 3, 6]);
+	emitSpv(w, 59, [7, 10, 3]);
+	emitSpv(w, 59, [7, 11, 3]);
+	emitSpv(w, 43, [5, 20, Math.f32ToBits(c0.x)]);
+	emitSpv(w, 43, [5, 21, Math.f32ToBits(c0.y)]);
+	emitSpv(w, 43, [5, 22, Math.f32ToBits(c0.z)]);
+	emitSpv(w, 43, [5, 23, Math.f32ToBits(c0.w)]);
+	emitSpv(w, 44, [6, 24, 20, 21, 22, 23]);
+	emitSpv(w, 43, [5, 25, Math.f32ToBits(c1.x)]);
+	emitSpv(w, 43, [5, 26, Math.f32ToBits(c1.y)]);
+	emitSpv(w, 43, [5, 27, Math.f32ToBits(c1.z)]);
+	emitSpv(w, 43, [5, 28, Math.f32ToBits(c1.w)]);
+	emitSpv(w, 44, [6, 29, 25, 26, 27, 28]);
+	emitSpv(w, 54, [1, 4, 0, 2]);
+	emitSpv(w, 248, [30]);
+	emitSpv(w, 62, [10, 24]);
+	emitSpv(w, 62, [11, 29]);
+	emitSpv(w, 253, []);
+	emitSpv(w, 56, []);
+	return finishSpv(w, 0x00010300, 35);
+}
+
+// --- Portable @gpu shader to sample a BC compressed texture ---
+
+@gpu(compute) void readCompressed4x4(Texture2D<f32> tex, Sampler samp, WriteBuffer<f32x4> out) {
+	u32 me = GPU.globalId().x;
+	if (me < 16) {
+		u32 x = me & 3;
+		u32 y = me >> 2;
+		out[me] = sampleLevel(tex, samp, f32x2((f32(x) + 0.5) / 4.0, (f32(y) + 0.5) / 4.0), 0.0);
+	}
+}
+
+// --- Test 1: 40x consecutive open/close device stress (NVIDIA VkInstance leak fix) ---
+
+class HeldBuffer {
+	public GPUBuffer buf;
+	HeldBuffer(@closes GPUBuffer buf) {
+		self.buf = buf;
+	}
+	~HeldBuffer() {
+		self.buf.close();
+	}
+}
+
+@test(timeoutMs = 120000) void multiDeviceOpenClose40x() {
+	Test.needs(TestNeed.GPU);
+	for (i32 i = 0; i < 40; i += 1) {
+		HeldBuffer? held = null;
+		GPUDevice dev = openNativeDevice();
+		try {
+			HeldBuffer box = HeldBuffer(dev.createBuffer(256, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_MAP_READ));
+			// Trigger mappedCache population (this previously retained OpenRanges -> VkLeftMemory -> VkInstance).
+			MemoryRange<u8>? view = box.buf.mappedBytes;
+			if (view != null) {
+				view[0] = u8(i & 255);
+			}
+			view = null;
+			if ((i & 1) == 0) {
+				box.buf.close();
+			} else {
+				// Intentionally keep `box.buf` alive across `dev.close()` to prove mappedCache does not retain VkInstance.
+				held = box;
+			}
+		} finally {
+			dev.close();
+		}
+		if (held != null) {
+			Expect.isTrue(held.buf.isClosed);
+			Expect.isNull(held.buf.mappedBytes);
+			held.buf.close();
+		}
+	}
+}
+
+// --- Test 2: SPIR-V OpTypeAccelerationStructureKHR reflection & Vulkan ray-query pipeline ---
+
+@test void spirvAccelerationStructureReflection() {
+	MemoryRange<u8> spv = buildRayQueryComputeSpv();
+	Vector<ShaderBindingInfo> bindings = reflectSPIRVBindings(spv, "main", "rayQueryTest");
+	Expect.equal(bindings.length, 2);
+	bool foundBuf = false;
+	bool foundAs = false;
+	for b in bindings {
+		if (b.slot == 0 && b.kind == ShaderBindingKind.StorageBuffer) {
+			foundBuf = true;
+		} else if (b.slot == 25 && b.kind == ShaderBindingKind.AccelerationStructure && b.readOnly) {
+			foundAs = true;
+		}
+	}
+	Expect.isTrue(foundBuf);
+	Expect.isTrue(foundAs);
+}
+
+@test void vulkanRayQueryPipelineCompiles() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = openNativeDevice();
+	try {
+		if (dev.adapterInfo.kind != GPUBackendKind.Vulkan) {
+			return;
+		}
+		MemoryRange<u8> spv = buildRayQueryComputeSpv();
+		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromSPIRV("main", GPUShaderStage.Compute, spv, 1, 1, 1), "rayQueryPipe");
+		try {
+			GPUBuffer outBuf = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_READ);
+			try {
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.beginComputePass();
+				enc.setComputePipeline(pipe.id);
+				enc.bindBuffer(0, outBuf.id);
+				enc.dispatch(1);
+				enc.endComputePass();
+				dev.queue.waitFor(dev.queue.submit(enc.finish()));
+				MemoryRange<u8> res = outBuf.readBytes(0, 4);
+				Expect.equal(Bytes.readU32LE(res, 0), u32(42));
+			} finally {
+				outBuf.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+// --- Test 3: Apple Silicon Metal MTLTextureUsageShaderAtomic -> Blit hazard stress (50x) ---
+
+@test(timeoutMs = 60000) void metalAtomicTextureToBlitStress() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = openNativeDevice();
+	try {
+		if (dev.adapterInfo.kind != GPUBackendKind.Metal || !dev.features.textureAtomics) {
+			return;
+		}
+		string msl = string.join([
+			"#include <metal_stdlib>",
+			"using namespace metal;",
+			"kernel void atomicStress(",
+			"    texture2d<uint, access::read_write> tex [[texture(0)]],",
+			"    uint gid [[thread_position_in_grid]]) {",
+			"    tex.atomic_fetch_add(uint2(0u, 0u), uint4(1u, 0u, 0u, 0u));",
+			"    tex.atomic_fetch_max(uint2(1u, 0u), uint4(gid + 100u, 0u, 0u, 0u));",
+			"}",
+			"",
+		], "\n");
+		GPUComputePipeline pipe = dev.createComputePipeline(ShaderModule.fromMSL("atomicStress", GPUShaderStage.Compute, msl, 64), "atomicStress");
+		try {
+			GPUTexture tex = dev.createTexture(4, 1, GPUFormat.R32Uint, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_STORAGE_ATOMIC | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_SAMPLED);
+			try {
+				i64 pitch = Math.max(dev.limits.textureRowPitchAlignment, 256);
+				GPUBuffer upload = dev.createBuffer(pitch, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
+				try {
+					GPUBuffer readback = dev.createBuffer(pitch, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ);
+					try {
+						MemoryRange<u8> initBytes = MemoryRange.allocate<u8>(16);
+						MemoryRange<u8> outBytes = MemoryRange.allocate<u8>(16);
+						for (i32 iter = 0; iter < 200; iter += 1) {
+							u32 seed = u32(iter * 10);
+							Bytes.writeU32LE(initBytes, 0, seed);
+							Bytes.writeU32LE(initBytes, 4, 5);
+							Bytes.writeU32LE(initBytes, 8, 0);
+							Bytes.writeU32LE(initBytes, 12, 0);
+							upload.writeBytes(0, initBytes);
+							// Single command buffer: Blit upload -> Compute atomic (2 dispatches + 2nd pass) -> Blit readback!
+							GPUCommandEncoder enc = dev.createCommandEncoder();
+							enc.copyBufferToTexture(BufferRows(upload.id, 0, pitch), TextureRegion(tex.id, 0, 0, 4, 1));
+							enc.beginComputePass();
+							enc.setComputePipeline(pipe.id);
+							enc.bindTexture(0, tex.id);
+							enc.dispatch(8);
+							enc.dispatch(8);
+							enc.endComputePass();
+							enc.beginComputePass();
+							enc.setComputePipeline(pipe.id);
+							enc.bindTexture(0, tex.id);
+							enc.dispatch(16);
+							enc.endComputePass();
+							enc.copyTextureToBuffer(TextureRegion(tex.id, 0, 0, 4, 1), BufferRows(readback.id, 0, pitch));
+							dev.queue.waitFor(dev.queue.submit(enc.finish()));
+							readback.readInto(0, outBytes);
+							Expect.equal(Bytes.readU32LE(outBytes, 0), seed + u32(2048));
+							Expect.equal(Bytes.readU32LE(outBytes, 4), u32(1123));
+						}
+					} finally {
+						readback.close();
+					}
+				} finally {
+					upload.close();
+				}
+			} finally {
+				tex.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+// --- Test 4a: BC1..BC7 Compressed Texture Format Math, Upload, Readback & Sampling ---
+
+/// Builds a 1-block BC7 Mode 6 block encoding exact solid `(r, g, b, a)` where each channel is even (`lsb == 0`).
+MemoryRange<u8> makeBC7Mode6Block(u8 r, u8 g, u8 b, u8 a) {
+	u64 r7 = u64(r >> 1);
+	u64 g7 = u64(g >> 1);
+	u64 b7 = u64(b >> 1);
+	u64 a7 = u64(a >> 1);
+	u64 lo = u64(0x40); // mode 6: bit 6 = 1
+	lo |= r7 << 7;
+	lo |= r7 << 14;
+	lo |= g7 << 21;
+	lo |= g7 << 28;
+	lo |= b7 << 35;
+	lo |= b7 << 42;
+	lo |= a7 << 49;
+	lo |= a7 << 56;
+	// P0 at bit 63 = 0, P1 at bit 64 = 0, all 4-bit indices = 0 -> hi = 0.
+	MemoryRange<u8> blk = MemoryRange.allocate<u8>(16);
+	Bytes.writeU64LE(blk, 0, lo);
+	Bytes.writeU64LE(blk, 8, 0);
+	return blk;
+}
+
+MemoryRange<u8> sampleOneBC4x4(GPUDevice dev, GPUFormat format, const MemoryRange<u8> blockBytes) {
+	i64 pitch = Math.max(dev.limits.textureRowPitchAlignment, 256);
+	GPUTexture tex = dev.createTexture(4, 4, format, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_SAMPLED);
+	try {
+		GPUBuffer stage = dev.createBuffer(pitch, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
+		try {
+			GPUBuffer out = dev.createBuffer(16 * 16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_READ);
+			try {
+				GPUSampler samp = dev.createSampler(SamplerDesc(GPUFilterMode.Nearest, GPUFilterMode.Nearest, GPUFilterMode.Nearest));
+				try {
+					ShaderCalls shaders = ShaderCalls(dev);
+					stage.writeBytes(0, blockBytes);
+					GPUCommandEncoder enc = dev.createCommandEncoder();
+					enc.copyBufferToTexture(BufferRows(stage.id, 0, pitch), TextureRegion(tex.id, 0, 0, 4, 4));
+					enc.beginComputePass();
+					shaders.dispatch(enc, GPU.call(readCompressed4x4, tex.argument(), samp.argument(), out.argument()), 1);
+					enc.endComputePass();
+					dev.queue.waitFor(dev.queue.submit(enc.finish()));
+					// Verify raw block bytes round-trip through readMipBytes.
+					MemoryRange<u8> rawBack = tex.readMipBytes(0, 0);
+					for (i64 i = 0; i < blockBytes.length; i += 1) {
+						Expect.equal(rawBack[i], blockBytes[i]);
+					}
+					return out.readBytes(0, 16 * 16);
+				} finally {
+					samp.close();
+				}
+			} finally {
+				out.close();
+			}
+		} finally {
+			stage.close();
+		}
+	} finally {
+		tex.close();
+	}
+}
+
+void expectColorNear(const MemoryRange<u8> rgbaF32Buf, i64 texelIdx, f32 r, f32 g, f32 b, f32 a) {
+	i64 off = texelIdx * 16;
+	Expect.near(Bytes.readF32LE(rgbaF32Buf, off), r, 0.02);
+	Expect.near(Bytes.readF32LE(rgbaF32Buf, off + 4), g, 0.02);
+	Expect.near(Bytes.readF32LE(rgbaF32Buf, off + 8), b, 0.02);
+	Expect.near(Bytes.readF32LE(rgbaF32Buf, off + 12), a, 0.02);
+}
+
+void verifyAllBCFormatsOn(GPUDevice dev) {
+	// 1. BC1RgbaUnorm & BC1RgbaSrgb: c0 = red (0xF800), c1 = green (0x07E0), texel 0 -> c0, texel 1 -> c1.
+	MemoryRange<u8> bc1 = MemoryRange.allocate<u8>(8);
+	Bytes.writeU16LE(bc1, 0, 0xF800);
+	Bytes.writeU16LE(bc1, 2, 0x07E0);
+	Bytes.writeU32LE(bc1, 4, 0x00000004); // texel 0 = 0 (red), texel 1 = 1 (green)
+	if ((dev.formatSupport(GPUFormat.BC1RgbaUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0) {
+		MemoryRange<u8> r1 = sampleOneBC4x4(dev, GPUFormat.BC1RgbaUnorm, bc1);
+		expectColorNear(r1, 0, 1.0, 0.0, 0.0, 1.0);
+		expectColorNear(r1, 1, 0.0, 1.0, 0.0, 1.0);
+		MemoryRange<u8> r1s = sampleOneBC4x4(dev, GPUFormat.BC1RgbaSrgb, bc1);
+		expectColorNear(r1s, 0, 1.0, 0.0, 0.0, 1.0);
+		expectColorNear(r1s, 1, 0.0, 1.0, 0.0, 1.0);
+	}
+	// 2. BC3RgbaUnorm & BC3RgbaSrgb: alpha0 = 128 (code 0), color0 = 0x7BEF (~0.5 gray).
+	MemoryRange<u8> bc3 = MemoryRange.allocate<u8>(16);
+	bc3[0] = 128;
+	bc3[1] = 64;
+	Bytes.writeU16LE(bc3, 8, 0x8410); // r=16/31 (~0.516), g=32/63 (~0.508), b=16/31 (~0.516)
+	Bytes.writeU16LE(bc3, 10, 0x0000);
+	if ((dev.formatSupport(GPUFormat.BC3RgbaUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0) {
+		MemoryRange<u8> r3 = sampleOneBC4x4(dev, GPUFormat.BC3RgbaUnorm, bc3);
+		expectColorNear(r3, 0, 0.516, 0.508, 0.516, 128.0 / 255.0);
+		MemoryRange<u8> r3s = sampleOneBC4x4(dev, GPUFormat.BC3RgbaSrgb, bc3);
+		// sRGB ~0.51 -> linear ~0.22; alpha stays linear 128/255 (~0.502).
+		expectColorNear(r3s, 0, 0.23, 0.22, 0.23, 128.0 / 255.0);
+	}
+	// 3. BC4RUnorm: r0 = 204 (~0.8)
+	MemoryRange<u8> bc4 = MemoryRange.allocate<u8>(8);
+	bc4[0] = 204;
+	bc4[1] = 0;
+	if ((dev.formatSupport(GPUFormat.BC4RUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0) {
+		MemoryRange<u8> r4 = sampleOneBC4x4(dev, GPUFormat.BC4RUnorm, bc4);
+		expectColorNear(r4, 0, 0.8, 0.0, 0.0, 1.0);
+	}
+	// 4. BC5RgUnorm: r0 = 255 (1.0), g0 = 128 (~0.502)
+	MemoryRange<u8> bc5 = MemoryRange.allocate<u8>(16);
+	bc5[0] = 255;
+	bc5[1] = 0;
+	bc5[8] = 128;
+	bc5[9] = 0;
+	if ((dev.formatSupport(GPUFormat.BC5RgUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0) {
+		MemoryRange<u8> r5 = sampleOneBC4x4(dev, GPUFormat.BC5RgUnorm, bc5);
+		expectColorNear(r5, 0, 1.0, 128.0 / 255.0, 0.0, 1.0);
+	}
+	// 5. BC7RgbaUnorm & BC7RgbaSrgb: Mode 6 solid (200, 100, 50, 220).
+	MemoryRange<u8> bc7 = makeBC7Mode6Block(200, 100, 50, 220);
+	if ((dev.formatSupport(GPUFormat.BC7RgbaUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0) {
+		MemoryRange<u8> r7 = sampleOneBC4x4(dev, GPUFormat.BC7RgbaUnorm, bc7);
+		expectColorNear(r7, 0, 200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0, 220.0 / 255.0);
+		MemoryRange<u8> r7s = sampleOneBC4x4(dev, GPUFormat.BC7RgbaSrgb, bc7);
+		expectColorNear(r7s, 0, 0.577, 0.127, 0.032, 220.0 / 255.0);
+	}
+}
+
+@test void bcFormatsMathAndSoftware() {
+	Expect.isTrue(isCompressed(GPUFormat.BC1RgbaUnorm));
+	Expect.isTrue(isCompressed(GPUFormat.BC7RgbaSrgb));
+	Expect.isFalse(isCompressed(GPUFormat.RGBA8Unorm));
+	Expect.equal(blockWidth(GPUFormat.BC1RgbaUnorm), 4);
+	Expect.equal(blockHeight(GPUFormat.BC7RgbaUnorm), 4);
+	Expect.equal(bytesPerBlock(GPUFormat.BC1RgbaUnorm), 8);
+	Expect.equal(bytesPerBlock(GPUFormat.BC4RUnorm), 8);
+	Expect.equal(bytesPerBlock(GPUFormat.BC3RgbaUnorm), 16);
+	Expect.equal(bytesPerBlock(GPUFormat.BC5RgUnorm), 16);
+	Expect.equal(bytesPerBlock(GPUFormat.BC7RgbaUnorm), 16);
+	Expect.equal(rowPitch(GPUFormat.BC1RgbaUnorm, 8, 1), 16);
+	Expect.equal(rowPitch(GPUFormat.BC7RgbaUnorm, 5, 256), 256);
+	GPUDevice sw = GPUDevice.create(SoftwareBackend());
+	try {
+		verifyAllBCFormatsOn(sw);
+		// Also verify BC1RgbaUnorm <-> BC1RgbaSrgb texture-to-texture copy (exercises linearFormat).
+		GPUTexture src = sw.createTexture(4, 4, GPUFormat.BC1RgbaUnorm, TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_COPY_DST);
+		try {
+			GPUTexture dst = sw.createTexture(4, 4, GPUFormat.BC1RgbaSrgb, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUBuffer stg = sw.createBuffer(256, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_WRITE);
+				try {
+					MemoryRange<u8> blk = MemoryRange.allocate<u8>(8);
+					Bytes.writeU16LE(blk, 0, 0xF800);
+					stg.writeBytes(0, blk);
+					GPUCommandEncoder enc = sw.createCommandEncoder();
+					enc.copyBufferToTexture(BufferRows(stg.id, 0, 256), TextureRegion(src.id, 0, 0, 4, 4));
+					enc.copyTextureToTexture(TextureRegion(src.id, 0, 0, 4, 4), TextureRegion(dst.id, 0, 0, 4, 4));
+					sw.queue.waitFor(sw.queue.submit(enc.finish()));
+					MemoryRange<u8> out = dst.readMipBytes(0, 0);
+					Expect.equal(Bytes.readU16LE(out, 0), u16(0xF800));
+				} finally {
+					stg.close();
+				}
+			} finally {
+				dst.close();
+			}
+		} finally {
+			src.close();
+		}
+	} finally {
+		sw.close();
+	}
+}
+
+@test void bcFormatsHardwareNative() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = openNativeDevice();
+	try {
+		// Both Apple Silicon Metal and NVIDIA RTX Vulkan support hardware BC1..BC7!
+		Expect.isTrue((dev.formatSupport(GPUFormat.BC1RgbaUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0);
+		Expect.isTrue((dev.formatSupport(GPUFormat.BC7RgbaUnorm).usages & TEXTURE_USAGE_SAMPLED) != 0);
+		verifyAllBCFormatsOn(dev);
+	} finally {
+		dev.close();
+	}
+}
+
+// --- Test 4b: Dual-Source Blending (Src1Color, OneMinusSrc1Color, Src1Alpha, OneMinusSrc1Alpha) ---
+
+@test void dualSourceBlendFactorsAndSoftware() {
+	Expect.equal(metalBlendFactor(GPUBlendFactor.Src1Color), u32(15));
+	Expect.equal(metalBlendFactor(GPUBlendFactor.OneMinusSrc1Color), u32(16));
+	Expect.equal(metalBlendFactor(GPUBlendFactor.Src1Alpha), u32(17));
+	Expect.equal(metalBlendFactor(GPUBlendFactor.OneMinusSrc1Alpha), u32(18));
+	Expect.equal(vulkanBlendFactor(GPUBlendFactor.Src1Color), 15);
+	Expect.equal(vulkanBlendFactor(GPUBlendFactor.OneMinusSrc1Color), 16);
+	Expect.equal(vulkanBlendFactor(GPUBlendFactor.Src1Alpha), 17);
+	Expect.equal(vulkanBlendFactor(GPUBlendFactor.OneMinusSrc1Alpha), 18);
+	Expect.equal(d3d12BlendFactor(GPUBlendFactor.Src1Color), 16);
+	Expect.equal(d3d12BlendFactor(GPUBlendFactor.OneMinusSrc1Color), 17);
+	Expect.equal(d3d12BlendFactor(GPUBlendFactor.Src1Alpha), 18);
+	Expect.equal(d3d12BlendFactor(GPUBlendFactor.OneMinusSrc1Alpha), 19);
+
+	SoftwareBackend sw = SoftwareBackend();
+	sw.registerVertexShader("dsVert", (SoftwareVertexInput input, SoftwareVertexOutput out) => {
+		i32 v = input.vertexId;
+		out.position = v == 0 ? f32x4(-1.0, -1.0, 0.0, 1.0) : (v == 1 ? f32x4(3.0, -1.0, 0.0, 1.0) : f32x4(-1.0, 3.0, 0.0, 1.0));
+	});
+	sw.registerPixelShader("dsFrag", (SoftwareFragmentInput input) => {
+		input.emitAt(0, f32x4(0.2, 0.1, 0.0, 0.5));
+		input.emitAt(1, f32x4(0.5, 0.25, 0.75, 0.5));
+	});
+	GPUDevice dev = GPUDevice.create(sw);
+	try {
+		ColorTargetState ct = ColorTargetState(
+			GPUFormat.RGBA8Unorm,
+			blendEnabled = true,
+			srcColorBlend = GPUBlendFactor.One,
+			dstColorBlend = GPUBlendFactor.OneMinusSrc1Color,
+			colorBlendOp = GPUBlendOp.Add,
+			srcAlphaBlend = GPUBlendFactor.One,
+			dstAlphaBlend = GPUBlendFactor.OneMinusSrc1Alpha,
+			alphaBlendOp = GPUBlendOp.Add,
+		);
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(ShaderModule.fromSoftware("dsVert", GPUShaderStage.Vertex), ShaderModule.fromSoftware("dsFrag", GPUShaderStage.Pixel), [ct]));
+		try {
+			GPUTexture target = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.8, 0.6, 0.4, 1.0)));
+				enc.setRenderPipeline(pipe.id);
+				enc.draw(3);
+				enc.endRenderPass();
+				dev.queue.waitFor(dev.queue.submit(enc.finish()));
+				MemoryRange<u8> px = target.readMipBytes(0, 0);
+				// Expected: (0.2 + 0.8*0.5, 0.1 + 0.6*0.75, 0.0 + 0.4*0.25, 0.5 + 1.0*0.5) = (0.6, 0.55, 0.1, 1.0)
+				Expect.near(f32(px[0]) / 255.0, 0.60, 0.02);
+				Expect.near(f32(px[1]) / 255.0, 0.55, 0.02);
+				Expect.near(f32(px[2]) / 255.0, 0.10, 0.02);
+				Expect.near(f32(px[3]) / 255.0, 1.00, 0.02);
+			} finally {
+				target.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}
+
+@test void dualSourceBlendingHardwareNative() {
+	Test.needs(TestNeed.GPU);
+	GPUDevice dev = openNativeDevice();
+	try {
+		GPUBackendKind backend = dev.adapterInfo.kind;
+		if (backend != GPUBackendKind.Metal && backend != GPUBackendKind.Vulkan) {
+			return;
+		}
+		ShaderModule vMod = ShaderModule.fromSoftware("unused", GPUShaderStage.Vertex);
+		ShaderModule pMod = ShaderModule.fromSoftware("unused", GPUShaderStage.Pixel);
+		if (backend == GPUBackendKind.Metal) {
+			string msl = string.join([
+				"#include <metal_stdlib>",
+				"using namespace metal;",
+				"vertex float4 dsVert(uint vid [[vertex_id]]) {",
+				"    float2 p = vid == 0u ? float2(-1.0f, -1.0f) : (vid == 1u ? float2(3.0f, -1.0f) : float2(-1.0f, 3.0f));",
+				"    return float4(p, 0.0f, 1.0f);",
+				"}",
+				"struct DualOut { float4 c0 [[color(0), index(0)]]; float4 c1 [[color(0), index(1)]]; };",
+				"fragment DualOut dsFrag() {",
+				"    DualOut o;",
+				"    o.c0 = float4(0.2f, 0.1f, 0.0f, 0.5f);",
+				"    o.c1 = float4(0.5f, 0.25f, 0.75f, 0.5f);",
+				"    return o;",
+				"}",
+				"",
+			], "\n");
+			vMod = ShaderModule.fromMSL("dsVert", GPUShaderStage.Vertex, msl);
+			pMod = ShaderModule.fromMSL("dsFrag", GPUShaderStage.Pixel, msl);
+		} else {
+			vMod = ShaderModule.fromSPIRV("main", GPUShaderStage.Vertex, buildFullscreenVertSpv());
+			pMod = ShaderModule.fromSPIRV("main", GPUShaderStage.Pixel, buildDualSourceFragSpv(f32x4(0.2, 0.1, 0.0, 0.5), f32x4(0.5, 0.25, 0.75, 0.5)));
+		}
+		ColorTargetState ct = ColorTargetState(
+			GPUFormat.RGBA8Unorm,
+			blendEnabled = true,
+			srcColorBlend = GPUBlendFactor.One,
+			dstColorBlend = GPUBlendFactor.OneMinusSrc1Color,
+			colorBlendOp = GPUBlendOp.Add,
+			srcAlphaBlend = GPUBlendFactor.One,
+			dstAlphaBlend = GPUBlendFactor.OneMinusSrc1Alpha,
+			alphaBlendOp = GPUBlendOp.Add,
+		);
+		GPURenderPipeline pipe = dev.createRenderPipeline(RenderPipelineDesc(vMod, pMod, [ct]));
+		try {
+			GPUTexture target = dev.createTexture(4, 4, GPUFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_COPY_SRC);
+			try {
+				GPUCommandEncoder enc = dev.createCommandEncoder();
+				enc.beginRenderPass(ColorAttachmentDesc(target.id, GPULoadOp.Clear, GPUStoreOp.Store, f64x4(0.8, 0.6, 0.4, 1.0)));
+				enc.setRenderPipeline(pipe.id);
+				enc.draw(3);
+				enc.endRenderPass();
+				dev.queue.waitFor(dev.queue.submit(enc.finish()));
+				MemoryRange<u8> px = target.readMipBytes(0, 0);
+				// Expected: (0.60, 0.55, 0.10, 1.00)
+				Expect.near(f32(px[0]) / 255.0, 0.60, 0.02);
+				Expect.near(f32(px[1]) / 255.0, 0.55, 0.02);
+				Expect.near(f32(px[2]) / 255.0, 0.10, 0.02);
+				Expect.near(f32(px[3]) / 255.0, 1.00, 0.02);
+			} finally {
+				target.close();
+			}
+		} finally {
+			pipe.close();
+		}
+	} finally {
+		dev.close();
+	}
+}

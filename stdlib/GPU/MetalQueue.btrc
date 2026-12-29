@@ -279,6 +279,10 @@ class MetalCommandBatch {
 		MTLCommandBuffer_encodeSignalEvent_value(self.ensureCommandBuffer(), event, value);
 	}
 
+	MTLObject? activeComputeEncoder() {
+		return self.kind == MetalEncoderKind.Compute ? self.encoder : null;
+	}
+
 	MTLObject computeEncoder() {
 		MTLObject? open = self.encoder;
 		if (open != null && self.kind == MetalEncoderKind.Compute) {

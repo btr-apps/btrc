@@ -165,6 +165,16 @@ public class DynamicLibrary {
 		return DynamicLibrary(platformOpenCurrentProcess(), "<process>");
 	}
 
+	/// Pins an already-loaded shared library in process memory (`RTLD_NOLOAD | RTLD_NODELETE` on POSIX) so
+	/// later `dlclose` calls cannot unload and reload it. Never loads a library that is not already mapped.
+	/// Returns `true` if `name` was already loaded and pinned, or `false` otherwise.
+	public static bool pinLoaded(string name) {
+		if (name.isEmpty) {
+			return false;
+		}
+		return platformPinLoadedDynamicLibrary(name);
+	}
+
 	/// Whether the library handle is currently loaded and open.
 	@inline @realtime public bool isOpen { get => self.backing != null; }
 

@@ -20,13 +20,16 @@ void encodeMetalRowsCopy(MetalCommandBatch batch, MetalBufferEntry buf, BufferRo
 	bool is3d = tex.desc.dimension == GPUTextureDimension.D3;
 	u64 slice = is3d ? 0 : u64(region.layer);
 	u64 z = is3d ? u64(region.layer) : 0;
-	i64 texel = i64(bytesPerPixel(tex.desc.format));
-	// Rows that lie further apart than Metal allows are copied one by one. A 1D texture has no pitch at all.
-	i32 rowsAtOnce = rows.rowPitch <= MTL_MAX_COPY_PITCH_TEXELS * texel ? region.height : 1;
-	u64 metalPitch = tex.desc.dimension == GPUTextureDimension.D1 ? 0 : u64(rowsAtOnce == 1 ? i64(region.width) * texel : rows.rowPitch);
-	MTLSize size = MTLSize(u64(region.width), u64(rowsAtOnce), 1);
+	i64 blockH = blockHeight(tex.desc.format);
+	i64 blockB = bytesPerBlock(tex.desc.format);
+	i64 rowBlocks = blockCols(tex.desc.format, i64(region.width));
+	// Rows that lie further apart than Metal allows are copied one block row at a time. A 1D texture has no pitch at all.
+	i32 rowsAtOnce = rows.rowPitch <= MTL_MAX_COPY_PITCH_TEXELS * blockB ? region.height : i32(blockH);
+	u64 metalPitch = tex.desc.dimension == GPUTextureDimension.D1 ? 0 : u64(rowsAtOnce <= i32(blockH) ? rowBlocks * blockB : rows.rowPitch);
 	for (i32 row = 0; row < region.height; row += rowsAtOnce) {
-		u64 at = u64(rows.offset + i64(row) * rows.rowPitch);
+		i32 stepH = Math.min(rowsAtOnce, region.height - row);
+		MTLSize size = MTLSize(u64(region.width), u64(stepH), 1);
+		u64 at = u64(rows.offset + (i64(row) / blockH) * rows.rowPitch);
 		MTLOrigin corner = MTLOrigin(u64(region.x), u64(region.y + row), z);
 		if (upload) {
 			MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(blit, buf.buffer, at, metalPitch, 0, size, texture, slice, u64(region.mipLevel), corner, MTL_BLIT_OPTION_NONE);

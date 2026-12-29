@@ -28,6 +28,7 @@ import Library.GPU.RenderPassDesc;
 
 const u64 MTL_INDEX_TYPE_UINT16 = 0;
 const u64 MTL_INDEX_TYPE_UINT32 = 1;
+const u64 MTL_BARRIER_SCOPE_TEXTURES = 2;
 
 enum MetalFunctionKind { Vertex, Pixel, Kernel, Object, Mesh }
 
@@ -44,8 +45,14 @@ class MetalEncoder {
 	const MTLObject? blitPassDesc;
 	const MTLObject? blitSampleAtt;
 	const MTLObject? timestampDummyBuf;
+	const MTLObject? atomicFence;
 	MTLObject? resolveScratch = null;
 	i64 resolveScratchBytes = 0;
+	// Commit numbers of unsynchronized atomic-texture compute or blit writes in the current batch.
+	i64 atomicComputeCommit = 0;
+	i64 atomicBlitCommit = 0;
+	bool passBoundAtomicTex = false;
+	bool passWroteAtomic = false;
 	MemoryRange<u8> countScratch = MemoryRange.allocate<u8>(4);
 	// The encoder of the open render pass.
 	MTLObject? pass = null;
@@ -93,6 +100,7 @@ class MetalEncoder {
 		self.blitPassDesc = bpd;
 		self.blitSampleAtt = bArr == null ? null : MTLBlitPassSampleBufferAttachmentDescriptorArray_objectAtIndexedSubscript(bArr, 0);
 		self.timestampDummyBuf = gpu.hasTimestamps ? MTLDevice_newBufferWithLength_options(device, 16, MTL_STORAGE_MODE_SHARED) : null;
+		self.atomicFence = gpu.hasTextureAtomics ? MTLDevice_newFence(device) : null;
 	}
 
 	/// Encodes all commands of `cmdBuf` and returns what they were. The batch commits them, or drops them if this throws.
@@ -114,7 +122,27 @@ class MetalEncoder {
 		self.pipeline = null;
 		self.kernel = null;
 		self.indexes = null;
+		self.passBoundAtomicTex = false;
+		self.passWroteAtomic = false;
 		self.targets.clear();
+	}
+
+	private void waitAtomicOnBlit(MTLObject blit) {
+		if (self.atomicComputeCommit == self.batch.commitNumber) {
+			MTLObject? fence = self.atomicFence;
+			if (fence != null) {
+				MTLBlitCommandEncoder_waitForFence(blit, fence);
+			}
+			self.atomicComputeCommit = 0;
+		}
+	}
+
+	private void markAtomicBlitWrite(MTLObject blit) {
+		MTLObject? fence = self.atomicFence;
+		if (fence != null) {
+			MTLBlitCommandEncoder_updateFence(blit, fence);
+			self.atomicBlitCommit = self.batch.commitNumber;
+		}
 	}
 
 	private void command(GPUCommandBuffer cmdBuf, i64 cmdIndex, GPUCommand cmd) {
@@ -131,6 +159,14 @@ class MetalEncoder {
 			case GPUCommand.BeginComputePassWithTimestamps(index):
 				self.beginComputePassWithTimestamps(cmdBuf.computeTimestampsAt(index));
 			case GPUCommand.EndComputePass:
+				if (self.passWroteAtomic) {
+					MTLObject? enc = self.batch.activeComputeEncoder();
+					MTLObject? fence = self.atomicFence;
+					if (enc != null && fence != null) {
+						MTLComputeCommandEncoder_updateFence(enc, fence);
+						self.atomicComputeCommit = self.batch.commitNumber;
+					}
+				}
 				self.batch.endActiveEncoder();
 				self.forget();
 			case GPUCommand.SetRenderPipeline(id):
@@ -230,13 +266,33 @@ class MetalEncoder {
 				self.copyBuffer(self.objects.buffer(src), srcOffset, self.objects.buffer(dst), dstOffset, count);
 				self.counts.copies += 1;
 			case GPUCommand.CopyBufferToTexture(source, target):
-				encodeMetalRowsCopy(self.batch, self.objects.buffer(source.buffer), source, self.objects.texture(target.texture), target, true);
+				MetalTextureEntry dstTex = self.objects.texture(target.texture);
+				bool isAtomicDst = (dstTex.desc.usage & TEXTURE_USAGE_STORAGE_ATOMIC) != 0;
+				if (isAtomicDst) {
+					self.waitAtomicOnBlit(self.batch.blitEncoder());
+				}
+				encodeMetalRowsCopy(self.batch, self.objects.buffer(source.buffer), source, dstTex, target, true);
+				if (isAtomicDst) {
+					self.markAtomicBlitWrite(self.batch.blitEncoder());
+				}
 				self.counts.copies += 1;
 			case GPUCommand.CopyTextureToBuffer(source, target):
-				encodeMetalRowsCopy(self.batch, self.objects.buffer(target.buffer), target, self.objects.texture(source.texture), source, false);
+				MetalTextureEntry srcTex = self.objects.texture(source.texture);
+				if ((srcTex.desc.usage & TEXTURE_USAGE_STORAGE_ATOMIC) != 0) {
+					self.waitAtomicOnBlit(self.batch.blitEncoder());
+				}
+				encodeMetalRowsCopy(self.batch, self.objects.buffer(target.buffer), target, srcTex, source, false);
 				self.counts.copies += 1;
 			case GPUCommand.CopyTextureToTexture(source, target):
-				encodeMetalTextureCopy(self.batch, self.objects.texture(source.texture), source, self.objects.texture(target.texture), target);
+				MetalTextureEntry fromTex = self.objects.texture(source.texture);
+				MetalTextureEntry toTex = self.objects.texture(target.texture);
+				if (((fromTex.desc.usage | toTex.desc.usage) & TEXTURE_USAGE_STORAGE_ATOMIC) != 0) {
+					self.waitAtomicOnBlit(self.batch.blitEncoder());
+				}
+				encodeMetalTextureCopy(self.batch, fromTex, source, toTex, target);
+				if ((toTex.desc.usage & TEXTURE_USAGE_STORAGE_ATOMIC) != 0) {
+					self.markAtomicBlitWrite(self.batch.blitEncoder());
+				}
 				self.counts.copies += 1;
 			case GPUCommand.GenerateMipmaps(id):
 				MetalTextureEntry entry = self.objects.texture(id);
@@ -251,6 +307,8 @@ class MetalEncoder {
 		self.first.reset();
 		self.firstBytes.fill(0);
 		self.firstBytesDirty = true;
+		self.passBoundAtomicTex = false;
+		self.passWroteAtomic = false;
 	}
 
 	private void beginComputePassWithTimestamps(GPUPassTimestampWrites ts) {
@@ -343,6 +401,13 @@ class MetalEncoder {
 	private void startPass() {
 		MTLObject enc = self.batch.beginRenderEncoder(self.targets.pass);
 		self.targets.clear();
+		if (self.atomicComputeCommit == self.batch.commitNumber) {
+			MTLObject? fence = self.atomicFence;
+			if (fence != null) {
+				MTLRenderCommandEncoder_waitForFence_beforeStages(enc, fence, MTL_RENDER_STAGE_VERTEX | MTL_RENDER_STAGE_FRAGMENT);
+			}
+			self.atomicComputeCommit = 0;
+		}
 		MTLRenderCommandEncoder_setBlendColorRed_green_blue_alpha(enc, 0.0, 0.0, 0.0, 0.0);
 		// Nothing is bound to a new encoder, and the rest starts with 0.
 		self.first.reset();
@@ -432,6 +497,14 @@ class MetalEncoder {
 
 	private MTLObject prepareCompute(GPUCommandBuffer cmdBuf, MetalKernelFacts pipe) {
 		MTLObject enc = self.batch.computeEncoder();
+		if (self.atomicBlitCommit == self.batch.commitNumber || self.atomicComputeCommit == self.batch.commitNumber) {
+			MTLObject? fence = self.atomicFence;
+			if (fence != null) {
+				MTLComputeCommandEncoder_waitForFence(enc, fence);
+			}
+			self.atomicBlitCommit = 0;
+			self.atomicComputeCommit = 0;
+		}
 		if (self.first.needBinding(pipe.reads) || (pipe.readsBytes && self.firstBytesDirty)) {
 			self.firstBytesDirty = self.send(enc, MetalFunctionKind.Kernel, self.first, self.firstBytes, pipe.reads, pipe.readsBytes, self.firstBytesDirty, cmdBuf);
 		}
@@ -445,6 +518,10 @@ class MetalEncoder {
 		}
 		MTLObject enc = self.prepareCompute(cmdBuf, pipe);
 		MTLComputeCommandEncoder_dispatchThreadgroups_threadsPerThreadgroup(enc, MTLSize(u64(x), u64(y), u64(z)), pipe.workgroup);
+		if (self.passBoundAtomicTex) {
+			MTLComputeCommandEncoder_memoryBarrierWithScope(enc, MTL_BARRIER_SCOPE_TEXTURES);
+			self.passWroteAtomic = true;
+		}
 		self.counts.dispatches += 1;
 	}
 
@@ -457,6 +534,10 @@ class MetalEncoder {
 		self.batch.use(indirect);
 		MTLObject enc = self.prepareCompute(cmdBuf, pipe);
 		MTLComputeCommandEncoder_dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(enc, indirect.buffer, u64(indirectOffset), pipe.workgroup);
+		if (self.passBoundAtomicTex) {
+			MTLComputeCommandEncoder_memoryBarrierWithScope(enc, MTL_BARRIER_SCOPE_TEXTURES);
+			self.passWroteAtomic = true;
+		}
 		self.counts.dispatches += 1;
 	}
 
@@ -473,7 +554,11 @@ class MetalEncoder {
 			if (isSamplerBinding(binding)) {
 				MetalEncoder.sendSampler(enc, kind, self.objects.sampler(Handle<GPUSampler>(id)), u64(binding - GPU_BIND_SAMPLERS));
 			} else if (isTextureBinding(binding)) {
-				MetalEncoder.sendTexture(enc, kind, self.objects.texture(Handle<GPUTexture>(id)).live(), u64(textureSlotOf(binding)));
+				MetalTextureEntry tex = self.objects.texture(Handle<GPUTexture>(id));
+				if (kind == MetalFunctionKind.Kernel && (tex.desc.usage & TEXTURE_USAGE_STORAGE_ATOMIC) != 0) {
+					self.passBoundAtomicTex = true;
+				}
+				MetalEncoder.sendTexture(enc, kind, tex.live(), u64(textureSlotOf(binding)));
 			} else if (binds.places[binding].pushMemory == BINDLESS_MEMORY) {
 				MetalBindlessTableEntry table = self.objects.bindlessTable(Handle<GPUBindlessTable>(id));
 				MetalEncoder.sendBuffer(enc, kind, table.argBuffer, 0, u64(binding));
